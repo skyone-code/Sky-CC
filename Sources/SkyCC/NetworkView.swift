@@ -66,6 +66,8 @@ struct NetworkView: View {
                 state = .failed(installed: NetworkUpdate.installedTag ?? "未记录",
                                 message: error.localizedDescription)
             }
+            // 2026-12-06：手动检查完刷新侧边栏「有更新」胶囊（成败都刷新）
+            UpdateBadgeCenter.shared.refreshNetwork()
         }
     }
 
@@ -99,6 +101,7 @@ struct NetworkView: View {
                 state = .failed(installed: NetworkUpdate.installedTag ?? "未记录",
                                 message: error.localizedDescription)
             }
+            UpdateBadgeCenter.shared.refreshNetwork()
         }
     }
 

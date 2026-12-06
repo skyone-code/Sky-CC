@@ -16,12 +16,13 @@ set -u
 
 LIBDIR=/Library/GPUBundles
 DYLD=$LIBDIR/gpu-router.dylib
+CCDYLD=$LIBDIR/skycc-continuity.dylib
 LEGACY=/usr/local/lib/gpu-router.dylib
 
 /bin/mkdir -p "$LIBDIR"
-/usr/sbin/chown root:wheel "$LIBDIR" "$DYLD" 2>/dev/null || true
+/usr/sbin/chown root:wheel "$LIBDIR" "$DYLD" "$CCDYLD" 2>/dev/null || true
 /bin/chmod 755 "$LIBDIR" 2>/dev/null || true
-/bin/chmod 644 "$DYLD" 2>/dev/null || true
+/bin/chmod 644 "$DYLD" "$CCDYLD" 2>/dev/null || true
 
 /bin/mkdir -p /usr/local/lib
 # -f 会把旧的普通文件解链再建软链；目标不存在时也照样建
@@ -32,6 +33,7 @@ LEGACY=/usr/local/lib/gpu-router.dylib
 {
   echo "== Sky CC 安装 $(/bin/date '+%Y-%m-%d %H:%M:%S') =="
   /bin/ls -la "$DYLD" 2>&1
+  /bin/ls -la "$CCDYLD" 2>&1
   /bin/ls -la "$LEGACY" 2>&1
   /usr/bin/shasum -a 256 "$DYLD" 2>&1
 } >> /tmp/skycc-gpu-router-install.log 2>&1

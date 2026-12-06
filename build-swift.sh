@@ -51,7 +51,7 @@ PROJ="$BUILD/app-resources"
 [ -d "$PROJ" ] || { echo "错误：找不到资源目录 $PROJ" >&2; exit 1; }
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
-VERSION="3.2.8"
+VERSION="3.2.9"
 # 显示版本（侧边栏/设置页文案）：纯数字版本（2026-11-18 用户要求：全 app 去掉
 # 版本号里的机型后缀字样；PKGBASE 文件名里的 LAPQC71x 保留仅作分发区分）
 DISPLAY_VERSION="$VERSION"
@@ -242,6 +242,16 @@ clang -dynamiclib -O2 -fobjc-arc -target x86_64-apple-macosx15.0 \
   -o "$RES/gpu-router.dylib" "$SWIFT"/Sources/GPURouter/gpu-router.m
 codesign --force --sign - "$RES/gpu-router.dylib"
 
+echo "==> 3.7/8 编译 skycc-continuity.dylib（无线连续互通相机解锁）"
+# 「控制 → 无线连续互通相机」开关的注入载荷。构造函数自带进程名门卫
+# （只在 ContinuityCaptureAgent 里动手），注入走 Agent 的 LaunchAgent plist
+# 环境变量（钉死单进程，见 ContinuityCamera.swift），与 gpu-router 的全局
+# 注入通道互不相干。失败必须让整个构建失败，不能静默跳过。
+clang -dynamiclib -O2 -fobjc-arc -target x86_64-apple-macosx15.0 \
+  -framework Foundation \
+  -o "$RES/skycc-continuity.dylib" "$SWIFT"/Sources/ContinuityCamera/continuity-camera.m
+codesign --force --sign - "$RES/skycc-continuity.dylib"
+
 echo "==> 4/8 组装 app bundle（原生资源，无 Python）"
 # kext 从源码现编，不复制仓库里的旧产物 —— 否则改了 Sources/ECDriver 却忘了
 # 重编，就会打出一个与源码不符的包（2026-11-17 更名时就因为 kext 二进制滞后
@@ -414,6 +424,7 @@ echo "==> 7/8 组装 pkg payload（app + gpu-router.dylib）"
 mkdir -p "$PKGROOT/Applications" "$PKGROOT/Library/GPUBundles"
 cp -R "$APP" "$PKGROOT/Applications/"
 install -m 644 "$RES/gpu-router.dylib" "$PKGROOT/Library/GPUBundles/gpu-router.dylib"
+install -m 644 "$RES/skycc-continuity.dylib" "$PKGROOT/Library/GPUBundles/skycc-continuity.dylib"
 
 # ⚠️ 权限归位（必须）：构建环境的 umask 是 077，staging 里所有文件都是 700 root:wheel。
 # pkgbuild 会把这些权限原样打进 payload，装完普通用户读不到 Contents/Info.plist，

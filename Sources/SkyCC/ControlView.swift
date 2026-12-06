@@ -77,6 +77,7 @@ struct ControlView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if !kextOK { KextBanner() }
                 header
+                continuityCard
                 gpuCard
                 thermalCard
                 fanManualCard
@@ -111,7 +112,7 @@ struct ControlView: View {
 
     private var header: some View {
         PageHeader(title: "控制",
-                   sub: "显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准",
+                   sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准",
                    trailing: {
                        HStack(spacing: 10) {
                            if !synced {
@@ -168,6 +169,17 @@ struct ControlView: View {
 
     private func showToast(_ s: String) {
         ToastCenter.shared.show(s)
+    }
+
+    // MARK: - 无线连续互通相机（2026-12-06 引入，置于显卡路由卡上方 —— 用户指定位置）
+    //
+    // 解锁组件钉死注入 ContinuityCaptureAgent（改 Agent 的 LaunchAgent plist，
+    // 不占显卡路由的全局注入通道），App 侧 osascript 提权，不走 XPC。
+    // 逻辑见 ContinuityCamera.swift，段内状态见 ContinuityCameraCard.swift。
+    private var continuityCard: some View {
+        Card(title: "无线连续互通相机 · 附近 iPhone") {
+            ContinuityCameraSection()
+        }
     }
 
     // MARK: - 显卡路由（2026-11-17 从设置页拆回本页，置于散热模式上方）

@@ -1011,8 +1011,13 @@ struct RootView: View {
                 } message: {
                     Text("新版本已安装完成，重启 Sky CC 后生效。")
                 }
-                // 进入软件自动检查更新（静默）：延迟 5 秒跑一次，有更新才弹窗，没有/失败无声
-                .task { updater.launchSilentCheck() }
+                // 进入软件自动检查更新（静默）：延迟 5 秒跑一次，有更新才弹窗，没有/失败无声。
+                // 2026-12-06：同时启动三个更新源的每日检查（App 静默检查 + 两个驱动的
+                // 徽标检查，见 UpdateBadgeCenter），侧边栏「有更新」胶囊的数据源。
+                .task {
+                    updater.launchSilentCheck()
+                    UpdateBadgeCenter.shared.launchDailyChecks()
+                }
         }
     }
 
@@ -1048,6 +1053,12 @@ struct RootView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            // 2026-12-06（用户要求）：「有更新」胶囊 —— NVIDIA 驱动 / 网卡驱动 /
+            // 设置三个标签，当前不是最新版本时显示；三个更新源每天自动静默检查
+            // 一次（UpdateBadgeCenter）。胶囊是独立视图自己订阅，不拖累本视图。
+            if let kind = UpdateBadgeKind(p) {
+                SidebarUpdateBadge(kind: kind, selected: p == page)
+            }
             // 驱动页在别的页面后台跑安装/下载时，这一行给个转圈
             // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了）
             if p == .nvidia || p == .network {

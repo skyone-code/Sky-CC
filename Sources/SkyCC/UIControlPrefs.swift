@@ -55,6 +55,8 @@ enum UIControlPrefs {
         static let apbeat = "pref.rgb.apbeat"               // AP 心跳镜像
         // 控制页 · 显卡路由（GpuRouteSection 的开关镜像，真值在 helper）
         static let gpuRoute = "pref.settings.gpuRoute"
+        // 控制页 · 无线连续互通相机（2026-12-06）：开关镜像，真值在 Agent 的 plist
+        static let continuityCamera = "pref.control.continuityCamera"
         // 2026-11-14（用户要求）：状态栏主图标风格 —— auto=黑色模板随系统 / white / color
         static let menubarIcon = "pref.menubar.iconStyle"
     }

@@ -90,9 +90,12 @@ struct NvidiaView: View {
                 state = .failed(installed: NvidiaUpdate.installedVersion() ?? "—",
                                 message: error.localizedDescription)
             }
+            // 2026-12-06：手动检查完刷新侧边栏「有更新」胶囊（成败都刷新）
+            UpdateBadgeCenter.shared.refreshNvidia()
         } onEnrich: { rel in
             release = rel
             state = NvidiaUpdate.stateFromCache()
+            UpdateBadgeCenter.shared.refreshNvidia()
         }
     }
 

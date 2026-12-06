@@ -181,6 +181,8 @@ final class AppUpdater: ObservableObject {
                     return
                 }
                 self.updateInfo = info
+                // 2026-12-06：联动侧边栏「设置」标签的「有更新」胶囊
+                UpdateBadgeCenter.shared.refreshApp()
                 self.showUpdateAlert = true
             }
         }
