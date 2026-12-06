@@ -1,15 +1,15 @@
 {
-  "tag": "3.2.8",
-  "version": "3.2.8",
-  "dmg_name": "Sky CC-3.2.8-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.2.8/Sky%20CC-3.2.8-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-3.2.8-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.2.8/Sky%20CC-3.2.8-LAPQC71x.pkg",
-  "size": 8928600,
-  "sha256": "370d28ad802927f6af9feeda3a4205d98498919e35b6a5c3b214bae83f7d8570",
-  "published_at": "2026-11-24T22:48:45+08:00",
-  "notes": "3.2.8：显卡路由改为白名单模式——开关只管注入总闸，只有白名单里的 app 默认使用独显，其余跟随系统，升级后旧名单作废需重新添加；修复开机自动加载内核扩展从未生效的问题；界面提示全面更名。建议所有用户升级",
-  "pkg_size": 7035383,
-  "pkg_sha256": "95ddac0dfc111d46eb2adc55a130f9dcd2e12d7c57d404db049fcb304199017e",
-  "date": "2026-11-24"
+  "tag": "3.2.9",
+  "version": "3.2.9",
+  "dmg_name": "Sky CC-3.2.9-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.2.9/Sky%20CC-3.2.9-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-3.2.9-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.2.9/Sky%20CC-3.2.9-LAPQC71x.pkg",
+  "size": 8965429,
+  "sha256": "aea4f0d048662608efea940e47a3609cf3ab29ee55df1c5c80d3802957216991",
+  "published_at": "2026-12-06T23:36:17+08:00",
+  "notes": "3.2.9：新增无线连续互通相机解锁——控制页一键让 nearby iPhone 作为无线连续互通相机使用，注入只影响系统相机协商进程，关闭即完全还原，重启后依然生效；侧边栏 NVIDIA 驱动/网卡驱动/设置三个标签新增「有更新」提醒，每天自动静默检查一次。按需升级",
+  "pkg_size": 7070850,
+  "pkg_sha256": "05a8d5181828970fe96b0101022097b0b5e0e1cf77f3c12234bcbfc1cfdfcfb0",
+  "date": "2026-12-06"
 }
