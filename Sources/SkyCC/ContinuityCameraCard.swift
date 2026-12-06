@@ -72,7 +72,7 @@ struct ContinuityCameraSection: View {
             }
 
             if !hideCardSubs {
-                Text("开启需要授权一次（root 改系统 plist），完成后自动重启 Agent 立即生效，重启电脑后依然有效。仍需 iPhone 与本机登录同一 Apple ID 且开启蓝牙与 Wi-Fi。与显卡路由的注入相互独立、可同时开启。前提：SIP 的 Filesystem Protections 需为关闭状态。")
+                Text("开启后自动重启系统相机协商进程，立即生效，全程无需授权（注入库缺失时才需授权补拷一次）。重启电脑后打开 Sky CC 自动恢复注入。仍需 iPhone 与本机登录同一 Apple ID 且开启蓝牙与 Wi-Fi。注入通道与显卡路由共用、条目各管各的，可同时开启。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)

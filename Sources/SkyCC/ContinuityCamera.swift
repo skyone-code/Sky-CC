@@ -8,23 +8,28 @@
 //  magic / usable / nearby 判定强真，黑苹果没有 Apple 无线芯片的 proximity
 //  配对链路，原厂判定过不了，附近 iPhone 因此当不了无线连续互通相机。
 //
-//  注入方式（用户拍板：**钉死单进程，不走全局注入**）：
-//  直接往 /System/Library/LaunchAgents/com.apple.cmio.ContinuityCaptureAgent.plist
-//  写 EnvironmentVariables.DYLD_INSERT_LIBRARIES —— 只有 ContinuityCaptureAgent
-//  一个进程带这个变量。与显卡路由的全局注入（NativeGPU 的 launchctl setenv，
-//  影响之后启动的所有 GUI 进程）**相互独立、互不干扰**，可同时开启；即使两个
-//  同时开，Agent 里多带一个 gpu-router 也无害（它自己按白名单过滤）。
+//  注入方式（2026-12-06 实测定型，全程用户域、无需 root）：
+//  ① launchctl setenv DYLD_INSERT_LIBRARIES 挂到 gui 域（与显卡路由共用同一个
+//     变量，条目合并/摘除见 InjectionEnv——两条 dylib 各自带进程名门卫，
+//     插进不相关进程立即退出，无副作用）；
+//  ② 重启 ContinuityCaptureAgent：kickstart -k（任务不在域里时先 bootstrap
+//     再 kickstart）。新进程继承域级变量，dylib 加载、swizzle 命中。
+//  实测 marker 全命中（loaded / hooked / monitor-hooked / device-hooked /
+//  getter-called），用户确认生效。
 //
-//  为什么在 App 侧做、不进 helper 的 NativeAPI：
-//  ① 改 /System 下的 plist 需要 root，沿用驱动安装那套 osascript 提权；
-//  ② helper 的 XPC mcPost 是单连接串行队列，提权弹窗等用户输密码可能几十秒，
-//     卡在 XPC 里会把监控轮询（每 2 秒一次）全部堵死 —— DriverInstaller /
-//     NetworkInstaller 的先例就是 App 侧直接跑 osascript，本处对齐同一模式。
-//     动作是秒级的（PlistBuddy 增删键 + bootout/bootstrap 重拉 Agent）。
+//  历史教训：最初的方案是往 /System/Library/LaunchAgents/…plist 写
+//  EnvironmentVariables——本机 /System 是密封卷只读（SIP Filesystem Protections
+//  关闭也不够，BaseSystem Verification 开着），PlistBuddy 写入返回成功但实际
+//  被丢弃，注入从未生效。勿再走改系统 plist 的路。
 //
-//  前提：SIP 的 Filesystem Protections 必须关闭（本机自定义 SIP 配置已关），
-//  否则 root 也写不了 /System/Library/LaunchAgents —— 脚本会失败并把原因
-//  写进日志，UI 如实显示。
+//  为什么在 App 侧做、不进 helper 的 NativeAPI：动作本身秒级，走 helper XPC
+//  也可以；但保留 App 侧的原因是 dylib 缺失时的补拷贝要走 osascript 提权
+//  （几十秒密码弹窗），进 XPC 会堵死监控轮询——与 DriverInstaller /
+//  NetworkInstaller 的先例对齐。正常开关路径无 root、无弹窗、无 XPC。
+//
+//  持久性：launchd 域级变量重启清空。开关状态存
+//  UIControlPrefs.K.continuityCamera，App 启动时 reArmIfEnabled() 自动恢复
+//  （App 常驻菜单栏，每次开机都会跑一次）。
 //
 
 import Foundation
@@ -33,6 +38,7 @@ enum ContinuityCameraControl {
 
     static let agentLabel = "com.apple.cmio.ContinuityCaptureAgent"
     static let agentName  = "ContinuityCaptureAgent"
+    /// Agent 的 LaunchAgent plist——只在 bootstrap 任务时用到（只读），从不改写
     static let plistURL   = URL(fileURLWithPath:
         "/System/Library/LaunchAgents/\(agentLabel).plist")
     /// 注入库的系统落点（pkg 安装时随 gpu-router 一起进 /Library/GPUBundles）
@@ -59,27 +65,8 @@ enum ContinuityCameraControl {
 
     // MARK: - 状态（无需 root，App 直接读）
 
-    /// plist 里 EnvironmentVariables.DYLD_INSERT_LIBRARIES 的当前值（未设置返回 nil）
-    static func plistInjectedValue() -> String? {
-        let (out, ok) = NativeProc.runCapture("/usr/libexec/PlistBuddy",
-            ["-c", "Print :EnvironmentVariables:DYLD_INSERT_LIBRARIES", plistURL.path])
-        guard ok else { return nil }
-        let s = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? nil : s
-    }
-
     static func isInjected() -> Bool {
-        guard let v = plistInjectedValue() else { return false }
-        // 光比字符串会把软链误判，两边规范化后再比
-        let want = URL(fileURLWithPath: systemDylib.path).resolvingSymlinksInPath().path
-        for seg in v.split(separator: ":") {
-            let p = String(seg)
-            if p == systemDylib.path
-                || URL(fileURLWithPath: p).resolvingSymlinksInPath().path == want {
-                return true
-            }
-        }
-        return false
+        InjectionEnv.contains(systemDylib.path)
     }
 
     static func agentRunning() -> Bool {
@@ -89,57 +76,137 @@ enum ContinuityCameraControl {
 
     /// UI 一次性读全量状态
     static func state() -> [String: Any] {
-        let inj = plistInjectedValue()
+        let inj = isInjected()
         var out: [String: Any] = [
             "ok": true,
-            "injected": isInjected(),
-            "injectedValue": inj ?? "",
+            "injected": inj,
+            "injectedValue": InjectionEnv.currentValue() ?? "",
             "dylibPresent": dylibURL != nil,
             "dylib": dylibURL?.path ?? "",
             "agentRunning": agentRunning(),
             "plistPath": plistURL.path,
         ]
-        // 说明性字段，UI 直接展示
-        out["effective"] = (inj != nil)
-            ? "已钉死注入 ContinuityCaptureAgent（重启 Agent 后生效）"
+        out["effective"] = inj
+            ? "已注入 ContinuityCaptureAgent，hook 生效中"
             : "未注入（系统原厂判定）"
         return out
     }
 
-    // MARK: - 开关（osascript 提权，App 侧执行）
+    // MARK: - Agent 重启（用户域，无 root）
 
-    /// 生成并提权执行 enable/disable 脚本。
-    /// 脚本落盘 ~/Library/Application Support/SkyCC/bin/（保留备查），动作幂等可重复跑。
+    /// kickstart 优先；任务不在 gui 域里（被 bootout 过 / 登录后未加载）时
+    /// 先 bootstrap 再 kickstart。bootstrap 读的是系统原版 plist（只读不写）。
+    @discardableResult
+    static func restartAgent() -> Bool {
+        let uid = getuid()
+        let ( _, ok) = NativeProc.runCapture("/bin/launchctl",
+            ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
+        if ok { return true }
+        _ = NativeProc.runCapture("/bin/launchctl",
+            ["bootstrap", "gui/\(uid)", plistURL.path])
+        let (_, ok2) = NativeProc.runCapture("/bin/launchctl",
+            ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
+        return ok2
+    }
+
+    // MARK: - 开关
+
+    /// 开/关。正常路径全程用户域（setenv + 重启 Agent），秒级完成、无弹窗；
+    /// 只有 dylib 不在系统路径时才走一次 osascript 提权补拷贝。
     static func setMode(on: Bool) async -> [String: Any] {
         guard dylibURL != nil else {
             return ["ok": false,
                     "error": "找不到 skycc-continuity.dylib（应随 app 打包在 Contents/Resources）"]
         }
-        // 交给脚本的拷贝来源：优先包内副本（保证新版覆盖旧版）；
-        // 只有系统路径一份时传自身（脚本里 cp -f 自己无害）
-        let source = bundledURL?.path ?? systemDylib.path
 
+        // 1) dylib 就位：pkg 安装时已进 /Library/GPUBundles；缺失才提权补拷
+        if !FileManager.default.fileExists(atPath: systemDylib.path) {
+            if let err = await privilegedCopyDylib() {
+                return ["ok": false, "error": err]
+            }
+        }
+
+        // 2) 注入列表加/摘条目（与显卡路由共存，互不覆盖）
+        if on {
+            guard InjectionEnv.add(systemDylib.path) else {
+                return ["ok": false, "error": "launchctl setenv 失败"]
+            }
+        } else {
+            guard InjectionEnv.remove(systemDylib.path) else {
+                return ["ok": false, "error": "launchctl 摘除条目失败"]
+            }
+        }
+
+        // 3) 重启 Agent，新进程带着注入变量起来
+        let agentOK = restartAgent()
+
+        // 4) 回读真值确认
+        let injected = isInjected()
+        if on != injected {
+            return ["ok": false,
+                    "error": on ? "环境变量已设但回读不到条目（launchctl 异常）"
+                                : "摘除条目后回读仍存在（launchctl 异常）"]
+        }
+        if on && !agentRunning() && !agentOK {
+            return ["ok": false,
+                    "error": "注入已挂上但 Agent 重启失败——下次它被相机栈拉起时同样生效，或重启电脑后由 Sky CC 恢复"]
+        }
+
+        UIControlPrefs.set(UIControlPrefs.K.continuityCamera, on)
+        return ["ok": true,
+                "note": on ? "已注入 ContinuityCaptureAgent 并重启生效；重启电脑后打开 Sky CC 会自动恢复"
+                           : "已摘除注入条目，Agent 已恢复系统原厂判定",
+                "injected": injected]
+    }
+
+    /// 重启电脑后 launchd 域级变量清空——App 启动时按上次开关状态恢复注入。
+    /// App 常驻菜单栏，每次开机都会跑到。幂等：已注入 / 开关记录为关 / dylib
+    /// 缺失时直接返回。
+    static func reArmIfEnabled() async {
+        await Task.detached(priority: .utility) {
+            guard UIControlPrefs.bool(UIControlPrefs.K.continuityCamera) == true,
+                  FileManager.default.fileExists(atPath: systemDylib.path),
+                  !isInjected() else { return }
+            guard InjectionEnv.add(systemDylib.path) else { return }
+            restartAgent()
+        }.value
+    }
+
+    // MARK: - dylib 缺失时的提权补拷贝（罕见路径：手动删了 /Library/GPUBundles 里的文件）
+
+    /// 成功返回 nil，失败返回错误文案
+    private static func privilegedCopyDylib() async -> String? {
+        guard let source = bundledURL ?? dylibURL else {
+            return "包内也没有注入库副本，无法补拷"
+        }
         let binDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/SkyCC/bin", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: binDir,
                                                     withIntermediateDirectories: true)
         } catch {
-            return ["ok": false, "error": "建脚本目录失败：\(error.localizedDescription)"]
+            return "建脚本目录失败：\(error.localizedDescription)"
         }
-        let scriptURL = binDir.appendingPathComponent(on ? "continuity-enable.sh"
-                                                        : "continuity-disable.sh")
-        let logURL = binDir.appendingPathComponent("continuity-\(on ? "enable" : "disable")-last.log")
+        let scriptURL = binDir.appendingPathComponent("continuity-dylib-copy.sh")
+        let logURL = binDir.appendingPathComponent("continuity-dylib-copy-last.log")
+        let sh = DriverInstaller.sh
+        let script = """
+        #!/bin/sh
+        # Sky CC 连续互通注入库补拷贝（用户手动删除 /Library/GPUBundles 里的文件时兜底）
+        set -u
+        /bin/cp -f \(sh(source.path)) \(sh(systemDylib.path)) \\
+            || { echo "STOP: 拷贝失败"; exit 1; }
+        /usr/sbin/chown root:wheel \(sh(systemDylib.path))
+        /bin/chmod 644 \(sh(systemDylib.path))
+        echo "DONE"
+        """
         do {
-            try scriptText(on: on, dylibSource: source, dylibTarget: systemDylib.path)
-                .write(to: scriptURL, atomically: true, encoding: .utf8)
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755],
                                                   ofItemAtPath: scriptURL.path)
         } catch {
-            return ["ok": false, "error": "写脚本失败：\(error.localizedDescription)"]
+            return "写补拷脚本失败：\(error.localizedDescription)"
         }
-
-        // 提权执行（同步等待完成；动作秒级，主要延迟是用户输密码）
         let result: (ok: Bool, timedOut: Bool, output: String) = await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let r = DriverInstaller.runWithAdminPrivileges(
@@ -149,99 +216,12 @@ enum ContinuityCameraControl {
                 cont.resume(returning: r)
             }
         }
-
-        if result.timedOut {
-            return ["ok": false,
-                    "error": "提权执行超时（120 秒）——多半是密码弹窗一直没输入或 /System 卡住"]
-        }
-        guard result.ok else {
+        if result.timedOut { return "提权补拷超时（120 秒）" }
+        guard result.ok,
+              FileManager.default.fileExists(atPath: systemDylib.path) else {
             let out = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["ok": false,
-                    "error": out.isEmpty ? "提权执行失败（用户取消或授权拒绝）" : out]
+            return out.isEmpty ? "补拷注入库失败（用户取消或授权拒绝）" : out
         }
-
-        // 执行后回读真值确认（脚本输出说 DONE 不算数，plist 才是权威）
-        let injected = isInjected()
-        if on && !injected {
-            return ["ok": false,
-                    "error": "脚本执行完但 plist 里没有注入变量——多半是 /System 不可写（SIP Filesystem Protections 未关）"]
-        }
-        if !on && injected {
-            return ["ok": false, "error": "脚本执行完但 plist 里仍有注入变量"]
-        }
-        return ["ok": true,
-                "note": on ? "已钉死注入 ContinuityCaptureAgent，Agent 已重启，无需再操作"
-                           : "已移除注入，Agent 已恢复系统原厂判定",
-                "injected": injected]
-    }
-
-    // MARK: - 脚本
-
-    private static func scriptText(on: Bool, dylibSource: String, dylibTarget: String) -> String {
-        let sh = DriverInstaller.sh
-        // 按方向直接生成对应分支体：提权执行（do shell script）不带参数，
-        // 不能靠 $1 在脚本内部分流 —— enable/disable 两份文本各自只含自己的动作
-        let body: String
-        if on {
-            body = """
-                    echo "-- 校验/安装注入库"
-                    # 包内副本优先（保证 dylib 与 app 版本一致）；系统路径已有且包内缺失则沿用
-                    if [ -f "$SRC" ]; then
-                        /bin/cp -f "$SRC" "$DYLIB" \\
-                            && /usr/sbin/chown root:wheel "$DYLIB" \\
-                            && /bin/chmod 644 "$DYLIB" \\
-                            || { echo "STOP: 拷贝注入库失败（$DYLIB）"; exit 1; }
-                    fi
-                    [ -f "$DYLIB" ] || { echo "STOP: 注入库缺失（$DYLIB）"; exit 1; }
-
-                    echo "-- 写入 plist 环境变量（只有 Agent 一个进程会带上它）"
-                    "$PB" -c "Delete :EnvironmentVariables" "$PLIST" 2>/dev/null || true
-                    "$PB" -c "Add :EnvironmentVariables dict" "$PLIST" \\
-                        || { echo "STOP: plist 写入失败（多半 /System 不可写，SIP 未关）"; exit 1; }
-                    "$PB" -c "Add :EnvironmentVariables:DYLD_INSERT_LIBRARIES string $DYLIB" "$PLIST" \\
-                        || { echo "STOP: 写入 DYLD_INSERT_LIBRARIES 失败"; exit 1; }
-            """
-        } else {
-            body = """
-                    echo "-- 删除 plist 环境变量"
-                    "$PB" -c "Delete :EnvironmentVariables" "$PLIST" 2>/dev/null \\
-                        || echo "   （原本就没有，跳过）"
-            """
-        }
-        return """
-        #!/bin/sh
-        # ------------------------------------------------------------------
-        # Sky CC 无线连续互通相机解锁 —— \(on ? "启用" : "停用")
-        # \(on ? "往 \(plistURL.path) 写入 EnvironmentVariables.DYLD_INSERT_LIBRARIES" : "从 plist 删除 EnvironmentVariables 键")
-        # 只影响 ContinuityCaptureAgent 一个进程（钉死单进程注入，用户拍板）。
-        # 幂等：重复执行结果一致。全程写 stdout 供 App 侧回显。
-        # ------------------------------------------------------------------
-        set -u
-        PLIST=\(sh(plistURL.path))
-        DYLIB=\(sh(dylibTarget))
-        SRC=\(sh(dylibSource))
-        LABEL=\(sh(agentLabel))
-        PB=/usr/libexec/PlistBuddy
-        UID_N=$(/usr/bin/stat -f %u /dev/console)
-
-        restart_agent() {
-            echo "-- 重启 \(agentName)"
-            /bin/launchctl bootout "gui/$UID_N/$LABEL" 2>/dev/null || true
-            sleep 1
-            # bootout 后 launchd 可能已按标准目录自动重新 bootstrap，此时再
-            # bootstrap 会报 already bootstrapped —— 报错就退回 kickstart 强制重启
-            /bin/launchctl bootstrap "gui/$UID_N" "$PLIST" 2>/dev/null \\
-              || /bin/launchctl kickstart -k "gui/$UID_N/$LABEL" 2>/dev/null || true
-        }
-
-        echo "== Sky CC 连续互通相机解锁 \(on ? "启用" : "停用") $(date '+%F %T') =="
-
-        \(body)
-
-        restart_agent
-        echo "-- 当前 plist 注入值："
-        "$PB" -c "Print :EnvironmentVariables:DYLD_INSERT_LIBRARIES" "$PLIST" 2>/dev/null || echo "   （无）"
-        echo "DONE"
-        """
+        return nil
     }
 }

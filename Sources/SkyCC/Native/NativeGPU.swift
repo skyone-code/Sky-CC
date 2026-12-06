@@ -172,21 +172,26 @@ enum NativeGPU {
     }
 
     static func isInjected() -> Bool {
-        guard let v = injectedValue() else { return false }
-        let want = canonical(v)
-        for cand in dylibCandidates where canonical(cand.path) == want { return true }
+        // 2026-12-06 起变量与连续互通解锁共用（InjectionEnv 列表制），
+        // 逐候选路径查条目，不能再整串比对
+        for cand in dylibCandidates where InjectionEnv.contains(cand.path) { return true }
         return false
     }
 
     // MARK: - 开关
 
-    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（unsetenv，完全不注入）
+    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（摘掉本条目）
+    /// 2026-12-06 列表制：DYLD_INSERT_LIBRARIES 与连续互通解锁共用一个 gui 域变量，
+    /// 开关只增删 gpu-router 自己的条目，其余条目（连续互通等）原样保留
     static func setMode(_ mode: String) -> [String: Any] {
         if mode == "off" {
-            let (_, ok) = NativeProc.runCapture("/bin/launchctl",
-                                                ["unsetenv", "DYLD_INSERT_LIBRARIES"])
-            guard ok else { return ["ok": false, "error": "launchctl unsetenv 失败"] }
-            return ["ok": true, "mode": "off", "note": "完全不注入，所有 app 跟随系统（默认核显）"]
+            for cand in dylibCandidates { InjectionEnv.remove(cand.path) }
+            // 以回读为准：任何 gpu-router 候选路径仍在列表里就是失败
+            if dylibCandidates.contains(where: { InjectionEnv.contains($0.path) }) {
+                return ["ok": false, "error": "launchctl 摘除注入条目失败"]
+            }
+            return ["ok": true, "mode": "off",
+                    "note": "显卡路由已关闭，名单内 app 不再被接管；其余注入条目（连续互通等）不受影响"]
         }
 
         guard mode == "dgpu" else { return ["ok": false, "error": "未知模式: \(mode)"] }
@@ -207,10 +212,8 @@ enum NativeGPU {
         p["mode"] = "whitelist"
         _ = writePolicy(p)
 
-        let (out, ok) = NativeProc.runCapture("/bin/launchctl",
-                                              ["setenv", "DYLD_INSERT_LIBRARIES", dylib.path])
-        guard ok else {
-            return ["ok": false, "error": "launchctl setenv 失败: \(out)"]
+        guard InjectionEnv.add(dylib.path) else {
+            return ["ok": false, "error": "launchctl setenv 失败"]
         }
         var note = "注入已启用：白名单内的 app 默认使用独显，其余跟随系统；已在运行的 app 需重启才生效"
         if includeList().isEmpty {

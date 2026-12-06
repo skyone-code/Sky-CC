@@ -1017,6 +1017,9 @@ struct RootView: View {
                 .task {
                     updater.launchSilentCheck()
                     UpdateBadgeCenter.shared.launchDailyChecks()
+                    // launchd 域级注入变量重启会清空：App 常驻菜单栏，启动时按
+                    // 上次开关状态恢复连续互通相机的注入（见 ContinuityCameraControl）
+                    await ContinuityCameraControl.reArmIfEnabled()
                 }
         }
     }
