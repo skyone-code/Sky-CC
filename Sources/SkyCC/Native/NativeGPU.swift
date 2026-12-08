@@ -171,27 +171,62 @@ enum NativeGPU {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().path
     }
 
+    // MARK: - 注入通道（2026-12-08 解耦：显卡路由独占 gui 域全局变量）
+
+    // 连续互通相机解锁已改走 LaunchAgent 覆盖副本（任务级变量，见
+    // ContinuityCamera.swift），不再占用这个全局通道。此处的 setenv/unsetenv
+    // 就是显卡路由自己的整读整写，与 3.2.8 行为一致。
+    // 唯一的兼容处理：3.2.9 时代连续互通的条目混在这个变量里，开关时把
+    // skycc-continuity 条目顺手剥掉，让通道回到纯显卡路由状态。
+
+    /// 把当前变量值里的 skycc-continuity 残留条目剥掉后剩下的条目
+    private static func nonContinuityEntries() -> [String] {
+        guard let v = injectedValue() else { return [] }
+        return v.split(separator: ":").map(String.init)
+            .filter { !$0.isEmpty && !$0.contains("skycc-continuity") }
+    }
+
+    /// 写整条变量（空数组 = unsetenv）
+    @discardableResult
+    private static func setEnv(_ paths: [String]) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        if paths.isEmpty {
+            p.arguments = ["unsetenv", "DYLD_INSERT_LIBRARIES"]
+        } else {
+            p.arguments = ["setenv", "DYLD_INSERT_LIBRARIES",
+                           paths.joined(separator: ":")]
+        }
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        do { try p.run(); p.waitUntilExit() } catch { return false }
+        return p.terminationStatus == 0
+    }
+
     static func isInjected() -> Bool {
-        // 2026-12-06 起变量与连续互通解锁共用（InjectionEnv 列表制），
-        // 逐候选路径查条目，不能再整串比对
-        for cand in dylibCandidates where InjectionEnv.contains(cand.path) { return true }
+        let want = systemURLs.map { canonical($0.path) }
+        for entry in nonContinuityEntries() where want.contains(canonical(entry)) {
+            return true
+        }
         return false
     }
 
     // MARK: - 开关
 
-    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（摘掉本条目）
-    /// 2026-12-06 列表制：DYLD_INSERT_LIBRARIES 与连续互通解锁共用一个 gui 域变量，
-    /// 开关只增删 gpu-router 自己的条目，其余条目（连续互通等）原样保留
+    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（unsetenv）
+    /// 2026-12-08 解耦：本通道归显卡路由独占，开启整写、关闭整清；
+    /// skycc-continuity 残留条目（3.2.9 遗留）顺手剥除
     static func setMode(_ mode: String) -> [String: Any] {
         if mode == "off" {
-            for cand in dylibCandidates { InjectionEnv.remove(cand.path) }
-            // 以回读为准：任何 gpu-router 候选路径仍在列表里就是失败
-            if dylibCandidates.contains(where: { InjectionEnv.contains($0.path) }) {
+            guard setEnv(nonContinuityEntries()) else {
+                return ["ok": false, "error": "launchctl 摘除注入条目失败"]
+            }
+            // 以回读为准：还有 gpu-router 候选路径残留就是失败
+            if isInjected() {
                 return ["ok": false, "error": "launchctl 摘除注入条目失败"]
             }
             return ["ok": true, "mode": "off",
-                    "note": "显卡路由已关闭，名单内 app 不再被接管；其余注入条目（连续互通等）不受影响"]
+                    "note": "显卡路由已关闭，名单内 app 不再被接管"]
         }
 
         guard mode == "dgpu" else { return ["ok": false, "error": "未知模式: \(mode)"] }
@@ -212,7 +247,12 @@ enum NativeGPU {
         p["mode"] = "whitelist"
         _ = writePolicy(p)
 
-        guard InjectionEnv.add(dylib.path) else {
+        // 保留未知条目（用户手工加的）、剥掉连续互通残留与自己的旧路径、追加选中路径
+        var list = nonContinuityEntries().filter { entry in
+            !systemURLs.contains(where: { canonical($0.path) == canonical(entry) })
+        }
+        list.append(dylib.path)
+        guard setEnv(list) else {
             return ["ok": false, "error": "launchctl setenv 失败"]
         }
         var note = "注入已启用：白名单内的 app 默认使用独显，其余跟随系统；已在运行的 app 需重启才生效"

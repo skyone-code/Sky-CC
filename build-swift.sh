@@ -51,7 +51,7 @@ PROJ="$BUILD/app-resources"
 [ -d "$PROJ" ] || { echo "错误：找不到资源目录 $PROJ" >&2; exit 1; }
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
-VERSION="3.3.0"
+VERSION="3.3.1"
 # 显示版本（侧边栏/设置页文案）：纯数字版本（2026-11-18 用户要求：全 app 去掉
 # 版本号里的机型后缀字样；PKGBASE 文件名里的 LAPQC71x 保留仅作分发区分）
 DISPLAY_VERSION="$VERSION"
@@ -421,10 +421,13 @@ echo "==> 7/8 组装 pkg payload（app + gpu-router.dylib）"
 # 在 dyld 加载阶段被沙箱拒绝（termination: DYLD / file system sandbox blocked open）
 # 直接 SIGABRT 闪退。这个目录 root:wheel 755，普通用户写不进去，
 # 只能靠 Installer 以 root 安装 —— 这就是 pkg 存在的理由。
-mkdir -p "$PKGROOT/Applications" "$PKGROOT/Library/GPUBundles"
+mkdir -p "$PKGROOT/Applications" "$PKGROOT/Library/GPUBundles" \
+         "$PKGROOT/Library/Application Support/SkyCC/Continuity"
 cp -R "$APP" "$PKGROOT/Applications/"
 install -m 644 "$RES/gpu-router.dylib" "$PKGROOT/Library/GPUBundles/gpu-router.dylib"
-install -m 644 "$RES/skycc-continuity.dylib" "$PKGROOT/Library/GPUBundles/skycc-continuity.dylib"
+# 连续互通注入库独立落点（2026-12-08 解耦：不再与显卡路由共住 GPUBundles）
+install -m 644 "$RES/skycc-continuity.dylib" \
+    "$PKGROOT/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib"
 
 # ⚠️ 权限归位（必须）：构建环境的 umask 是 077，staging 里所有文件都是 700 root:wheel。
 # pkgbuild 会把这些权限原样打进 payload，装完普通用户读不到 Contents/Info.plist，

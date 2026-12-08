@@ -1,15 +1,15 @@
 {
-  "tag": "3.3.0",
-  "version": "3.3.0",
-  "dmg_name": "Sky CC-3.3.0-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.0/Sky%20CC-3.3.0-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-3.3.0-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.0/Sky%20CC-3.3.0-LAPQC71x.pkg",
-  "size": 8975888,
-  "sha256": "582c42c35ce5850eec9d52e93c10d0aa285408a622e60ba6bafb55b9cd8d9619",
-  "published_at": "2026-12-07T00:16:18+08:00",
-  "notes": "3.3.0：修复无线连续互通相机解锁——3.2.9 的开关在实机上无效（系统卷只读导致注入写入被丢弃），现改为 launchctl 用户域注入 + 自动重启相机协商进程，开启无需授权、秒级生效；重启电脑后打开 Sky CC 自动恢复；与显卡路由的注入通道合并但条目互不覆盖。建议 3.2.9 用户升级",
-  "pkg_size": 7083780,
-  "pkg_sha256": "7ea7b3a31fd8edcb21430f9bd5ccd68457f39f6a58ff34f914267ee348bd404b",
-  "date": "2026-12-07"
+  "tag": "3.3.1",
+  "version": "3.3.1",
+  "dmg_name": "Sky CC-3.3.1-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.1/Sky%20CC-3.3.1-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-3.3.1-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.1/Sky%20CC-3.3.1-LAPQC71x.pkg",
+  "size": 8971723,
+  "sha256": "2ad177f195882eab9056aa3f2cea92ff72a148863aaa65909d66cff23def9f4a",
+  "published_at": "2026-12-09T04:06:10+08:00",
+  "notes": "3.3.1：无线连续互通相机解锁注入机制二次返工——3.3.0 的 launchctl setenv 是 gui 域全局变量，所有新开 GUI 进程都会被注入，风险面失控。现改为 LaunchAgent 覆盖副本，注入只挂在 ContinuityCaptureAgent 一个任务上（钉死单进程），全局变量保持为空；与显卡路由注入通道彻底解耦，dylib 移至 /Library/Application Support/SkyCC/Continuity/；无持久性，重启归零；无签名库一律拒绝挂载。装了 3.3.0 的用户务必升级",
+  "pkg_size": 7080004,
+  "pkg_sha256": "2f40ca9fbb9dcbf6eb53a632a90fcfbf5f3e8f50569ab7a3c2bb56b6888e4310",
+  "date": "2026-12-09"
 }

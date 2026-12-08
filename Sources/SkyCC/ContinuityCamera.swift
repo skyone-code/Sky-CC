@@ -8,28 +8,30 @@
 //  magic / usable / nearby 判定强真，黑苹果没有 Apple 无线芯片的 proximity
 //  配对链路，原厂判定过不了，附近 iPhone 因此当不了无线连续互通相机。
 //
-//  注入方式（2026-12-06 实测定型，全程用户域、无需 root）：
-//  ① launchctl setenv DYLD_INSERT_LIBRARIES 挂到 gui 域（与显卡路由共用同一个
-//     变量，条目合并/摘除见 InjectionEnv——两条 dylib 各自带进程名门卫，
-//     插进不相关进程立即退出，无副作用）；
-//  ② 重启 ContinuityCaptureAgent：kickstart -k（任务不在域里时先 bootstrap
-//     再 kickstart）。新进程继承域级变量，dylib 加载、swizzle 命中。
-//  实测 marker 全命中（loaded / hooked / monitor-hooked / device-hooked /
-//  getter-called），用户确认生效。
+//  注入方式（2026-12-08 实测定型：用户域 LaunchAgent 覆盖，单进程钉死、零提权）：
+//  把系统 Agent 的 LaunchAgent plist 原样拷一份到 App 数据目录，在副本里加
+//  EnvironmentVariables.DYLD_INSERT_LIBRARIES 指向注入库，然后
+//  bootout 系统任务 → bootstrap 副本任务。launchd 从此按副本的定义拉起
+//  ContinuityCaptureAgent——**只有这一个任务**带着注入变量，gui 域全局的
+//  launchctl getenv 保持为空，其他任何进程不受影响。
 //
-//  历史教训：最初的方案是往 /System/Library/LaunchAgents/…plist 写
-//  EnvironmentVariables——本机 /System 是密封卷只读（SIP Filesystem Protections
-//  关闭也不够，BaseSystem Verification 开着），PlistBuddy 写入返回成功但实际
-//  被丢弃，注入从未生效。勿再走改系统 plist 的路。
+//  历史方案与教训（勿走回头路）：
+//  · 改 /System/Library/LaunchAgents/…plist——密封卷只读，PlistBuddy 写入返回
+//    成功但实际被丢弃（本机 SIP Filesystem Protections 关闭也不够）。
+//  · launchctl setenv 全局挂变量——变量是整个 gui 域的，无签名 dylib 会把
+//    所有新开的 GUI 进程（包括 SecurityAgent）在注入失败时击杀，弹窗风暴；
+//    签名版也只能做到"进程名门卫兜底"，全局面太大。已废弃。
+//  · 副本不能放 ~/Library/LaunchAgents/——那是 launchd 的自动加载目录，
+//    等于变相开机启动项。副本放 App 数据目录（launchd 不自动加载该路径），
+//    只在 bootstrap 时显式喂给 launchd。
 //
-//  为什么在 App 侧做、不进 helper 的 NativeAPI：动作本身秒级，走 helper XPC
-//  也可以；但保留 App 侧的原因是 dylib 缺失时的补拷贝要走 osascript 提权
-//  （几十秒密码弹窗），进 XPC 会堵死监控轮询——与 DriverInstaller /
-//  NetworkInstaller 的先例对齐。正常开关路径无 root、无弹窗、无 XPC。
+//  持久性（用户拍板 2026-12-08）：**没有持久性**。副本 plist 不在任何自动
+//  加载路径，重启后 launchd 回到系统原版任务，注入自然归零。App 不做 reArm、
+//  不做开机恢复；下次要开就在 App 里再点一次。开关位置仍记在
+//  UIControlPrefs.K.continuityCamera，仅作 UI 首帧记忆，不是恢复依据。
 //
-//  持久性：launchd 域级变量重启清空。开关状态存
-//  UIControlPrefs.K.continuityCamera，App 启动时 reArmIfEnabled() 自动恢复
-//  （App 常驻菜单栏，每次开机都会跑一次）。
+//  为什么在 App 侧做、不进 helper 的 NativeAPI：动作全程用户域、秒级、无
+//  弹窗、无 XPC 阻塞风险，App 直接跑最简单。
 //
 
 import Foundation
@@ -38,39 +40,44 @@ enum ContinuityCameraControl {
 
     static let agentLabel = "com.apple.cmio.ContinuityCaptureAgent"
     static let agentName  = "ContinuityCaptureAgent"
-    /// Agent 的 LaunchAgent plist——只在 bootstrap 任务时用到（只读），从不改写
+    /// 系统原版 LaunchAgent plist（密封卷只读，永远只读不写）
     static let plistURL   = URL(fileURLWithPath:
         "/System/Library/LaunchAgents/\(agentLabel).plist")
-    /// 注入库的系统落点（pkg 安装时随 gpu-router 一起进 /Library/GPUBundles）
+    /// 覆盖副本——放 App 数据目录（launchd 不自动加载这里，不构成启动项），
+    /// 只在 bootstrap 时显式喂给 launchd。重启后没人加载它 = 注入自然归零。
+    static let overridePlist = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/SkyCC/continuity-agent.plist")
+    /// 注入库的系统落点（pkg 安装；独立目录，与显卡路由的 GPUBundles 解耦）
     static let systemDylib = URL(fileURLWithPath:
-        "/Library/GPUBundles/skycc-continuity.dylib")
-
-    // MARK: - dylib 位置
-
-    /// 包内副本（构建脚本打进 Contents/Resources，与 gpu-router.dylib 同目录）
-    static var bundledURL: URL? {
-        var v: [URL] = []
-        if let r = Bundle.main.resourceURL {
-            v.append(r.appendingPathComponent("skycc-continuity.dylib"))
-        }
-        v.append(URL(fileURLWithPath: Bundle.main.bundlePath)
-            .appendingPathComponent("Contents/Resources/skycc-continuity.dylib"))
-        return v.first { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    static var dylibURL: URL? {
-        if FileManager.default.fileExists(atPath: systemDylib.path) { return systemDylib }
-        return bundledURL
-    }
+        "/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib")
+    /// 副本里挂的注入变量值
+    static var insertValue: String { systemDylib.path }
 
     // MARK: - 状态（无需 root，App 直接读）
 
+    /// 权威判据：launchctl print 看当前加载的任务定义里有没有我们的注入变量。
+    /// 副本文件在 ≠ 注入生效（没人 bootstrap 它），所以只认任务本身的输出。
     static func isInjected() -> Bool {
-        InjectionEnv.contains(systemDylib.path)
+        let uid = getuid()
+        let (out, ok) = NativeProc.runCapture("/bin/launchctl",
+            ["print", "gui/\(uid)/\(agentLabel)"])
+        guard ok else { return false }
+        // print 输出里 environment 块会列出 DYLD_INSERT_LIBRARIES = ...skycc-continuity...
+        return out.contains("DYLD_INSERT_LIBRARIES") && out.contains("skycc-continuity")
     }
 
     static func agentRunning() -> Bool {
         let (_, ok) = NativeProc.runCapture("/usr/bin/pgrep", ["-x", agentName])
+        return ok
+    }
+
+    /// 签名保险（2026-12-08 事故教训）：无签名 dylib 进系统 Agent 会被
+    /// OS_REASON_CODESIGNING 击杀，launchd 反复拉起形成杀循环。
+    /// 挂载前必须确认落点 dylib 签名有效；无效时拒绝挂载并报错。
+    static func dylibSignatureValid() -> Bool {
+        let path = systemDylib.path
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        let (_, ok) = NativeProc.runCapture("/usr/bin/codesign", ["-v", path])
         return ok
     }
 
@@ -80,148 +87,187 @@ enum ContinuityCameraControl {
         var out: [String: Any] = [
             "ok": true,
             "injected": inj,
-            "injectedValue": InjectionEnv.currentValue() ?? "",
-            "dylibPresent": dylibURL != nil,
-            "dylib": dylibURL?.path ?? "",
+            "dylibPresent": FileManager.default.fileExists(atPath: systemDylib.path),
+            "dylib": systemDylib.path,
             "agentRunning": agentRunning(),
+            "overridePlist": overridePlist.path,
             "plistPath": plistURL.path,
         ]
         out["effective"] = inj
-            ? "已注入 ContinuityCaptureAgent，hook 生效中"
+            ? "已注入 ContinuityCaptureAgent（任务级覆盖），hook 生效中"
             : "未注入（系统原厂判定）"
         return out
     }
 
-    // MARK: - Agent 重启（用户域，无 root）
+    // MARK: - launchd 任务装载（用户域，无 root）
 
-    /// kickstart 优先；任务不在 gui 域里（被 bootout 过 / 登录后未加载）时
-    /// 先 bootstrap 再 kickstart。bootstrap 读的是系统原版 plist（只读不写）。
     @discardableResult
-    static func restartAgent() -> Bool {
+    static func bootoutAgent() -> Bool {
         let uid = getuid()
-        let ( _, ok) = NativeProc.runCapture("/bin/launchctl",
+        let (_, ok) = NativeProc.runCapture("/bin/launchctl",
+            ["bootout", "gui/\(uid)/\(agentLabel)"])
+        return ok
+    }
+
+    /// bootstrap 指定 plist（系统原版或覆盖副本）
+    @discardableResult
+    static func bootstrapAgent(_ plist: URL) -> Bool {
+        let uid = getuid()
+        let (_, ok) = NativeProc.runCapture("/bin/launchctl",
+            ["bootstrap", "gui/\(uid)", plist.path])
+        return ok
+    }
+
+    /// kickstart -k：让当前加载的任务立即重启（内存里的 hook 卸载全靠重启）
+    @discardableResult
+    static func kickstartAgent() -> Bool {
+        let uid = getuid()
+        let (_, ok) = NativeProc.runCapture("/bin/launchctl",
             ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
-        if ok { return true }
-        _ = NativeProc.runCapture("/bin/launchctl",
-            ["bootstrap", "gui/\(uid)", plistURL.path])
-        let (_, ok2) = NativeProc.runCapture("/bin/launchctl",
-            ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
-        return ok2
+        return ok
+    }
+
+    // MARK: - 覆盖副本
+
+    /// 读系统原版 plist → 加 EnvironmentVariables → 写副本。
+    /// 副本与原版逐字段一致，只多一个注入变量——任务行为完全不变。
+    static func writeOverridePlist() -> String? {
+        guard let data = FileManager.default.contents(atPath: plistURL.path),
+              var plist = try? PropertyListSerialization.propertyList(
+                  from: data, options: [], format: nil) as? [String: Any]
+        else {
+            return "读不了系统 LaunchAgent plist：\(plistURL.path)"
+        }
+        var env = (plist["EnvironmentVariables"] as? [String: Any]) ?? [:]
+        env["DYLD_INSERT_LIBRARIES"] = insertValue
+        plist["EnvironmentVariables"] = env
+        do {
+            let dir = overridePlist.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir,
+                                                    withIntermediateDirectories: true)
+            let out = try PropertyListSerialization.data(
+                fromPropertyList: plist, format: .xml, options: 0)
+            try out.write(to: overridePlist, options: .atomic)
+        } catch {
+            return "写覆盖副本失败：\(error.localizedDescription)"
+        }
+        return nil
+    }
+
+    static func removeOverridePlist() {
+        try? FileManager.default.removeItem(at: overridePlist)
+    }
+
+    // MARK: - hook 落点清理与判据（skycc-hook-清理流程-20261208.md）
+
+    /// 删光 /tmp/skycc-continuity-* 落点。App 侧无需 root——这些文件
+    /// 由用户域的 Agent 进程创建，属主是当前用户。删除的目的不是卸载本身
+    /// （卸载靠重启 Agent），而是防止上一轮残留的 getter-called=called 之类
+    /// 骗过本轮判据——每一轮的 marker 必须是本轮写入的。
+    /// ⚠️ 误删过自己的构建产物（/tmp 即 /private/tmp），测试件一律放仓库 build/。
+    @discardableResult
+    static func clearMarkers() -> Bool {
+        let tmp = URL(fileURLWithPath: "/private/tmp")
+        var allOK = true
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: tmp, includingPropertiesForKeys: nil)) ?? []
+        for e in entries where e.lastPathComponent.hasPrefix("skycc-continuity-") {
+            do { try FileManager.default.removeItem(at: e) } catch { allOK = false }
+        }
+        return allOK
+    }
+
+    /// 真判据（清理文档 §二）：Agent 进程地址空间里 skycc dylib 的映射条数。
+    /// 只查环境变量会误判——变量空了，旧进程里 dylib 还挂着。
+    /// 返回 -1 = Agent 没在跑或查询失败（无进程即无映射，语义上等同干净）。
+    static func agentSkyccMaps() -> Int {
+        let (pidOut, ok) = NativeProc.runCapture("/usr/bin/pgrep", ["-x", agentName])
+        guard ok,
+              let pid = pidOut.trimmingCharacters(in: .whitespacesAndNewlines)
+                  .split(separator: "\n").first,
+              Int(pid) != nil else { return -1 }
+        let (lsofOut, ok2) = NativeProc.runCapture("/usr/sbin/lsof", ["-p", String(pid)])
+        guard ok2 else { return -1 }
+        return lsofOut.components(separatedBy: .newlines)
+            .filter { $0.contains("skycc") }.count
+    }
+
+    /// Agent 重启后等它落定再取判据（kickstart 立即拉起，进程建立需要一两秒）
+    private static func agentSkyccMapsAfterSettle() -> Int {
+        for _ in 0..<10 {
+            usleep(500_000)
+            let maps = agentSkyccMaps()
+            if maps >= 0 { return maps }
+        }
+        return -1
     }
 
     // MARK: - 开关
 
-    /// 开/关。正常路径全程用户域（setenv + 重启 Agent），秒级完成、无弹窗；
-    /// 只有 dylib 不在系统路径时才走一次 osascript 提权补拷贝。
+    /// 开 = 建覆盖副本 + bootout 系统任务 + bootstrap 副本 + kickstart；
+    /// 关 = bootout 当前任务 + bootstrap 系统原版 + 删副本。
+    /// 全程用户域、零提权、零弹窗。关闭流程（清理文档）顺序不能反：
+    /// 先撤源头再删落点再重启 Agent，顺序反了新进程又会把 dylib 装回去。
     static func setMode(on: Bool) async -> [String: Any] {
-        guard dylibURL != nil else {
-            return ["ok": false,
-                    "error": "找不到 skycc-continuity.dylib（应随 app 打包在 Contents/Resources）"]
-        }
+        clearMarkers()
 
-        // 1) dylib 就位：pkg 安装时已进 /Library/GPUBundles；缺失才提权补拷
-        if !FileManager.default.fileExists(atPath: systemDylib.path) {
-            if let err = await privilegedCopyDylib() {
+        if on {
+            // dylib 必须已在系统落点（pkg 安装）；缺失不再走提权补拷——
+            // 最终方案全程零提权，缺件就让用户重装
+            guard FileManager.default.fileExists(atPath: systemDylib.path) else {
+                return ["ok": false,
+                        "error": "缺少 \(systemDylib.path) —— 重装 Sky CC 恢复注入库"]
+            }
+            // 签名保险：无签名 dylib 绝不挂载（12-08 事故教训）
+            guard dylibSignatureValid() else {
+                return ["ok": false,
+                        "error": "注入库签名校验失败——拒绝挂载（无签名库会击杀系统进程）。重装 Sky CC 恢复正确签名的副本"]
+            }
+            if let err = writeOverridePlist() {
                 return ["ok": false, "error": err]
             }
-        }
-
-        // 2) 注入列表加/摘条目（与显卡路由共存，互不覆盖）
-        if on {
-            guard InjectionEnv.add(systemDylib.path) else {
-                return ["ok": false, "error": "launchctl setenv 失败"]
+            // 换任务：bootout 系统原版（在跑就停掉），bootstrap 副本
+            bootoutAgent()
+            guard bootstrapAgent(overridePlist) else {
+                // bootstrap 失败必须回滚到系统原版任务，不能让 Agent 无人加载
+                _ = bootstrapAgent(plistURL)
+                removeOverridePlist()
+                return ["ok": false,
+                        "error": "bootstrap 覆盖副本失败——已回滚系统原版任务，Agent 保持原生"]
             }
+            kickstartAgent()
+
+            // 判据：进程内 skycc 映射 > 0 才算真挂上了
+            let maps = agentSkyccMapsAfterSettle()
+            if maps <= 0 {
+                if isInjected() {
+                    return ["ok": false,
+                            "error": "注入变量已挂上任务但 Agent 进程里查不到 dylib 映射（maps=\(maps)）——Agent 可能未启动，等相机栈拉起后再确认"]
+                }
+                return ["ok": false,
+                        "error": "开启后任务里查不到注入变量（launchctl 异常）——已回滚系统原版任务"]
+            }
+            UIControlPrefs.set(UIControlPrefs.K.continuityCamera, true)
+            return ["ok": true, "note":
+                "已注入 ContinuityCaptureAgent 并重启生效（进程内 dylib 映射 \(maps) 条，判据通过）；无持久性，重启电脑后归零"]
+
         } else {
-            guard InjectionEnv.remove(systemDylib.path) else {
-                return ["ok": false, "error": "launchctl 摘除条目失败"]
+            // 关闭：摘源头（bootout 副本任务）→ 还原系统原版任务 → 删副本
+            bootoutAgent()
+            _ = bootstrapAgent(plistURL)   // 任务本就没加载时失败是正常的
+            kickstartAgent()               // 重启清掉内存里残留的 hook
+            removeOverridePlist()
+
+            let maps = agentSkyccMapsAfterSettle()
+            if maps > 0 {
+                return ["ok": false,
+                        "error": "覆盖已撤但 Agent 进程里仍挂着 skycc dylib（maps=\(maps)）——重启失败，请手动 kickstart 或注销重登"]
             }
+            UIControlPrefs.set(UIControlPrefs.K.continuityCamera, false)
+            return ["ok": true, "note":
+                maps == 0
+                    ? "已按清理流程执行：撤覆盖任务 + 还原系统原版 + 删副本 + 重启 Agent，lsof 判据 skycc_maps=0（真清了）"
+                    : "已撤覆盖任务 + 还原系统原版 + 删副本；Agent 当前未运行，无残留映射"]
         }
-
-        // 3) 重启 Agent，新进程带着注入变量起来
-        let agentOK = restartAgent()
-
-        // 4) 回读真值确认
-        let injected = isInjected()
-        if on != injected {
-            return ["ok": false,
-                    "error": on ? "环境变量已设但回读不到条目（launchctl 异常）"
-                                : "摘除条目后回读仍存在（launchctl 异常）"]
-        }
-        if on && !agentRunning() && !agentOK {
-            return ["ok": false,
-                    "error": "注入已挂上但 Agent 重启失败——下次它被相机栈拉起时同样生效，或重启电脑后由 Sky CC 恢复"]
-        }
-
-        UIControlPrefs.set(UIControlPrefs.K.continuityCamera, on)
-        return ["ok": true,
-                "note": on ? "已注入 ContinuityCaptureAgent 并重启生效；重启电脑后打开 Sky CC 会自动恢复"
-                           : "已摘除注入条目，Agent 已恢复系统原厂判定",
-                "injected": injected]
-    }
-
-    /// 重启电脑后 launchd 域级变量清空——App 启动时按上次开关状态恢复注入。
-    /// App 常驻菜单栏，每次开机都会跑到。幂等：已注入 / 开关记录为关 / dylib
-    /// 缺失时直接返回。
-    static func reArmIfEnabled() async {
-        await Task.detached(priority: .utility) {
-            guard UIControlPrefs.bool(UIControlPrefs.K.continuityCamera) == true,
-                  FileManager.default.fileExists(atPath: systemDylib.path),
-                  !isInjected() else { return }
-            guard InjectionEnv.add(systemDylib.path) else { return }
-            restartAgent()
-        }.value
-    }
-
-    // MARK: - dylib 缺失时的提权补拷贝（罕见路径：手动删了 /Library/GPUBundles 里的文件）
-
-    /// 成功返回 nil，失败返回错误文案
-    private static func privilegedCopyDylib() async -> String? {
-        guard let source = bundledURL ?? dylibURL else {
-            return "包内也没有注入库副本，无法补拷"
-        }
-        let binDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/SkyCC/bin", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: binDir,
-                                                    withIntermediateDirectories: true)
-        } catch {
-            return "建脚本目录失败：\(error.localizedDescription)"
-        }
-        let scriptURL = binDir.appendingPathComponent("continuity-dylib-copy.sh")
-        let logURL = binDir.appendingPathComponent("continuity-dylib-copy-last.log")
-        let sh = DriverInstaller.sh
-        let script = """
-        #!/bin/sh
-        # Sky CC 连续互通注入库补拷贝（用户手动删除 /Library/GPUBundles 里的文件时兜底）
-        set -u
-        /bin/cp -f \(sh(source.path)) \(sh(systemDylib.path)) \\
-            || { echo "STOP: 拷贝失败"; exit 1; }
-        /usr/sbin/chown root:wheel \(sh(systemDylib.path))
-        /bin/chmod 644 \(sh(systemDylib.path))
-        echo "DONE"
-        """
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755],
-                                                  ofItemAtPath: scriptURL.path)
-        } catch {
-            return "写补拷脚本失败：\(error.localizedDescription)"
-        }
-        let result: (ok: Bool, timedOut: Bool, output: String) = await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let r = DriverInstaller.runWithAdminPrivileges(
-                    executable: scriptURL.path,
-                    logURL: logURL,
-                    deadline: 120) { _, _ in }
-                cont.resume(returning: r)
-            }
-        }
-        if result.timedOut { return "提权补拷超时（120 秒）" }
-        guard result.ok,
-              FileManager.default.fileExists(atPath: systemDylib.path) else {
-            let out = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            return out.isEmpty ? "补拷注入库失败（用户取消或授权拒绝）" : out
-        }
-        return nil
     }
 }

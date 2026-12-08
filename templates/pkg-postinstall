@@ -16,13 +16,17 @@ set -u
 
 LIBDIR=/Library/GPUBundles
 DYLD=$LIBDIR/gpu-router.dylib
-CCDYLD=$LIBDIR/skycc-continuity.dylib
+# 连续互通注入库独立落点（2026-12-08 解耦，不再住 GPUBundles）
+CCDIR="/Library/Application Support/SkyCC/Continuity"
+CCDYLD="$CCDIR/skycc-continuity.dylib"
 LEGACY=/usr/local/lib/gpu-router.dylib
 
-/bin/mkdir -p "$LIBDIR"
-/usr/sbin/chown root:wheel "$LIBDIR" "$DYLD" "$CCDYLD" 2>/dev/null || true
-/bin/chmod 755 "$LIBDIR" 2>/dev/null || true
+/bin/mkdir -p "$LIBDIR" "$CCDIR"
+/usr/sbin/chown root:wheel "$LIBDIR" "$DYLD" "$CCDIR" "$CCDYLD" 2>/dev/null || true
+/bin/chmod 755 "$LIBDIR" "$CCDIR" 2>/dev/null || true
 /bin/chmod 644 "$DYLD" "$CCDYLD" 2>/dev/null || true
+# 3.2.9 时代连续互通 dylib 曾住 GPUBundles，升级后清掉旧落点
+/bin/rm -f "$LIBDIR/skycc-continuity.dylib" 2>/dev/null || true
 
 /bin/mkdir -p /usr/local/lib
 # -f 会把旧的普通文件解链再建软链；目标不存在时也照样建
