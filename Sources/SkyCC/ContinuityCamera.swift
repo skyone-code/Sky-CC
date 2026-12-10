@@ -186,6 +186,38 @@ enum ContinuityCameraControl {
         return ok
     }
 
+    /// 摘除 gui 域全局 DYLD_INSERT_LIBRARIES 里自己的条目（其余条目原样保留）。
+    /// 2026-12-10 晚实测 bug：全局变量（launchctl setenv / inherited environment，
+    /// 对 gui 域所有任务生效）里挂着 skycc-continuity 条目，本功能是任务级
+    /// 注入管不到它——关闭流程 bootstrap 回系统原版后，新任务照样继承这个
+    /// 变量，注入原样复活，重试几轮都没用（表现为"关不掉"）。所以开/关
+    /// 都要先摘全局里的自己条目；别的来源的条目（显卡路由等）不动。
+    @discardableResult
+    private static func stripGlobalOwnEntry() -> Bool {
+        let (out, ok) = NativeProc.runCapture("/bin/launchctl",
+            ["getenv", "DYLD_INSERT_LIBRARIES"])
+        guard ok else { return false }
+        let raw = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return true }
+        let entries = raw.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+        let rest = entries.filter {
+            $0.range(of: "skycc-continuity", options: .caseInsensitive) == nil
+        }
+        if rest.count == entries.count { return true }   // 没自己的条目，不动
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        if rest.isEmpty {
+            p.arguments = ["unsetenv", "DYLD_INSERT_LIBRARIES"]
+        } else {
+            p.arguments = ["setenv", "DYLD_INSERT_LIBRARIES",
+                           rest.joined(separator: ":")]
+        }
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        do { try p.run(); p.waitUntilExit() } catch { return false }
+        return p.terminationStatus == 0
+    }
+
     /// 等 launchd 把当前任务的注入变量真正撤掉（bootout 是异步的：SIGTERM 发出
     /// 即返回，任务卸载还要一点时间；立刻 bootstrap 会撞上旧任务还在而失败，
     /// 之后 kickstart 重启的就是没撤干净的旧任务——注入原样复活，表现为"关不掉"）。
@@ -311,6 +343,10 @@ enum ContinuityCameraControl {
     /// 先撤源头再删落点再重启 Agent，顺序反了新进程又会把 dylib 装回去。
     static func setMode(on: Bool) async -> [String: Any] {
         clearMarkers()
+        // 全局变量里若被挂了本功能的条目（inherited environment，任务级
+        // 机制管不到），先摘掉——不清的话关闭后 bootstrap 回的系统原版
+        // 任务照样继承变量、注入复活，开也是同理（开启只走任务级）
+        stripGlobalOwnEntry()
 
         if on {
             // dylib 必须已在系统落点（pkg 安装）；缺失不再走提权补拷——
@@ -360,6 +396,7 @@ enum ContinuityCameraControl {
             // （bootout → 等干净 → bootstrap 原版 → kickstart → 查映射）最多重试 3 次
             var maps = -1
             for _ in 0..<3 {
+                stripGlobalOwnEntry()          // 重试轮再摘一次，防外部写回
                 bootoutAgent()
                 _ = waitAgentClean()
                 _ = bootstrapAgent(plistURL)   // 已被系统原版顶上时失败是正常的
