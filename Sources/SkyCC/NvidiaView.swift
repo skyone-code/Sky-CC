@@ -46,6 +46,7 @@ struct NvidiaView: View {
                 // 工具条里的小字页名已全局去掉。
                 header
                 heroCard
+                notesCard
                 componentsCard
             }
             .padding(22)
@@ -143,15 +144,6 @@ struct NvidiaView: View {
                         }
                         // 2026-11-14（用户要求）：「每 6 小时自动检查」那行提示小字删除
                     }
-                }
-
-                if let notes = release?.notes, !notes.isEmpty {
-                    Text(notes)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dim)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineSpacing(2)
                 }
 
                 if case .failed(_, let message) = state, !uninstallDone {
@@ -305,6 +297,19 @@ struct NvidiaView: View {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         return "发布于 " + f.string(from: date)
+    }
+
+    // MARK: - 更新说明（release body 全文直接显示，2026-12-10）
+
+    /// 有缓存的发布说明就显示独立卡（老 release 没写 body 时不出现，不硬塞空卡）
+    private var notesCard: some View {
+        Group {
+            if let notes = release?.notes, !notes.isEmpty {
+                Card(title: "更新说明") {
+                    ReleaseNotesBlock(markdown: notes)
+                }
+            }
+        }
     }
 
     // MARK: - 驱动组件（状态点 + 状态签，与其他页同一套）

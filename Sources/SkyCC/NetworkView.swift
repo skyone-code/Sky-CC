@@ -246,6 +246,17 @@ struct NetworkView: View {
                     Spacer()
                 }
 
+                // 更新说明（release body 全文直接显示，2026-12-10；老 release 没 body 不显示）
+                if let notes = release_?.notes, !notes.isEmpty {
+                    Divider().opacity(0.5)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("更新说明")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.txt)
+                        ReleaseNotesBlock(markdown: notes)
+                    }
+                }
+
                 if phase != .idle {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {

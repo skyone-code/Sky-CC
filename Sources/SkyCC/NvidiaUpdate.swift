@@ -426,10 +426,9 @@ enum NvidiaUpdate {
                 published = ISO8601DateFormatter().date(from: s)
             }
             let body = (obj["body"] as? String) ?? ""
-            let notes = body
-                .split(separator: "\n")
-                .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-                .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            // 2026-12-10：不再截第一行——页内「更新说明」直接显示 body 全文
+            // （发 release 时写的发布说明原样展示，见 ReleaseNotesView）
+            let notes = body.trimmingCharacters(in: .whitespacesAndNewlines)
 
             completion(NvidiaRelease(tag: tag,
                                      name: (obj["name"] as? String) ?? tag,
@@ -452,10 +451,8 @@ enum NvidiaUpdate {
                 published = ISO8601DateFormatter().date(from: s)
             }
             let body = (dict["body"] as? String) ?? ""
-            let notes = body
-                .split(separator: "\n")
-                .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-                .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            // 2026-12-10：与 GitHub 路径一致，body 全文（不再截第一行）
+            let notes = body.trimmingCharacters(in: .whitespacesAndNewlines)
             completion(NvidiaRelease(tag: tag,
                                      name: (dict["name"] as? String) ?? tag,
                                      published: published,

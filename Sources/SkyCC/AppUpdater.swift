@@ -25,6 +25,9 @@ struct AppUpdateInfo {
     let assetURL: String  // release 资产里 .dmg（优先）或 .pkg 的 browser_download_url
     let sizeMB: Double
     let kind: Kind
+    /// release 发布说明全文（2026-12-10：确认框里直接显示，不解析分类；
+    /// 静态 latest.json 的 notes 字段 / GitHub·Gitee release 的 body，可能为空）
+    let notes: String
 }
 
 /// 应用内自更新阶段：下载中 / 启动安装器 / 安装中，供弹窗切换内容
@@ -35,6 +38,7 @@ enum AppUpdatePhase: Equatable {
 extension AppUpdater {
     /// 「发现新版本」确认框文案（独立普通函数：在 ViewBuilder 里写复杂插值
     /// 会触发编译器 type-check 超时，2026-11-15）。走 Gitee 兜底时 sizeMB=0，不显示大小。
+    /// 2026-12-10：追加 release 发布说明全文（直接拉取直显，不分类；为空则只有版本信息）。
     static func updateConfirmMessage(_ info: AppUpdateInfo) -> String {
         let size = info.sizeMB > 0
             ? "（安装包 " + String(format: "%.1f", info.sizeMB) + " MB）"
@@ -42,8 +46,13 @@ extension AppUpdater {
         let how = info.kind == .selfInstaller
             ? "将在软件内下载全新安装器，打开后点「开始安装」即可完成升级（自动清理旧版残留）。"
             : "将在软件内下载并自动安装，是否继续？"
-        return "检测到新版本 " + info.tag + size
+        var message = "检测到新版本 " + info.tag + size
             + "，当前为 Build " + AppVersion.build + "。" + how
+        let notes = ReleaseNotes.clean(info.notes)
+        if !notes.isEmpty {
+            message += "\n\n【更新说明】\n" + notes
+        }
+        return message
     }
 }
 
@@ -163,14 +172,17 @@ final class AppUpdater: ObservableObject {
                     if name.hasSuffix(".pkg") && pkg == nil { pkg = (url, size) }
                 }
                 let chosen: AppUpdateInfo?
+                // 2026-12-10：发布说明随确认框显示——静态 latest.json 的 notes /
+                // GitHub·Gitee release 的 body，归一化后都落在 "body" 键
+                let notes = (dict["body"] as? String) ?? ""
                 if let d = dmg {
                     chosen = AppUpdateInfo(tag: latest, assetURL: d.url,
                                            sizeMB: Double(d.size) / 1_048_576,
-                                           kind: .selfInstaller)
+                                           kind: .selfInstaller, notes: notes)
                 } else if let p = pkg {
                     chosen = AppUpdateInfo(tag: latest, assetURL: p.url,
                                            sizeMB: Double(p.size) / 1_048_576,
-                                           kind: .pkg)
+                                           kind: .pkg, notes: notes)
                 } else {
                     chosen = nil
                 }
