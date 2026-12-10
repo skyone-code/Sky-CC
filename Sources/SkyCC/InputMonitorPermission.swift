@@ -21,8 +21,6 @@ enum InputMonitorPermission {
 
     static var granted: Bool { state == kIOHIDAccessTypeGranted }
 
-    static var denied: Bool { state == kIOHIDAccessTypeDenied }
-
     /// 请求授权。
     /// - 状态未决（unknown）：系统弹原生授权框，返回用户的选择结果
     /// - 已拒绝：系统不再弹框（只能去系统设置里手动打开），直接返回 false

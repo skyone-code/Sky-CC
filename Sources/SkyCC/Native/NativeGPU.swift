@@ -171,19 +171,24 @@ enum NativeGPU {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().path
     }
 
-    // MARK: - 注入通道（2026-12-08 解耦：显卡路由独占 gui 域全局变量）
+    // MARK: - 注入通道（2026-12-10 彻底剥离：显卡路由只认自己的条目）
 
-    // 连续互通相机解锁已改走 LaunchAgent 覆盖副本（任务级变量，见
-    // ContinuityCamera.swift），不再占用这个全局通道。此处的 setenv/unsetenv
-    // 就是显卡路由自己的整读整写，与 3.2.8 行为一致。
-    // 唯一的兼容处理：3.2.9 时代连续互通的条目混在这个变量里，开关时把
-    // skycc-continuity 条目顺手剥掉，让通道回到纯显卡路由状态。
+    // 连续互通相机解锁走 LaunchAgent 覆盖副本（任务级变量，见
+    // ContinuityCamera.swift），与这里互不相干。本开关对连续互通零感知：
+    // 开/关只在变量里增删 gpu-router 自己的候选路径条目，
+    // 其余条目（用户手工加的等）一律原样保留、不检查不清洗。
 
-    /// 把当前变量值里的 skycc-continuity 残留条目剥掉后剩下的条目
-    private static func nonContinuityEntries() -> [String] {
+    /// 当前变量值里的全部条目
+    private static func currentEntries() -> [String] {
         guard let v = injectedValue() else { return [] }
-        return v.split(separator: ":").map(String.init)
-            .filter { !$0.isEmpty && !$0.contains("skycc-continuity") }
+        return v.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// 剥掉 gpu-router 自己的候选路径条目，其余原样保留
+    private static func entriesWithoutOwn(_ entries: [String]) -> [String] {
+        entries.filter { entry in
+            !systemURLs.contains(where: { canonical($0.path) == canonical(entry) })
+        }
     }
 
     /// 写整条变量（空数组 = unsetenv）
@@ -205,7 +210,7 @@ enum NativeGPU {
 
     static func isInjected() -> Bool {
         let want = systemURLs.map { canonical($0.path) }
-        for entry in nonContinuityEntries() where want.contains(canonical(entry)) {
+        for entry in currentEntries() where want.contains(canonical(entry)) {
             return true
         }
         return false
@@ -213,12 +218,13 @@ enum NativeGPU {
 
     // MARK: - 开关
 
-    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（unsetenv）
-    /// 2026-12-08 解耦：本通道归显卡路由独占，开启整写、关闭整清；
-    /// skycc-continuity 残留条目（3.2.9 遗留）顺手剥除
+    /// mode: "dgpu" 开启（注入 + 白名单模式；名单外不接管）/ "off" 关闭（摘自己的条目）
+    /// 2026-12-10 彻底剥离：只增删 gpu-router 候选路径条目，对连续互通零感知
     static func setMode(_ mode: String) -> [String: Any] {
         if mode == "off" {
-            guard setEnv(nonContinuityEntries()) else {
+            // 只摘自己的条目；之前只剥 continuity 不剥自己——自己的条目
+            // 原样写回，回读恒为 true，开关永远关不掉
+            guard setEnv(entriesWithoutOwn(currentEntries())) else {
                 return ["ok": false, "error": "launchctl 摘除注入条目失败"]
             }
             // 以回读为准：还有 gpu-router 候选路径残留就是失败
@@ -247,10 +253,8 @@ enum NativeGPU {
         p["mode"] = "whitelist"
         _ = writePolicy(p)
 
-        // 保留未知条目（用户手工加的）、剥掉连续互通残留与自己的旧路径、追加选中路径
-        var list = nonContinuityEntries().filter { entry in
-            !systemURLs.contains(where: { canonical($0.path) == canonical(entry) })
-        }
+        // 只替换自己的旧条目，其余（用户手工加的等）原样保留，追加选中路径
+        var list = entriesWithoutOwn(currentEntries())
         list.append(dylib.path)
         guard setEnv(list) else {
             return ["ok": false, "error": "launchctl setenv 失败"]
@@ -301,10 +305,14 @@ enum NativeGPU {
     static func state() -> [String: Any] {
         let p = readPolicy()
         let inj = injectedValue()
+        // injected 的真值必须与 setMode("off") 的判据一致：只认 gpu-router 候选路径。
+        // 之前用 inj != nil——变量里残留任何陌生条目（如 hook 测试遗留）都会让
+        // 开关显示「开」且永远关不掉（关闭只摘自己的条目，陌生条目按设计保留）
+        let on = isInjected()
         let dylib = dylibURL
         var out: [String: Any] = [
             "mode": p["mode"] as? String ?? "whitelist",
-            "injected": inj != nil,
+            "injected": on,
             "injectedValue": inj ?? "",
             "dylib": dylib?.path ?? "",
             "dylibPresent": dylib != nil,
@@ -314,7 +322,7 @@ enum NativeGPU {
             "include": p["include"] as? [String] ?? [],
             "policyPath": policyURL.path,
             // 说明性字段，UI 直接展示，避免前端再拼字符串
-            "effective": (inj != nil)
+            "effective": on
                 ? "白名单路由生效（\((p["include"] as? [String] ?? []).count) 个 app）"
                 : "未注入（系统默认）",
         ]

@@ -169,11 +169,6 @@ enum NetworkUpdate {
         return v
     }
 
-    /// ESP 是否挂载（一键更新前检查用）
-    static var espMounted: Bool {
-        FileManager.default.fileExists(atPath: "\(espKextsDir)/")
-    }
-
     /// 组件行（网卡驱动页 componentsCard）：加载版本优先，ESP plist 回退
     static func component(_ spec: NetworkKextSpec) -> NvidiaUpdate.Component? {
         let loaded = loadedVersion(bundleID: spec.bundleID)

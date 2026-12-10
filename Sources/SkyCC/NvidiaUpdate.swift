@@ -127,9 +127,6 @@ enum NvidiaUpdate {
         return "https://github.com/\(repo)/releases/download/v\(tag)/\(assetName(tag: tag))"
     }
 
-    /// 自动检查的最小间隔（手动点按钮不受限）
-    static let autoCheckInterval: TimeInterval = 6 * 3600
-
     // MARK: - 本地已安装版本
 
     /// 看起来像版本号的才认（"2.9.1" 认，"见 VERSION 文件" 不认）
@@ -291,11 +288,6 @@ enum NvidiaUpdate {
         return isNewer(release.tag, than: installed)
             ? .available(installed: installed, latest: release.tag)
             : .upToDate(installed: installed, latest: release.tag)
-    }
-
-    static var needsAutoCheck: Bool {
-        guard let last = lastChecked else { return true }
-        return Date().timeIntervalSince(last) > autoCheckInterval
     }
 
     // MARK: - 网络

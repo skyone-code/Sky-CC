@@ -40,14 +40,20 @@
 //    /tmp/skycc-continuity-arm-hooked     武装钩（initWithDevice:）已安装
 //    /tmp/skycc-continuity-armed          g_armed 已置位（设备对象建立后）
 //    /tmp/skycc-continuity-getter-called  武装后被 hook 的 magic getter 真被调用过
+//    /tmp/skycc-continuity-devices        发现的设备（标识 \t 名字 \t 类名，按标识去重）
+//    /tmp/skycc-continuity-target         目标白名单（每行一个标识；空 = 纯透传不翻）
+//    —— 2026-12-09 指定设备翻 1：App 读 devices 出列表、勾选写 target 后重启本进程。
+//       magic getter 三关判定：armed → 名单非空 → 设备标识在名单内，全过才翻。
 // ---------------------------------------------------------------------------
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <fcntl.h>
 #import <stdatomic.h>
+#include <ctype.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -97,6 +103,95 @@ static void arm_magic(void) {
 // hook 实现
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 目标设备白名单（2026-12-09「指定设备翻 1」，用户拍板：不选就不翻，无默认全翻）
+//
+// /tmp/skycc-continuity-target：每行一个设备标识（UUID 字符串，大小写不敏感），
+// 由 App 写入（用户在设备列表里勾选）。文件不存在 / 空 = 纯透传原生实现，
+// 一个设备都不翻。构造时装入缓存（App 改完名单会 kickstart 重启本进程）。
+// ---------------------------------------------------------------------------
+#define TARGET_MAX 32
+static char g_targets[TARGET_MAX][64];
+static int g_target_count = 0;
+
+static void load_targets(void) {
+    g_target_count = 0;
+    FILE *f = fopen("/tmp/skycc-continuity-target", "r");
+    if (!f) return;
+    char line[128];
+    while (g_target_count < TARGET_MAX && fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        char *end = p + strlen(p);
+        while (end > p && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ')) end--;
+        if (end == p) continue;
+        size_t n = (size_t)(end - p);
+        if (n >= 64) n = 63;
+        char *dst = g_targets[g_target_count];
+        for (size_t i = 0; i < n; i++)
+            dst[i] = (char)toupper((unsigned char)p[i]);
+        dst[n] = 0;
+        g_target_count++;
+    }
+    fclose(f);
+    char note[64];
+    snprintf(note, sizeof(note), "targets loaded: %d\n", g_target_count);
+    mark_append("/tmp/skycc-continuity-classes", note);
+}
+
+static BOOL identity_in_targets(NSString *ident) {
+    if (!ident.length) return NO;
+    const char *up = ident.uppercaseString.UTF8String;
+    for (int i = 0; i < g_target_count; i++)
+        if (strcmp(g_targets[i], up) == 0) return YES;
+    return NO;
+}
+
+// 设备标识提取：优先 -deviceIdentifier（TransportRapportDevice，发现通道实锤
+// 返回 UUID 字符串），失败再试 ivar 里的关联设备（monitor 的 _device /
+// DeviceBase 的 _transportDevice / Composite 的 _deviceStatusObserverDevice，
+// 都指向同一台传输层设备）。取不到标识返回 nil —— 调用方按不匹配处理（透传）。
+static NSString *transport_identity(id obj) {
+    if (!obj || ![obj respondsToSelector:@selector(deviceIdentifier)]) return nil;
+    id v = ((id(*)(id, SEL))objc_msgSend)(obj, sel_registerName("deviceIdentifier"));
+    if ([v isKindOfClass:[NSString class]]) return v;
+    if ([v isKindOfClass:[NSUUID class]]) return [v UUIDString];
+    if (v) return [NSString stringWithFormat:@"%@", v];
+    return nil;
+}
+
+static NSString *self_device_identity(id self) {
+    NSString *s = transport_identity(self);          // RapportDevice：自己就是设备
+    if (s) return s;
+    Class c = object_getClass(self);
+    const char *names[] = {"_device", "_transportDevice", "_deviceStatusObserverDevice"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        Ivar iv = class_getInstanceVariable(c, names[i]);
+        if (!iv) continue;
+        id d = object_getIvar(self, iv);
+        s = transport_identity(d);                   // monitor / VideoDevice：读关联设备
+        if (s) return s;
+    }
+    return nil;
+}
+
+// 标识解析失败登记（每类只记一次）：白名单开着却翻不动时，先看这里漏了谁
+static void note_identity_miss(Class c) {
+    static char noted[16][96];
+    static int noted_n = 0;
+    const char *cn = class_getName(c);
+    if (!cn) return;
+    for (int i = 0; i < noted_n; i++)
+        if (strcmp(noted[i], cn) == 0) return;
+    if (noted_n < 16) {
+        snprintf(noted[noted_n], 96, "%s", cn);
+        noted_n++;
+        char line[128];
+        snprintf(line, sizeof(line), "identity miss: %s\n", cn);
+        mark_append("/tmp/skycc-continuity-classes", line);
+    }
+}
+
 // 门控透传：未武装时调原实现；无原实现记录时按原生缺省（magic 0 / 关系检查 NO）
 static BOOL gated_bool(id self, SEL _cmd, BOOL armed_value) {
     if (!atomic_load(&g_armed)) {
@@ -107,31 +202,104 @@ static BOOL gated_bool(id self, SEL _cmd, BOOL armed_value) {
 }
 
 static BOOL hook_yes(id self, SEL _cmd) {
+    // 名单为空 = 用户没选设备，零干预（用户拍板：不选就不翻）
+    if (g_target_count == 0) {
+        IMP orig = orig_for(object_getClass(self), _cmd);
+        return orig ? ((BOOL(*)(id, SEL))orig)(self, _cmd) : NO;
+    }
     return gated_bool(self, _cmd, YES);
 }
 
 static BOOL hook_magic(id self, SEL _cmd) {
-    if (!atomic_load(&g_armed)) {
-        // 门控期：不动 ivar，透传系统现值——对齐「设备出现后再变 1」的语义
+    BOOL hit = NO;
+    if (atomic_load(&g_armed) && g_target_count > 0) {
+        NSString *ident = self_device_identity(self);
+        if (ident) {
+            hit = identity_in_targets(ident);
+        } else {
+            note_identity_miss(object_getClass(self));
+        }
+    }
+    if (!hit) {
+        // 门控期 / 名单为空 / 非目标设备：透传系统现值（正常为 0，原生语义）
         IMP orig = orig_for(object_getClass(self), _cmd);
         return orig ? ((BOOL(*)(id, SEL))orig)(self, _cmd) : NO;
     }
-    static Ivar magicIvar;
-    if (!magicIvar) {
-        Class c = NSClassFromString(@"CMContinuityCaptureMagicStateMonitor");
-        if (c) magicIvar = class_getInstanceVariable(c, "_magic");
+    // 命中白名单：monitor 实例写 _magic ivar（防绕过 getter 直读 ivar 的判定
+    // 代码）；其他类的 magic getter 直接返 YES（权威判定在 monitor）
+    Class c = object_getClass(self);
+    if (strstr(class_getName(c), "MagicStateMonitor")) {
+        static Ivar magicIvar;
+        if (!magicIvar) {
+            Class mc = NSClassFromString(@"CMContinuityCaptureMagicStateMonitor");
+            if (mc) magicIvar = class_getInstanceVariable(mc, "_magic");
+        }
+        if (magicIvar)
+            *(BOOL *)((char *)(__bridge void *)self + ivar_getOffset(magicIvar)) = YES;
+        mark("/tmp/skycc-continuity-getter-called", "called\n");
     }
-    if (magicIvar)
-        *(BOOL *)((char *)(__bridge void *)self + ivar_getOffset(magicIvar)) = YES;
-    mark("/tmp/skycc-continuity-getter-called", "called\n");
     return YES;
+}
+
+// ---------------------------------------------------------------------------
+// 设备发现 dump（2026-12-09：为「指定设备翻 1」做标识实锤）
+//
+// -initWithDevice: 的 device 参数就是刚建立的传输层设备
+// （CMContinuityCaptureTransportRapportDevice），它有 -deviceIdentifier /
+// -deviceName（转储实锤），ivar _deviceUUID: NSUUID 兜底。把每个见到的设备
+// 以「标识 \t 名字 \t 类名」追加进 /tmp/skycc-continuity-devices（按标识去重），
+// App 读这份文件出设备列表。此阶段只 dump 不判定，判定逻辑零改动。
+// ---------------------------------------------------------------------------
+static void dump_device_identity(id device) {
+    if (!device) return;
+    @try {
+        NSString *ident = nil, *name = nil;
+        if ([device respondsToSelector:@selector(deviceIdentifier)]) {
+            id v = ((id(*)(id, SEL))objc_msgSend)(device,
+                                                  sel_registerName("deviceIdentifier"));
+            if ([v isKindOfClass:[NSString class]]) ident = v;
+            else if ([v isKindOfClass:[NSUUID class]]) ident = [v UUIDString];
+            else if (v) ident = [NSString stringWithFormat:@"%@", v];
+        }
+        if (!ident) {
+            Ivar iv = class_getInstanceVariable(object_getClass(device), "_deviceUUID");
+            if (iv) {
+                id v = object_getIvar(device, iv);
+                if ([v isKindOfClass:[NSUUID class]]) ident = [v UUIDString];
+                else if ([v isKindOfClass:[NSString class]]) ident = v;
+            }
+        }
+        if ([device respondsToSelector:@selector(deviceName)]) {
+            id v = ((id(*)(id, SEL))objc_msgSend)(device,
+                                                  sel_registerName("deviceName"));
+            if ([v isKindOfClass:[NSString class]]) name = v;
+        }
+        const char *cls = object_getClassName(device);
+        if (!ident || ident.length == 0) {
+            mark_append("/tmp/skycc-continuity-devices",
+                        cls ? cls : "unknown-device\n");
+            return;
+        }
+        // 按标识去重：文件里已有这个标识就不再追加
+        NSString *existing = [NSString stringWithContentsOfFile:
+            @"/tmp/skycc-continuity-devices"
+            encoding:NSUTF8StringEncoding error:nil];
+        if (existing && [existing containsString:ident]) return;
+        NSString *line = [NSString stringWithFormat:@"%@\t%@\t%s\n",
+                          ident, name ?: @"(无名)", cls ?: "?"];
+        mark_append("/tmp/skycc-continuity-devices", line.UTF8String);
+    } @catch (NSException *e) {
+        mark_append("/tmp/skycc-continuity-devices", "dump-error\n");
+    }
 }
 
 // 武装钩：MagicStateMonitor -initWithDevice:（单 id 参，签名精确匹配）。
 // 调完原实现（设备对象已建好）再武装——正好是文档要的「设备出现后再变 1」。
+// 2026-12-09 起顺手 dump 设备标识（发现通道，见 dump_device_identity）。
 static id arm_initWithDevice(id self, SEL _cmd, id device) {
     IMP orig = orig_for(object_getClass(self), _cmd);
     id result = orig ? ((id(*)(id, SEL, id))orig)(self, _cmd, device) : self;
+    dump_device_identity(device);
     arm_magic();
     return result;
 }
@@ -246,6 +414,8 @@ __attribute__((constructor)) static void init(void) {
         if (process == NULL || strcmp(process, "ContinuityCaptureAgent") != 0)
             return;
         mark("/tmp/skycc-continuity-marker", "loaded\n");
+        // 白名单缓存（2026-12-09 指定设备翻 1）：空名单 = 纯透传不翻任何设备
+        load_targets();
         // dlopen 同步返回后 Core 的 +load 已跑完，类应全部就位——直接同步装钩
         void *h = dlopen("/System/Library/PrivateFrameworks/CMContinuityCaptureCore.framework/Versions/A/CMContinuityCaptureCore", RTLD_NOW);
         (void)h;

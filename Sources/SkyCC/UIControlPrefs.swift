@@ -198,15 +198,4 @@ enum UIControlPrefs {
     }
 
     private static var reconciled = false
-
-    /// 调试用：把记忆清空，下次启动重新从 EC 播种
-    static func resetAll() {
-        for k in [K.thermal, K.perfIndex, K.benchmark, K.charge,
-                  K.winLock, K.osd, K.passiveCooling,
-                  K.fanMode, K.fanLevel, K.fnLock, K.lightbarMode, K.lightbarHex] {
-            d.removeObject(forKey: k)
-        }
-        seeded = false
-        reconciled = false
-    }
 }

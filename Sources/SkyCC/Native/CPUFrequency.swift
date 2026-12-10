@@ -87,13 +87,6 @@ final class CPUFrequency {
         tbDenom = Double(tb.denom > 0 ? tb.denom : 1)
     }
 
-    /// kext 是否提供 MSR 采样（连得上 user client）
-    var isAvailable: Bool {
-        guard baseMHz > 0 else { return false }
-        lock.lock(); defer { lock.unlock() }
-        return ensureConn() != nil
-    }
-
     // MARK: - 采样
 
     /// 采样一次，返回当前频率估计（MHz）。

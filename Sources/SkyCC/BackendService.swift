@@ -145,16 +145,6 @@ final class BackendService: ObservableObject {
         }
     }
 
-    /// 手动重启后台 helper（升级后兜底 / 排障用）
-    func restartHelper() async {
-        diag("手动请求重启 helper")
-        _ = await HelperClient.shared.post("/api/helper/shutdown", [:], timeout: 5)
-        HelperClient.shared.reset()
-        helperOnline = false
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
-        await ensureHelper()
-    }
-
     /// app 退出/重启时调用。只断 XPC 连接，不碰 helper —— 它要继续守散热。
     func stop() {
         HelperClient.shared.reset()

@@ -47,7 +47,6 @@ final class HIDDevice {
     var usage: Int? { props["PrimaryUsage"] as? Int }
     var maxFeatureReportSize: Int? { props["MaxFeatureReportSize"] as? Int }
     var maxOutputReportSize: Int? { props["MaxOutputReportSize"] as? Int }
-    var maxInputReportSize: Int? { props["MaxInputReportSize"] as? Int }
 
     func info() -> [String: Any] { props }
 

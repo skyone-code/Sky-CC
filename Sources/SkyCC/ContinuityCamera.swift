@@ -53,17 +53,72 @@ enum ContinuityCameraControl {
     /// 副本里挂的注入变量值
     static var insertValue: String { systemDylib.path }
 
+    // MARK: - 设备发现与目标白名单（2026-12-09 指定设备翻 1）
+
+    /// dylib 发现通道：Agent 里 -initWithDevice: 把每台见到的设备 dump 成
+    /// 「标识 \t 名字 \t 类名」（按标识去重）。App 读它出设备列表。
+    static let devicesURL = URL(fileURLWithPath: "/private/tmp/skycc-continuity-devices")
+    /// dylib 白名单：每行一个标识；空/不存在 = 纯透传不翻（用户拍板：不选就不翻）
+    static let targetURL  = URL(fileURLWithPath: "/private/tmp/skycc-continuity-target")
+
+    struct DiscoveredDevice: Identifiable, Equatable {
+        let id: String     // 设备标识（UUID 字符串）
+        let name: String
+    }
+
+    static func discoveredDevices() -> [DiscoveredDevice] {
+        guard let s = try? String(contentsOf: devicesURL, encoding: .utf8) else { return [] }
+        var out: [DiscoveredDevice] = []
+        var seen = Set<String>()
+        for line in s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
+                .map(String.init)
+            guard cols.count >= 2, !cols[0].isEmpty, seen.insert(cols[0]).inserted else { continue }
+            out.append(DiscoveredDevice(id: cols[0], name: cols[1]))
+        }
+        return out
+    }
+
+    static func selectedTargets() -> [String] {
+        guard let s = try? String(contentsOf: targetURL, encoding: .utf8) else { return [] }
+        return s.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 写白名单并重启 Agent 生效。空数组 = 清空选择（dylib 纯透传）。
+    @discardableResult
+    static func setSelectedTargets(_ ids: [String]) -> Bool {
+        do {
+            let dir = targetURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try ids.joined(separator: "\n").write(to: targetURL, atomically: true, encoding: .utf8)
+        } catch {
+            return false
+        }
+        // 注入没开时不用重启——下次开启自然带新名单
+        return isInjected() ? kickstartAgent() : true
+    }
+
     // MARK: - 状态（无需 root，App 直接读）
 
     /// 权威判据：launchctl print 看当前加载的任务定义里有没有我们的注入变量。
     /// 副本文件在 ≠ 注入生效（没人 bootstrap 它），所以只认任务本身的输出。
+    /// 注意逐行比值：显卡路由的全局变量（gpu-router 路径）也会在 print 输出里
+    /// 现形一行 DYLD_INSERT_LIBRARIES，两个开关彻底剥离的边界就在这里——
+    /// 只有值为 skycc-continuity 的那一行才算本功能的注入。
     static func isInjected() -> Bool {
         let uid = getuid()
         let (out, ok) = NativeProc.runCapture("/bin/launchctl",
             ["print", "gui/\(uid)/\(agentLabel)"])
         guard ok else { return false }
-        // print 输出里 environment 块会列出 DYLD_INSERT_LIBRARIES = ...skycc-continuity...
-        return out.contains("DYLD_INSERT_LIBRARIES") && out.contains("skycc-continuity")
+        for line in out.split(separator: "\n") {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            if l.hasPrefix("DYLD_INSERT_LIBRARIES") && l.contains("skycc-continuity") {
+                return true
+            }
+        }
+        return false
     }
 
     static func agentRunning() -> Bool {
@@ -92,9 +147,13 @@ enum ContinuityCameraControl {
             "agentRunning": agentRunning(),
             "overridePlist": overridePlist.path,
             "plistPath": plistURL.path,
+            "devices": discoveredDevices().map { ["id": $0.id, "name": $0.name] },
+            "targets": selectedTargets(),
         ]
         out["effective"] = inj
-            ? "已注入 ContinuityCaptureAgent（任务级覆盖），hook 生效中"
+            ? (selectedTargets().isEmpty
+               ? "已注入但未选择设备——magic 不干预（原厂判定）"
+               : "已注入，白名单 \(selectedTargets().count) 台设备的 magic 强真")
             : "未注入（系统原厂判定）"
         return out
     }
@@ -125,6 +184,34 @@ enum ContinuityCameraControl {
         let (_, ok) = NativeProc.runCapture("/bin/launchctl",
             ["kickstart", "-k", "gui/\(uid)/\(agentLabel)"])
         return ok
+    }
+
+    /// 等 launchd 把当前任务的注入变量真正撤掉（bootout 是异步的：SIGTERM 发出
+    /// 即返回，任务卸载还要一点时间；立刻 bootstrap 会撞上旧任务还在而失败，
+    /// 之后 kickstart 重启的就是没撤干净的旧任务——注入原样复活，表现为"关不掉"）。
+    /// 两种"干净"都算：任务被卸载（print 失败）或换成了不带变量的系统原版。
+    /// bootout 偶发静默失败或 teardown 停滞（实测发生过）——轮询期间重发 bootout，
+    /// 已卸载/已换系统原版后再发只会得到无害的报错
+    @discardableResult
+    private static func waitAgentClean(attempts: Int = 10) -> Bool {
+        for _ in 0..<attempts {
+            usleep(300_000)
+            if !isInjected() { return true }
+            bootoutAgent()
+        }
+        return false
+    }
+
+    /// 重启相机枚举进程（卡片按钮：枚举失败时重试一次）。
+    /// 注入状态无关——开着就原样重启（注入保持），关着就把系统原版任务拉起来重启。
+    @discardableResult
+    static func restartAgent() -> Bool {
+        if isInjected() {
+            return kickstartAgent()   // 覆盖任务在跑，-k 重启注入保持
+        }
+        bootoutAgent()                // 清掉可能的残留加载状态（失败无所谓）
+        _ = bootstrapAgent(plistURL)
+        return kickstartAgent()
     }
 
     // MARK: - 覆盖副本
@@ -202,6 +289,20 @@ enum ContinuityCameraControl {
         return -1
     }
 
+    /// 关闭判据专用的稳健轮询：kickstart 后旧进程消亡与新进程建立有竞态，
+    /// 第一读可能捕到垂死的旧进程（maps>0）造成「关不掉」的误报。
+    /// 轮询整个窗口，读到 0 立即通过；超时后返回最后一次读数（>0 才判失败）
+    private static func waitForMapsClear(attempts: Int = 10) -> Int {
+        var last = -1
+        for _ in 0..<attempts {
+            usleep(500_000)
+            let maps = agentSkyccMaps()
+            if maps == 0 { return 0 }
+            if maps > 0 { last = maps }
+        }
+        return last
+    }
+
     // MARK: - 开关
 
     /// 开 = 建覆盖副本 + bootout 系统任务 + bootstrap 副本 + kickstart；
@@ -226,8 +327,9 @@ enum ContinuityCameraControl {
             if let err = writeOverridePlist() {
                 return ["ok": false, "error": err]
             }
-            // 换任务：bootout 系统原版（在跑就停掉），bootstrap 副本
+            // 换任务：bootout 系统原版（在跑就停掉），等旧任务真卸载再 bootstrap 副本
             bootoutAgent()
+            _ = waitAgentClean()
             guard bootstrapAgent(overridePlist) else {
                 // bootstrap 失败必须回滚到系统原版任务，不能让 Agent 无人加载
                 _ = bootstrapAgent(plistURL)
@@ -252,16 +354,24 @@ enum ContinuityCameraControl {
                 "已注入 ContinuityCaptureAgent 并重启生效（进程内 dylib 映射 \(maps) 条，判据通过）；无持久性，重启电脑后归零"]
 
         } else {
-            // 关闭：摘源头（bootout 副本任务）→ 还原系统原版任务 → 删副本
-            bootoutAgent()
-            _ = bootstrapAgent(plistURL)   // 任务本就没加载时失败是正常的
-            kickstartAgent()               // 重启清掉内存里残留的 hook
+            // 关闭：摘源头（bootout 副本任务）→ 还原系统原版任务 → 删副本。
+            // bootout 异步、bootstrap 可能撞上旧任务未卸载而失败——那种情况下
+            // kickstart 重启的是没撤干净的副本任务，注入原样复活。所以整轮
+            // （bootout → 等干净 → bootstrap 原版 → kickstart → 查映射）最多重试 3 次
+            var maps = -1
+            for _ in 0..<3 {
+                bootoutAgent()
+                _ = waitAgentClean()
+                _ = bootstrapAgent(plistURL)   // 已被系统原版顶上时失败是正常的
+                kickstartAgent()               // 重启清掉内存里残留的 hook
+                maps = waitForMapsClear()
+                if maps <= 0 { break }
+            }
             removeOverridePlist()
 
-            let maps = agentSkyccMapsAfterSettle()
             if maps > 0 {
                 return ["ok": false,
-                        "error": "覆盖已撤但 Agent 进程里仍挂着 skycc dylib（maps=\(maps)）——重启失败，请手动 kickstart 或注销重登"]
+                        "error": "覆盖已撤但 Agent 进程里仍挂着 skycc dylib（maps=\(maps)）——重试 3 轮未果，请注销重登"]
             }
             UIControlPrefs.set(UIControlPrefs.K.continuityCamera, false)
             return ["ok": true, "note":

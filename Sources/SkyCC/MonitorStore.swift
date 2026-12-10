@@ -292,23 +292,6 @@ final class MonitorStore: ObservableObject {
     var dgpuUtilAvg5: Double { BackendService.double(dgpu, "gr_avg5_pct") ?? dgpuUtil }
     var dgpuUtilAvg15: Double { BackendService.double(dgpu, "gr_avg15_pct") ?? dgpuUtil }
 
-    /// 另外三个引擎的 5 秒均值（FB / NVENC / NVDEC）。
-    ///
-    /// FB（framebuffer）不是「没用」：这台机器的 dGPU 挂着 NVK 注册的虚拟显示
-    /// （Main Display / 144Hz / Master Mirror），维持那块 surface 的扫描合成恒定占
-    /// 一点点 —— 这就是 dGPU 的固定开销，也是 GR 显示 0% 时唯一非零的引擎。
-    /// 注意 2.6.3 的口径是「显存**带宽**占用」，不是显存用量。
-    /// 没有均值字段时回退到瞬时值（旧 helper）。
-    var dgpuFbAvg5: Double {
-        BackendService.double(dgpu, "fb_avg5_pct") ?? BackendService.double(dgpu, "fb_pct") ?? 0
-    }
-    var dgpuEncAvg5: Double {
-        BackendService.double(dgpu, "enc_avg5_pct") ?? BackendService.double(dgpu, "enc_pct") ?? 0
-    }
-    var dgpuDecAvg5: Double {
-        BackendService.double(dgpu, "dec_avg5_pct") ?? BackendService.double(dgpu, "dec_pct") ?? 0
-    }
-
     // MARK: 1 秒口径（2026-11-07 用户要求：整页 1 秒刷新，不要 5 秒均值）
     //
     // 界面原来显示 5 秒滑动均值，理由是「驱动按整秒发布，瞬时值是台阶、
@@ -327,17 +310,10 @@ final class MonitorStore: ObservableObject {
     /// 字段都可能缺失（老驱动不发布），缺失时取出来是 NSNull / nil，界面显示「—」。
     var dgpuSensors: [String: Any] { BackendService.dict(dgpu, "sensors") ?? [:] }
 
-    /// 显存温度（℃）。本机（TU104 的 RTX 2070S Max-Q）驱动不发布 `GPU Memory
-    /// Temperature(C)` 这个键，所以这里通常是 nil —— 界面按「不可用」显示，不是 bug。
-    var dgpuMemTemp: Double? { BackendService.double(dgpuSensors, "mem_temp_c") }
     /// 核心频率（MHz）
     var dgpuCoreMHz: Double? { BackendService.double(dgpuSensors, "core_mhz") }
     /// 显存频率（MHz）
     var dgpuMemMHz: Double? { BackendService.double(dgpuSensors, "mem_mhz") }
-    /// 视频时钟（MHz）
-    var dgpuVideoMHz: Double? { BackendService.double(dgpuSensors, "video_mhz") }
-    /// 核心频率上限（MHz）
-    var dgpuCoreMaxMHz: Double? { BackendService.double(dgpuSensors, "core_max_mhz") }
     /// 当前 P 级（位掩码，0x1=P0 满速 … 0x1000=P12 最低）
     var dgpuPState: Int? { BackendService.int(dgpuSensors, "pstate") }
     /// 功耗墙（W）
@@ -470,9 +446,6 @@ final class MonitorStore: ObservableObject {
     }
     /// 封装功耗（SMC PCPT / PCPR）
     var cpuWatts: Double? { powerEntry("PCPT")?.v }
-    /// 上一拍 SMC 没算出新值（1 秒内能量增量为 0），这个数是几秒前的实测值
-    var cpuWattsStale: Bool { powerEntry("PCPT")?.stale ?? false }
-    var cpuWattsAgeMs: Int { powerEntry("PCPT")?.ageMs ?? 0 }
 
     func tempColor(_ c: Double) -> Color {
         if c >= 85 { return Theme.red }

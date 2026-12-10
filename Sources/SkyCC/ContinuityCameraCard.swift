@@ -18,6 +18,8 @@ struct ContinuityCameraSection: View {
     @State private var ccInfo: [String: Any] = [:]
     @State private var ccBusy = false
     @State private var ccMsg: String?
+    @State private var devices: [ContinuityCameraControl.DiscoveredDevice] = []
+    @State private var targets: Set<String> = []
 
     // 首帧记忆：构造时同步读镜像，首帧即上次开关位置；plist 回读对不上时再校正
     init() {
@@ -29,7 +31,10 @@ struct ContinuityCameraSection: View {
             return "缺少 skycc-continuity.dylib —— 重装 Sky CC 后再试"
         }
         if ccBusy { return "正在应用…（重启相机协商进程）" }
-        if ccOn { return ccInfo["effective"] as? String ?? "已开启" }
+        if ccOn {
+            if targets.isEmpty { return "已注入，未选择设备——magic 不干预（原厂判定）" }
+            return "已注入，白名单 \(targets.count) 台设备的 magic 强真"
+        }
         return "已关闭：按系统原厂条件判定（黑苹果通常判不合格）"
     }
 
@@ -62,6 +67,19 @@ struct ContinuityCameraSection: View {
                     .foregroundStyle(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                Button {
+                    restartAgentProcess()
+                } label: {
+                    Label("重启枚举进程", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ccBusy ? Theme.dim2 : Theme.blue)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(ccBusy ? Theme.dim2.opacity(0.06) : Theme.blue.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(ccBusy ? Theme.dim2.opacity(0.20) : Theme.blue.opacity(0.30), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(ccBusy)
+                .help("设备枚举失败时点这个：重启 ContinuityCaptureAgent（相机协商/枚举进程）再枚举一轮")
                 if ccBusy { ProgressView().controlSize(.small) }
             }
 
@@ -72,8 +90,53 @@ struct ContinuityCameraSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // 目标设备白名单（多选）：勾谁翻谁的 magic，不勾不翻。
+            // 功能控件不接 hideCardSubs（那是说明文字的开关，默认 true 会把列表整个藏掉）
+            if ccOn || !devices.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("目标设备（勾选后才翻 magic，不选不翻）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.txt)
+                        Spacer(minLength: 4)
+                        Button {
+                            refreshDevices()
+                        } label: {
+                            Label("刷新设备列表", systemImage: "arrow.clockwise")
+                                .font(.system(size: 10.5))
+                        }
+                        .buttonStyle(.link)
+                        .disabled(ccBusy || !ccOn)
+                        .help(ccOn ? "重启相机协商进程，重新发现附近的设备" : "开启注入后才能刷新")
+                    }
+                    if devices.isEmpty {
+                        Text("暂未发现设备——保持 iPhone 在附近并打开蓝牙与 Wi-Fi，注入开启后点「刷新设备列表」")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.dim2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(devices) { d in
+                            Toggle(isOn: Binding(
+                                get: { targets.contains(d.id) },
+                                set: { on in setTarget(d.id, on: on) })) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(d.name).font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.txt)
+                                    Text(d.id).font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(Theme.dim2)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                            .disabled(ccBusy)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(Theme.dim2.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if !hideCardSubs {
-                Text("开启后自动重启系统相机协商进程，立即生效，全程无需授权、无弹窗。无持久性：副本不在任何自动加载路径，重启电脑后注入自然归零，要开就在这里再点一次。关闭时按清理流程撤任务、还原系统原版并删副本。仍需 iPhone 与本机登录同一 Apple ID 且开启蓝牙与 Wi-Fi。")
+                Text("开启后自动重启系统相机协商进程，立即生效，全程无需授权、无弹窗。设备白名单多选：只对勾选的设备把 magic 强真，一台不勾就完全不干预（原厂判定）——发现列表与白名单都在临时目录，重启电脑后清空，重新发现再勾即可。无持久性：重启电脑后注入自然归零，要开就在这里再点一次。关闭时按清理流程撤任务、还原系统原版并删副本。仍需 iPhone 与本机登录同一 Apple ID 且开启蓝牙与 Wi-Fi。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,8 +151,57 @@ struct ContinuityCameraSection: View {
         let s = ContinuityCameraControl.state()
         ccInfo = s
         ccOn = (s["injected"] as? Bool) ?? false
+        devices = ContinuityCameraControl.discoveredDevices()
+        targets = Set(ContinuityCameraControl.selectedTargets())
         // 真值同步写回镜像：下次进页首帧就是它
         UIControlPrefs.set(UIControlPrefs.K.continuityCamera, ccOn)
+    }
+
+    /// 重启 Agent 重新发现设备（发现发生在 Agent 进程内，只能靠它自己再看一圈）
+    private func refreshDevices() {
+        ccBusy = true
+        ccMsg = nil
+        Task {
+            _ = ContinuityCameraControl.restartAgent()
+            // 设备对象建立需要一两秒，等落定再读
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            ccBusy = false
+            refresh()
+        }
+    }
+
+    /// 重启枚举进程（ContinuityCaptureAgent）：设备枚举失败时的重试手段。
+    /// 与注入开关无关——开着重启注入保持，关着重启系统原版，随时可用
+    private func restartAgentProcess() {
+        ccBusy = true
+        ccMsg = nil
+        Task {
+            let ok = ContinuityCameraControl.restartAgent()
+            // 设备枚举要一两秒，等落定再读
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            ccBusy = false
+            ccMsg = ok
+                ? "ContinuityCaptureAgent 已重启——等一两秒看设备列表有没有出来"
+                : "重启 ContinuityCaptureAgent 失败（进程可能未在运行）"
+            refresh()
+        }
+    }
+
+    /// 勾选/取消一台设备：重写白名单 → 重启 Agent 生效（秒级）
+    private func setTarget(_ id: String, on: Bool) {
+        var ids = targets
+        if on { ids.insert(id) } else { ids.remove(id) }
+        targets = ids
+        ccBusy = true
+        ccMsg = nil
+        Task {
+            let ok = ContinuityCameraControl.setSelectedTargets(ids.sorted())
+            ccBusy = false
+            if !ok { ccMsg = "写设备白名单失败"; refresh() }
+            else if ids.isEmpty { ccMsg = "已清空选择——magic 不干预（原厂判定）" }
+            else { ccMsg = "白名单已更新（\(ids.count) 台）——已重启相机协商进程生效" }
+            refresh()
+        }
     }
 
     private func setMode(_ on: Bool) {

@@ -25,8 +25,6 @@ import IOKit.pwr_mgt
 // MARK: - kext 侧 selector（与 TongfangFan.hpp 一致）
 
 private let SEL_INFO: UInt32 = 0        // arg1 <- hasGuid
-private let SEL_SET_MODE: UInt32 = 1    // arg1: 0 normal / 1 boost / 2 custom
-private let SEL_SET_LEVEL: UInt32 = 2   // arg1: 0..7
 private let SEL_RAW_METHOD: UInt32 = 3  // arg1: WMI methodId, arg2: data
 private let SEL_EC_WRITE: UInt32 = 4    // arg1: EC 16位地址, arg2: 16位数据
 private let SEL_EC_READ: UInt32 = 5     // arg1: EC 16位地址 -> result
@@ -225,7 +223,6 @@ enum EC {
 // 两者对外 ABI 完全一致（IOConnectCallStructMethod selector 0，12 进 8 出），
 // 所以切换不需要改任何调用点。
 private let serviceClasses = ["SkyCCECDriver", "TongfangFanDriver"]
-private let kextID = "com.skycc.EC"
 
 // MARK: - 客户端
 
@@ -414,20 +411,6 @@ final class FanControl {
     /// 有同样阻塞风险；宁可泄漏一个 user-client（看门狗事件极罕见，重启回收）。
     private func invalidateConn() {
         conn = 0
-    }
-
-    /// 作废当前 user client 连接，下一次调用自动重开（2.8.12）。
-    ///
-    /// 用途：kext 被重新加载（kmutil load / 重装 SkyCCEC.kext）或睡眠唤醒后，
-    /// 旧连接上的 IOConnectCallStructMethod 不会报错，而是**读到全 0**——
-    /// 实测表现就是「写 0x7AB 不落地、回读 back=0x00」，界面报「调不了散热模式」。
-    /// 重开一次连接即恢复，不需要重启 app/helper。
-    func resetConnection() {
-        stateLock.lock()
-        invalidateConn()
-        svc = 0
-        ecQueue = DispatchQueue(label: "skycc.ec.mailbox", qos: .userInitiated)
-        stateLock.unlock()
     }
 
     /// 串行 EC 通道：所有物理调用排进同一条串行 queue。
@@ -1016,7 +999,7 @@ final class FanControl {
         let p1 = ecWriteVerified(EC.pl1, pl1)?.ok ?? false
         let p2 = ecWriteVerified(EC.pl2, pl2)?.ok ?? false
         // PL4：包内三处调用全部是 writePl4: false —— 原厂实测**从不写 PL4**，
-        // 所以这里也绝不碰（要手动改功率走 setPl4）。
+        // 所以这里也绝不碰。
 
         // 这两个只跟功耗档走，单独切散热档时不动
         let g1 = writeIfDifferent(EC.fanGpuSetting, link.gpuSetting)
@@ -1048,10 +1031,6 @@ final class FanControl {
         return (v > 0 && v <= 200) ? v : fallback
     }
 
-    func setPl1(_ watts: UInt8) -> FanReply? { ecWriteVerified(EC.pl1, watts) }
-    func setPl2(_ watts: UInt8) -> FanReply? { ecWriteVerified(EC.pl2, watts) }
-    func setPl4(_ watts: UInt8) -> FanReply? { ecWriteVerified(EC.pl4, watts) }
-
 
     /// 手动档位 0-7（实测占空比 24% → 53%，转速 2328 → 4278 RPM）
     /// ⚠️ 非原厂功能：本机能力位没有「用户档」，原厂 UI 也没有手动模式入口。
@@ -1064,14 +1043,6 @@ final class FanControl {
         // 断言接管标志（读改写，保留 bit3 OnKey 等其它位），再写手动定速档
         _ = ecWriteVerified(EC.ctrl1, readByte(EC.ctrl1) | EC.ctrl1APPresent)
         return ecWriteVerified(EC.fanCtrl, UInt8(0x80 | UInt8(level)))
-    }
-
-    /// 按占空比百分比 0-100 选档（EC 不接受直写 PWM）
-    func setPWM(_ percent: Int) -> FanReply? {
-        let pct = max(0, min(100, percent))
-        if pct >= 70 { return setMode("boost") }
-        let level = min(7, Int((Double(pct) / 53.0 * 7).rounded()))
-        return setLevel(level)
     }
 
     /// 旧 CTRL_3 直写路径（2026-10-15 实测走不通，保留仅供对照）
@@ -1088,42 +1059,9 @@ final class FanControl {
         return ecWrite(EC.ctrl3, v)
     }
 
-    /// 性能模式的正确入口：写 MyFanCCI_Mode_Index(0x07AB)
-    /// 这条老路径只写索引、不动 0x751/0x7A5，EC 可能不重算散热档；
-    /// 新代码请走 `applyPowerPreset(_:thermalLevel:)`。
-    func setModeIndex(_ code: UInt32) -> FanReply? {
-        guard [0x11, 0x22, 0x33].contains(code) else { return nil }
-        return ecWriteVerified(EC.fanModeIndex, UInt8(code & 0xFF))
-    }
-
     /// 透传 WMI 方法（调试用）
     func raw(_ methodID: UInt32, _ data: UInt32) -> FanReply? {
         call(SEL_RAW_METHOD, methodID, data)
-    }
-
-    /// CPU 性能档 0-3（CTRL_2 bit2-3）。实测本机写得进但无可观测效果，保留备用。
-    ///
-    /// ⚠️ 这是**唯一**故意用裸 `ecWrite` 的路径：没有调用方，纯排障备用。
-    /// 走 `ecWriteVerified` 会在无用的开关门上多打 4 轮 EC 流量，不划算。
-    func setTurbo(_ level: Int) -> FanReply? {
-        guard (0...3).contains(level) else { return nil }
-        bizLock.lock()
-        defer { bizLock.unlock() }
-        let prev = UInt8((ecRead(EC.ctrl1)?.result ?? 0) & 0xFF)
-        _ = ecWrite(EC.ctrl1, prev | EC.ctrl1APPresent)
-        let cur = UInt8((ecRead(EC.ctrl2)?.result ?? 0) & 0xFF)
-        let v = (cur & ~EC.ctrl2TurboLevelMask) | UInt8(level << 2)
-        let r = ecWrite(EC.ctrl2, v)
-        if prev & EC.ctrl1APPresent == 0 {
-            // 还原：保留 bit0（AP exist / 控制中心接管），只把其余位写回去
-            _ = ecWrite(EC.ctrl1, FanControl.apPresentHold ? (prev | EC.ctrl1APPresent) : prev)
-        }
-        return r
-    }
-
-    func turboLevel() -> Int? {
-        guard let r = ecRead(EC.ctrl2), r.ok else { return nil }
-        return Int(((r.result & 0xFF) >> 2) & 3)
     }
 
     /// 电池充电上限（包内 `PowerService.SetChargeLimit`，2026-10-23 两次实测定案）：
@@ -1263,11 +1201,6 @@ final class FanControl {
         // （基准序列正占着 0x7A3/0x751，此时改 bit6 会被固件改回）
         if benchmarkMode() { return FanReply(status: -2, result: 0) }
         return modifyBit(EC.biosCtrl3, EC.biosOem3PassiveBit, disabled)
-    }
-
-    /// 触控板（0x07A6 bit6，1=禁用）
-    func setTouchpad(enabled: Bool) -> FanReply? {
-        modifyBit(EC.ctrl4, EC.ctrl4TouchpadToggleOff, !enabled)
     }
 
     // MARK: - 触发位开关（0x767 → 0x768 回读）
@@ -1414,40 +1347,6 @@ final class FanControl {
         defer { bizLock.unlock() }
         let want = (c | EC.lightbarAPPresent) & EC.lightbarWritableMask
         return ecWriteVerified(EC.lightbarCtrl, want)?.ok ?? false
-    }
-
-    /// 一次性探测本机 EC 能力位（读组无锁，v2.5.3.1）
-    func ecProbe() -> [String: Any] {
-        func rb(_ a: UInt32) -> UInt8 {
-            UInt8((ecRead(a)?.result ?? 0) & 0xFF)
-        }
-        let s1 = rb(EC.support1), s2 = rb(EC.support2), s5 = rb(EC.support5)
-        let mi = rb(EC.fanModeIndex)
-        let chargeRaw = Int(rb(EC.battCharge) & EC.battChargeMask)
-        return [
-            "proj_id": rb(EC.projID),
-            "support_fan_boost": (s1 & 0x80) != 0,
-            "support_lightbar": (s1 & 0x40) != 0,
-            "support_usb_charger": (s2 & 0x02) != 0,
-            "support_fan_turbo": (s5 & 0x10) != 0,
-            // 2.7.10：PL1/PL2 是**单字节瓦数**（实测 0x41=65W、0x64=100W），
-            // 早先按两字节小端读是错的。
-            "pl1": Int(rb(EC.pl1)),
-            "pl2": Int(rb(EC.pl2)),
-            "turbo": Int((rb(EC.ctrl2) >> 2) & 3),
-            "modeindex": mi,
-            "thermal_level": Int(mi & 0x0F),
-            "power_level": Int((mi >> 4) & 0x0F),
-            "benchmark": rb(EC.fanCtrl) == EC.fanCtrlBoost,
-            "passive_cooling_disabled": (rb(EC.biosCtrl3) & EC.biosOem3PassiveBit) != 0,
-            "fn_lock_switch": (rb(EC.apBiosByte) & EC.fnLockSwitch) != 0,
-            "keyboard_backlight": (rb(EC.keyboardBacklightState) & EC.keyboardBacklightBit) != 0,
-            "win_lock": (rb(EC.statusByte) & EC.statusByteWinLock) != 0,
-            // 原始低 7 位为 0 = 不限制，界面还原成 100%
-            "charge": chargeRaw == 0 ? 100 : chargeRaw,
-            "charge_raw": Int(rb(EC.battCharge)),
-            "charge_reached": (rb(EC.battCharge) & EC.battChargeReached) != 0,
-        ]
     }
 
     // MARK: - EC RAM 读写 + 状态快照

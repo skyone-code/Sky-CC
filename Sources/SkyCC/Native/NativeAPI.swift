@@ -264,11 +264,6 @@ enum NativeAPI {
 
     // MARK: 键盘灯状态（对应 Python rgb_state()）
 
-    /// 三位小数（等价 Python round(x, 3)）
-    private static func round3(_ v: Double) -> Double {
-        (v * 1000).rounded() / 1000
-    }
-
     static func rgbState() -> [String: Any] {
         let prof = RGBProfile.load()
         if !KeyboardRGB.available() {
@@ -604,7 +599,6 @@ enum NativeAPI {
     private static let liveFlight = ScanFlight()
     private static let modeFlight = ScanFlight()
     private static let miscFlight = ScanFlight()
-    private static let lightbarFlight = ScanFlight()
 
     // MARK: 实时转速租约
     //
@@ -628,7 +622,6 @@ enum NativeAPI {
 
     /// 有人要看实时转速 → 续租。租约过期后采样器自动停摆。
     static func touchLiveLease() { liveLease.touch(liveLeaseSeconds) }
-    static var liveSamplingActive: Bool { liveLease.active }
 
     /// 实时组（只读 2 个转速）。TTL 2s。
     /// `force` 供采样器用（采样器自己就是刷新源，不能被 TTL 挡住）。
@@ -717,22 +710,6 @@ enum NativeAPI {
         let v = FanControl.shared.miscStatus()
         fanCache.put("misc", v)
         return v
-    }
-
-    /// 海岸灯状态（4 次 EC 读 ≈0.4s）。以前每次 /api/lightbar 都现读，
-    /// slowLoop 5s 一轮就是常驻 0.4s 的 EC 占用。加 5s TTL 缓存；
-    /// POST 写操作会 invalidateFanCache，改完立刻能看到新值。
-    private static func cachedLightbar() -> [String: Any]? {
-        if let v = fanCache.get("lightbar", 5.0) as? [String: Any] { return v }
-        if lightbarFlight.tryClaim() {
-            let v = FanControl.shared.lightbarStatus()
-            if v != nil { fanCache.put("lightbar", v!) }
-            lightbarFlight.finish()
-            return v
-        }
-        lightbarFlight.wait()
-        if let v = fanCache.get("lightbar", 5.0) as? [String: Any] { return v }
-        return FanControl.shared.lightbarStatus()
     }
 
     /// 充电阈值（1 次 EC 读）。2.8.15：不再 30 秒轮询，

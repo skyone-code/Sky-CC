@@ -489,23 +489,6 @@ struct MonitorView: View {
             + "数字会降为 60% 不透明度以作区分。"
     }
 
-    /// 一行里的一个字段，样式与 FieldGrid 的单元格完全一致
-    /// （10.5 灰标签 + 12.5 等宽主文字），只是宽度跟着内容走、不被等分列挤压。
-    private func cpuField(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 12.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Theme.txt)
-                .lineLimit(1)
-                .fixedSize()
-        }
-    }
-
     private func coreRow(_ i: Int, _ v: Double) -> some View {
         HStack(spacing: 5) {
             Text("\(i)")
@@ -1152,11 +1135,5 @@ extension View {
     /// 现在卡片高度跟着内容走，行内对齐顶部，允许留小空。
     @ViewBuilder func gridEqual() -> some View {
         frame(maxWidth: .infinity, alignment: .top)
-    }
-
-    /// 撑宽 + 撑满行高（2026-11-18 用户要求：设置页「外观与通用」与「版本」卡高度一致）。
-    /// 只给明确要求两卡等高的页面用，不替代 gridEqual（性能页等处仍允许内容少卡留白）。
-    @ViewBuilder func gridEqualFull() -> some View {
-        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }

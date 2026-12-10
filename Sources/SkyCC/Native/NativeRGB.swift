@@ -1001,9 +1001,6 @@ enum RGBActivity {
         get { lock.lock(); defer { lock.unlock() }; return zoneBright }
         set { lock.lock(); zoneBright = max(0, min(100, newValue)); lock.unlock() }
     }
-
-    /// 15 秒内刷过逐行上色 = 音乐律动还活着
-    static var musicActive: Bool { Date().timeIntervalSince(lastZones) < 15 }
 }
 // MARK: - AP exist 常驻（控制中心接管 / 键盘灯 10 分钟熄灯，2026-11-11）
 

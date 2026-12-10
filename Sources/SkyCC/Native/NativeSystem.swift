@@ -60,16 +60,6 @@ private func ioInt(_ svc: io_registry_entry_t, _ key: String) -> Int? {
     return nil
 }
 
-/// 读 IORegistry 里的布尔属性（CFBoolean 经 toll-free bridging 也能当 NSNumber）。
-private func ioBool(_ svc: io_registry_entry_t, _ key: String) -> Bool? {
-    guard let unmanaged = IORegistryEntryCreateCFProperty(
-        svc, key as CFString, kCFAllocatorDefault, 0) else { return nil }
-    let v = unmanaged.takeRetainedValue()
-    if let b = v as? Bool { return b }
-    if let n = v as? NSNumber { return n.intValue != 0 }
-    return nil
-}
-
 /// statfs 的 f_mntfromname / f_mntonname 是定长 CChar 元组，不能直接 String(cString:)。
 private func tupleCString<T>(_ tuple: inout T, capacity: Int) -> String {
     withUnsafePointer(to: &tuple) {
