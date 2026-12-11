@@ -1,12 +1,12 @@
 {
-  "tag": "3.3.2",
-  "version": "3.3.2",
-  "dmg_name": "Sky CC-3.3.2-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.2/Sky%20CC-3.3.2-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-3.3.2-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.2/Sky%20CC-3.3.2-LAPQC71x.pkg",
-  "size": 8996398,
-  "sha256": "28418239de6f602686618269db133c2580cb45a85067d9a8a7de4737edb74242",
-  "published_at": "2026-12-10T18:30:16+08:00",
-  "notes": "3.3.2 · 2026-12-10\n\n新增\n- 连续互通相机按设备翻 magic：卡片新增「目标设备」多选，勾谁翻谁，一台不勾就完全不干预\n- 「重启枚举进程」胶囊按钮：设备枚举失败时一键重启相机协商进程\n- 三个更新入口页内显示更新说明：发版说明原文直显，不再只有一行摘要\n\n修复\n- 显卡路由开关关不掉：关闭逻辑漏摘自己的条目，开关永远弹回\n- 两个注入开关互相牵连：显卡路由与连续互通彻底剥离，互不感知\n- 连续互通关闭后注入复活：bootout 异步竞态，改为轮询判净加整轮重试\n\n升级后设备白名单需重新勾选（发现列表存临时目录，重启电脑自动清空）"
+    "tag": "3.3.3",
+    "version": "3.3.3",
+    "dmg_name": "Sky CC-3.3.3-LAPQC71x.dmg",
+    "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.3/Sky%20CC-3.3.3-LAPQC71x.dmg",
+    "pkg_name": "Sky CC-3.3.3-LAPQC71x.pkg",
+    "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.3/Sky%20CC-3.3.3-LAPQC71x.pkg",
+    "size": 9246255,
+    "sha256": "42d619e6f8e35abe4ed329d3dadee1276df2195f0221b4840b54d388af8f3dbd",
+    "published_at": "2026-12-12T02:17:40+08:00",
+    "notes": "3.3.3 · 2026-12-12\n\n新增\n- 体检中心新增「无线生态」卡：Wi-Fi 驱动与链路、蓝牙固件、AWDL、隔空投送、接力/连续互通前提一站检测，网卡型号由系统 PCI ID 自动解析\n- 驱动页合并为「驱动组件」：NVIDIA 驱动与网卡驱动状态卡移入体检中心，新增「组件」分组承载 Hackintosh-cuda-llama-ai 可选包\n- NVDEC 卡升级为真机实测：H.264/HEVC 编解码以真实码流往返验证，VP9 与 VP8 / MPEG2 / VC1 逐格式实测，不再只看解码插件在位\n- 检查更新缓存 1 分钟过期：超过 1 分钟再点检查即重新拉取，同版本资产补传或变更最多 1 分钟可见\n- 组件卡新增卸载：管理员授权删除整个组件目录，卸载后重新安装即可恢复\n\n修复\n- 体检卡片展开明细改为在当前格内展开，不再全部堆在卡片底部、其他格子居中错位\n- 组件更新只认 release 资产里的 Hackintosh-cuda 包：资产缺失时如实提示本次发版不含组件包，不再误报有更新\n- Gitee / GitHub 一侧资产信息缺失时自动从另一侧补齐（Gitee 附件索引偶尔延迟）\n\n更新\n- 驱动组件页 UI 视觉调整"
 }
