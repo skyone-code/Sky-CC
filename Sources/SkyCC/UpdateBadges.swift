@@ -24,15 +24,15 @@ import SwiftUI
 
 /// 三个更新源
 enum UpdateBadgeKind {
-    case nvidia      // NVIDIA 驱动页：NullMoth 驱动包有新版本
-    case network     // 网卡驱动页：Wi-Fi/BT 驱动包有新版本
+    case nvidia      // NVIDIA 驱动：NullMoth 驱动包有新版本
+    case network     // 网卡驱动：Wi-Fi/BT 驱动包有新版本
     case app         // 设置页：Sky CC 自身有新版本
+    case drivers     // 「驱动组件」合并页（2026-12-11）：任一驱动有更新就亮
 
     /// 侧边栏页 → 徽标种类（其余页无徽标）
     init?(_ page: RootView.Page) {
         switch page {
-        case .nvidia:   self = .nvidia
-        case .network:  self = .network
+        case .drivers:  self = .drivers
         case .settings: self = .app
         default:        return nil
         }
@@ -49,9 +49,10 @@ final class UpdateBadgeCenter: ObservableObject {
 
     func hasUpdate(_ kind: UpdateBadgeKind) -> Bool {
         switch kind {
-        case .nvidia:  return nvidiaHasUpdate
-        case .network: return networkHasUpdate
-        case .app:     return appHasUpdate
+        case .nvidia:   return nvidiaHasUpdate
+        case .network:  return networkHasUpdate
+        case .drivers:  return nvidiaHasUpdate || networkHasUpdate
+        case .app:      return appHasUpdate
         }
     }
 
@@ -106,6 +107,9 @@ final class UpdateBadgeCenter: ObservableObject {
             if case .failure = result { failed = true }
             DispatchQueue.main.async { self.refreshNetwork() }
             group.leave()
+        } onEnrich: { _ in
+            // 缓存 1 分钟过期：同 tag 补拉的详情到了，徽标状态跟着刷新
+            DispatchQueue.main.async { self.refreshNetwork() }
         }
         // 直接强引用 self：本中心是单例，闭包又是一次性的，不存在循环引用
         group.notify(queue: .main) {

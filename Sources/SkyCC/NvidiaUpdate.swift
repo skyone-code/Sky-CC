@@ -32,6 +32,56 @@ struct NvidiaRelease {
     var notes: String
     /// 检查更新时 API 给的离线包精确下载地址（Gitee/GitHub 都可能），nil = 未拿到
     var assetURL: String? = nil
+    /// 同 release 里 AI 组件（CUDA sm_75 包）的精确下载地址——只认
+    /// AIComponentUpdate.assetName(tag) 这个名字格式的资产（2026-12-11 用户定案：
+    /// AI 组件随 N 卡驱动同一个 release 发版），nil = 未拿到
+    var cudaAssetURL: String? = nil
+}
+
+/// release body 小节拆分（2026-12-11 用户定：发版时用户自己把两部分分开写——
+/// 「NVIDIA driver」一块、「Hackintosh-cuda」一块）。
+/// 切分规则：标题行（去 # 前缀，短行且不带 "- " 列表前缀）里
+///   · 含 "hackintosh-cuda"（大小写不敏感，也兼容下划线）→ 组件小节开始
+///   · 含 "nvidia driver" → 驱动小节开始
+///   · 第一个标题行之前的内容归驱动部分（如版本日期行）
+/// 没有组件小节 = 本次不含组件变更（组件卡显示一行提示，驱动卡显全文）。
+/// 关键词行本身不进入任何部分的内容。
+enum ReleaseNotesSplitter {
+    static func split(_ notes: String) -> (driver: String, cuda: String?) {
+        guard !notes.isEmpty else { return ("", nil) }
+        enum Section { case driver, cuda }
+        var current: Section = .driver
+        var driverLines: [String] = []
+        var cudaLines: [String] = []
+
+        for line in notes.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let stripped = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+            let low = stripped.lowercased()
+
+            // 标题行判定：带 # 前缀，或短行且不带列表前缀（防止正文长句误命中关键词）
+            let isHeading = trimmed.hasPrefix("#")
+                || (stripped.count <= 40 && !stripped.hasPrefix("-"))
+            if isHeading {
+                if low.contains("hackintosh-cuda") || low.contains("hackintosh_cuda") {
+                    current = .cuda
+                    continue
+                }
+                if low.contains("nvidia driver") {
+                    current = .driver
+                    continue
+                }
+            }
+            switch current {
+            case .driver: driverLines.append(line)
+            case .cuda:   cudaLines.append(line)
+            }
+        }
+
+        let d = driverLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = cudaLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (d, c.isEmpty ? nil : c)
+    }
 }
 
 enum NvidiaUpdateState: Equatable {
@@ -241,6 +291,7 @@ enum NvidiaUpdate {
         static let published = "nvidia.latestPublished"
         static let checkedAt = "nvidia.checkedAt"
         static let assetURL = "nvidia.latestAssetURL"   // 离线包精确下载地址（源感知）
+        static let cudaAssetURL = "nvidia.latestCudaAssetURL"  // AI 组件（CUDA 包）精确下载地址
     }
 
     static var lastChecked: Date? {
@@ -266,7 +317,8 @@ enum NvidiaUpdate {
                              published: published,
                              pageURL: UserDefaults.standard.string(forKey: Keys.page) ?? releasesURL,
                              notes: notes,
-                             assetURL: UserDefaults.standard.string(forKey: Keys.assetURL))
+                             assetURL: UserDefaults.standard.string(forKey: Keys.assetURL),
+                             cudaAssetURL: UserDefaults.standard.string(forKey: Keys.cudaAssetURL))
     }
 
     private static func save(_ release: NvidiaRelease) {
@@ -279,6 +331,7 @@ enum NvidiaUpdate {
         d.set(release.published.map { iso.string(from: $0) } ?? "", forKey: Keys.published)
         d.set(iso.string(from: Date()), forKey: Keys.checkedAt)
         d.set(release.assetURL ?? "", forKey: Keys.assetURL)
+        d.set(release.cudaAssetURL ?? "", forKey: Keys.cudaAssetURL)
     }
 
     /// 用缓存 + 本地版本算出当前状态（不发网络请求）
@@ -398,11 +451,46 @@ enum NvidiaUpdate {
     /// 第二步（可选）：只有版本号变了才查 API，补充发布说明与时间。
     /// 2026-11-15：GitHub 拿不到时换 Gitee 镜像；同时捕获离线包精确下载地址
     /// （assets 里按资产名匹配，安装时优先用它，下载源与检查源保持一致）。
+    /// 2026-12-11：主源详情缺任何一个资产地址（Gitee 附件索引有延迟、资产可能
+    /// 后补传）就用另一个源补齐——资产只认名字格式，哪个源先匹配到用哪个。
     private static func fetchDetail(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
+        fetchDetailFromPrimary(tag: tag) { primary in
+            guard let primary else { completion(nil); return }
+            let missing = (primary.assetURL ?? "").isEmpty || (primary.cudaAssetURL ?? "").isEmpty
+            guard missing else { completion(primary); return }
+            fetchDetailFromBackup(tag: tag) { backup in
+                guard let backup else { completion(primary); return }
+                completion(NvidiaRelease(
+                    tag: primary.tag,
+                    name: primary.name,
+                    published: primary.published ?? backup.published,
+                    pageURL: primary.pageURL,
+                    notes: primary.notes.isEmpty ? backup.notes : primary.notes,
+                    assetURL: (primary.assetURL ?? "").isEmpty ? backup.assetURL : primary.assetURL,
+                    cudaAssetURL: (primary.cudaAssetURL ?? "").isEmpty ? backup.cudaAssetURL : primary.cudaAssetURL))
+            }
+        }
+    }
+
+    /// 主源 = 上次检查成功的源（lastSource）；备源 = 另一个
+    private static func fetchDetailFromPrimary(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
         if lastSource == .gitee {
             fetchDetailFromGitee(tag: tag, completion: completion)
-            return
+        } else {
+            fetchDetailFromGitHub(tag: tag, completion: completion)
         }
+    }
+
+    private static func fetchDetailFromBackup(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
+        if lastSource == .gitee {
+            fetchDetailFromGitHub(tag: tag, completion: completion)
+        } else {
+            fetchDetailFromGitee(tag: tag, completion: completion)
+        }
+    }
+
+    /// GitHub 详情路径
+    private static func fetchDetailFromGitHub(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
         guard let url = URL(string: apiURL) else {
             fetchDetailFromGitee(tag: tag, completion: completion)
             return
@@ -436,7 +524,8 @@ enum NvidiaUpdate {
                                      pageURL: (obj["html_url"] as? String)
                                         ?? "https://github.com/\(repo)/releases/tag/v\(tag)",
                                      notes: notes,
-                                     assetURL: ReleaseFallback.assetURL(in: obj, named: assetName(tag: tag))))
+                                     assetURL: ReleaseFallback.assetURL(in: obj, named: assetName(tag: tag)),
+                                     cudaAssetURL: ReleaseFallback.assetURL(in: obj, named: AIComponentUpdate.assetName(tag: tag))))
         }.resume()
     }
 
@@ -459,7 +548,8 @@ enum NvidiaUpdate {
                                      pageURL: (dict["html_url"] as? String)
                                         ?? "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/tag/\(tag)",
                                      notes: notes,
-                                     assetURL: ReleaseFallback.assetURL(in: dict, named: assetName(tag: tag))))
+                                     assetURL: ReleaseFallback.assetURL(in: dict, named: assetName(tag: tag)),
+                                     cudaAssetURL: ReleaseFallback.assetURL(in: dict, named: AIComponentUpdate.assetName(tag: tag))))
         }
     }
 
@@ -480,10 +570,17 @@ enum NvidiaUpdate {
                 DispatchQueue.main.async { completion(.failure(error)) }
 
             case .success(let tag):
-                // 版本没变就直接复用缓存里的说明，省掉一次 API 调用
+                // 缓存 1 分钟过期（2026-12-11 用户定）：超过节流窗口后点检查更新，
+                // 即使 tag 没变也重新拉详情——否则同版本资产补传/变更永远看不到
                 if let cached = cachedRelease, cached.tag == tag {
-                    save(cached)   // 只刷新检查时间
+                    save(cached)   // 只刷新检查时间（重置节流窗口）
                     DispatchQueue.main.async { completion(.success(cached)) }
+                    guard let onEnrich else { return }
+                    fetchDetail(tag: tag) { detail in
+                        guard let detail else { return }
+                        save(detail)
+                        DispatchQueue.main.async { onEnrich(detail) }
+                    }
                     return
                 }
 

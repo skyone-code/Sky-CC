@@ -322,7 +322,19 @@ enum LegacyAutostart {
     }
 }
 
+/// 程序入口：带 --nvprobe 参数 = NV 编解码探针子进程模式（体检中心 NVDEC 卡用，
+/// 输出 KEY=VALUE 即退）；正常启动走 SwiftUI 主程序。
 @main
+struct SkyCCEntry {
+    static func main() {
+        if CommandLine.arguments.contains("--nvprobe") {
+            NVProbeMain.run()
+            exit(0)
+        }
+        SkyCCApp.main()
+    }
+}
+
 struct SkyCCApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var backend = BackendService.shared
@@ -821,7 +833,11 @@ struct VisualEffectBackground: NSViewRepresentable {
 // 顶部，设备/本机/系统三张身份卡挪到设置页（见 SystemIdentity.swift）。
 struct RootView: View {
     enum Page: String, CaseIterable, Identifiable {
-        case overview, performance, menubar, control, lighting, nvidia, network, alldata, settings
+        // 2026-12-11（用户要求）：新增「体检中心」——NativeVT / NVDEC / CUDA 三线体检，
+        // 排在性能监测后（方案 docs/体检中心方案.md）
+        // 2026-12-11（用户要求）：NVIDIA 驱动 + 网卡驱动 两页合并为「驱动组件」；
+        // 两页的驱动组件状态卡移入体检中心（见 HealthCheckView）
+        case overview, performance, health, menubar, control, lighting, drivers, alldata, settings
         var id: String { rawValue }
 
         var title: String {
@@ -829,11 +845,11 @@ struct RootView: View {
             case .overview: return "设备概览"
             // 2026-11-17（用户要求）：侧边栏项由「设备监测」改为「性能监测」
             case .performance: return "性能监测"
+            case .health: return "体检中心"
             case .menubar: return "状态栏显示"
             case .control: return "设备控制"
             case .lighting: return "灯光矩阵"
-            case .nvidia: return "NVIDIA 驱动"
-            case .network: return "网卡驱动"
+            case .drivers: return "驱动组件"
             case .alldata: return "全部信息"
             case .settings: return "设置"
             }
@@ -842,11 +858,11 @@ struct RootView: View {
             switch self {
             case .overview: return "设备 · 风扇 · 电池 · 存储"
             case .performance: return "CPU · GPU · 内存 · 网络"
+            case .health: return "硬解硬编 / CUDA / 无线 / 驱动组件"
             case .menubar: return "监控项逐项开关 · 按盘显示"
             case .control: return "散热 / 功耗 / 风扇手动 / 充电"
             case .lighting: return "键盘 RGB / 逐键投影 / 海岸灯"
-            case .nvidia: return "版本对照 / 组件 / 一键安装"
-            case .network: return "Wi-Fi / 蓝牙 · 一键更新"
+            case .drivers: return "NVIDIA / 网卡 · 一键安装更新"
             case .alldata: return "原生采集的每个字段"
             case .settings: return "外观 / 菜单栏 / 系统调整"
             }
@@ -855,11 +871,11 @@ struct RootView: View {
             switch self {
             case .overview: return "gauge"
             case .performance: return "waveform.path.ecg"
+            case .health: return "stethoscope"
             case .menubar: return "menubar.dock.rectangle"
             case .control: return "slider.horizontal.3"
             case .lighting: return "keyboard"
-            case .nvidia: return "chip"
-            case .network: return "wifi"
+            case .drivers: return "wrench.and.screwdriver"
             case .alldata: return "list.bullet.rectangle"
             case .settings: return "gearshape"
             }
@@ -868,11 +884,11 @@ struct RootView: View {
             switch self {
             case .overview: return Theme.blue
             case .performance: return Theme.cyan
+            case .health: return Theme.purple
             case .menubar: return Theme.blue
             case .control: return Theme.amber
             case .lighting: return Theme.purple
-            case .nvidia: return Theme.green
-            case .network: return Theme.cyan
+            case .drivers: return Theme.green
             case .alldata: return Theme.green
             case .settings: return Theme.dim
             }
@@ -880,9 +896,9 @@ struct RootView: View {
         /// 侧边栏分组标题
         var group: String {
             switch self {
-            case .overview, .performance, .menubar: return "监测"
+            case .overview, .performance, .health, .menubar: return "监测"
             case .control, .lighting: return "硬件"
-            case .nvidia, .network: return "驱动"
+            case .drivers: return "驱动"
             case .alldata, .settings: return "系统"
             }
         }
@@ -1026,8 +1042,8 @@ struct RootView: View {
     /// 侧边栏一项：彩色圆角图标 + 标题 + 副标题
     private func navRow(_ p: Page) -> some View {
         HStack(spacing: 10) {
-            // NVIDIA 页用品牌 logo（用户提供的绿眼 SVG），其余页仍用 SF Symbols
-            if p == .nvidia, let logo = NvidiaBrandIcon.image {
+            // NVIDIA 品牌 logo 沿用在「驱动组件」合并页（2026-12-11 两驱动页合并）
+            if p == .drivers, let logo = NvidiaBrandIcon.image {
                 Image(nsImage: logo)
                     .resizable()
                     .interpolation(.high)
@@ -1062,9 +1078,10 @@ struct RootView: View {
                 SidebarUpdateBadge(kind: kind, selected: p == page)
             }
             // 驱动页在别的页面后台跑安装/下载时，这一行给个转圈
-            // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了）
-            if p == .nvidia || p == .network {
-                DriverBusyDot(kind: p == .nvidia ? .nvidia : .network)
+            // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了；
+            //   2026-12-11 两驱动页合并，任一安装位忙就转）
+            if p == .drivers {
+                DriverBusyDot(kinds: [.nvidia, .network, .ai])
             }
         }
         .padding(.vertical, 2)
@@ -1097,11 +1114,11 @@ struct RootView: View {
         switch page {
         case .overview: OverviewView()
         case .performance: MonitorView()
+        case .health: HealthCheckView()
         case .menubar: MenuBarStatusView()
         case .control: ControlView()
         case .lighting: RGBView()
-        case .nvidia: NvidiaView()
-        case .network: NetworkView()
+        case .drivers: DriversView()
         case .alldata: AllDataView()
         case .settings: MiscView()
         }
@@ -1116,15 +1133,16 @@ struct RootView: View {
 /// 以为断掉了。这里只订阅 DriverInstallCenter 一个单例 —— 和 SidebarFooter 同理，
 /// 把重新计算的范围收敛到这个小视图，不带着整个 List 一起重算。
 private struct DriverBusyDot: View {
-    let kind: DriverInstallCenter.Kind
+    /// 2026-12-11：驱动页合并后一行可能对应多个安装位，任一忙就转
+    let kinds: [DriverInstallCenter.Kind]
     @ObservedObject private var center = DriverInstallCenter.shared
 
     var body: some View {
         Group {
-            if center.slot(kind).phase.isBusy {
+            if let slot = kinds.first(where: { center.slot($0).phase.isBusy }) {
                 ProgressView()
                     .controlSize(.mini)
-                    .help(center.slot(kind).phase.label)
+                    .help(center.slot(slot).phase.label)
             }
         }
     }

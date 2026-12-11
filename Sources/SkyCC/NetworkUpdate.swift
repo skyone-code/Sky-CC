@@ -289,9 +289,11 @@ enum NetworkUpdate {
     ///      也不需要仓库里放 latest.json（拦下跳转、不读正文）；
     ///   ② GitHub 的同一条 302（Gitee 不通时）；
     ///   ③ 两家页面都拿不到 tag，才落到 Gitee API（这一步才计配额）。
-    /// 拿到 tag 之后：**与缓存同 tag 就只刷检查时间、一次 API 都不打**；
-    /// 只有真出了新版本，才查一次 API 补发布说明与资产地址。
-    static func fetchLatest(completion: @escaping (Result<NetworkRelease, Error>) -> Void) {
+    /// 拿到 tag 之后：与缓存同 tag 只刷检查时间并返回缓存；但 1 分钟节流窗口
+    /// 已过的主动检查，同 tag 也后台补拉详情（2026-12-11 用户定，缓存 1 分钟
+    /// 过期——否则同版本资产补传/变更永远看不到）；真出新版本才查 API 补说明。
+    static func fetchLatest(completion: @escaping (Result<NetworkRelease, Error>) -> Void,
+                            onEnrich: ((NetworkRelease) -> Void)? = nil) {
         // 60 秒软节流：刚查过就直接回缓存
         if let last = lastChecked(), Date().timeIntervalSince(last) < manualThrottle,
            let cached = cachedRelease() {
@@ -301,13 +303,13 @@ enum NetworkUpdate {
         ReleaseFallback.latestTag(from: giteeLatestPage, userAgent: userAgent) { tag in
             if let tag {
                 NetworkUpdate.lastSource = .gitee
-                resolve(tag: tag, fromGitee: true, completion: completion)
+                resolve(tag: tag, fromGitee: true, completion: completion, onEnrich: onEnrich)
                 return
             }
             ReleaseFallback.latestTag(from: githubLatestPage, userAgent: userAgent) { gtag in
                 if let gtag {
                     NetworkUpdate.lastSource = .github
-                    resolve(tag: gtag, fromGitee: false, completion: completion)
+                    resolve(tag: gtag, fromGitee: false, completion: completion, onEnrich: onEnrich)
                     return
                 }
                 // 两家页面都不可达 → API 兜底（会耗配额，正常情况下走不到这一步）
@@ -315,6 +317,9 @@ enum NetworkUpdate {
                     if let release {
                         NetworkUpdate.lastSource = .gitee
                         completion(.success(release))
+                        if let onEnrich {
+                            DispatchQueue.main.async { onEnrich(release) }
+                        }
                     } else {
                         completion(.failure(NSError(domain: "network", code: 4,
                             userInfo: [NSLocalizedDescriptionKey: "Gitee / GitHub 都不可达"])))
@@ -324,12 +329,15 @@ enum NetworkUpdate {
         }
     }
 
-    /// tag → release：同 tag 用缓存（零 API），新 tag 先给基础信息、再后台补说明。
+    /// tag → release：同 tag 用缓存（零 API）返回，后台再补拉详情；新 tag 先给
+    /// 基础信息、再后台补说明。补到就落盘 + onEnrich 回调（主线程）。
     private static func resolve(tag: String, fromGitee: Bool,
-                                completion: @escaping (Result<NetworkRelease, Error>) -> Void) {
+                                completion: @escaping (Result<NetworkRelease, Error>) -> Void,
+                                onEnrich: ((NetworkRelease) -> Void)? = nil) {
         if let cached = cachedRelease(), cached.tag == tag {
-            save(cached)              // 只刷新 checkedAt
+            save(cached)              // 只刷新 checkedAt（重置节流窗口）
             completion(.success(cached))
+            enrich(tag: tag, fromGitee: fromGitee, onEnrich: onEnrich)
             return
         }
         let pageURL = fromGitee
@@ -339,10 +347,20 @@ enum NetworkUpdate {
         save(basic)
         completion(.success(basic))
         // 后台补发布说明 / 精确资产地址：失败不影响版本判断
+        enrich(tag: tag, fromGitee: fromGitee, onEnrich: onEnrich)
+    }
+
+    /// 后台补发布说明 / 精确资产地址，拿到就落盘 + onEnrich 回调（主线程）
+    private static func enrich(tag: String, fromGitee: Bool,
+                               onEnrich: ((NetworkRelease) -> Void)?) {
+        let done: (NetworkRelease?) -> Void = { rel in
+            guard let rel else { return }
+            DispatchQueue.main.async { onEnrich?(rel) }
+        }
         if fromGitee {
-            giteeAPILatest(expectedTag: tag) { _ in }
+            giteeAPILatest(expectedTag: tag, done)
         } else {
-            fetchDetailFromGitHub(tag: tag) { _ in }
+            fetchDetailFromGitHub(tag: tag, done)
         }
     }
 

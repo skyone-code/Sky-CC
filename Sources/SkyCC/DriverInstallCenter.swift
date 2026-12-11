@@ -28,14 +28,16 @@ final class DriverInstallCenter: ObservableObject {
 
     @Published var nvidia = Slot()
     @Published var network = Slot()
+    @Published var ai = Slot()         // 2026-12-11：AI 组件（CUDA sm_75 包，随 N 卡驱动发版）
 
     /// 哪个驱动通道
-    enum Kind { case nvidia, network }
+    enum Kind { case nvidia, network, ai }
 
     func slot(_ kind: Kind) -> Slot {
         switch kind {
         case .nvidia:  return nvidia
         case .network: return network
+        case .ai:      return ai
         }
     }
 

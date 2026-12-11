@@ -66,3 +66,37 @@ struct ReleaseNotesBlock: View {
         }
     }
 }
+
+/// 可收起的更新说明段（驱动组件页三卡共用）：
+/// 默认收起为 2 行，点标题行展开全文，再点收起
+struct CollapsibleNotes: View {
+    let title: String
+    let markdown: String
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                    // 小三角旁带「展开/收起」小字，可点击目标更明显（2026-12-12 用户要求）
+                    Text(expanded ? "收起" : "展开")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            ReleaseNotesBlock(markdown: markdown)
+                .lineLimit(expanded ? nil : 2)
+        }
+    }
+}
