@@ -7,7 +7,7 @@
 **为 Intel® NUC 9 Extreme Laptop Kit（LAPQC71 系列）打造的 macOS 硬件控制中心**
 
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B_Intel-black?logo=apple&logoColor=white)](#-安装)
-[![Build](https://img.shields.io/badge/Build-3300-5b9bf0)](#-安装)
+[![Build](https://img.shields.io/badge/Build-3303-5b9bf0)](#-安装)
 [![机型](https://img.shields.io/badge/LAPQC71-A_·_B_·_C_·_D_全系-e0a83c)](#-硬件适配)
 [![License](https://img.shields.io/badge/License-GPL--2.0-3cc47a)](#-许可)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI_原生-无_Electron-9b82e8)](#-架构)
@@ -25,8 +25,8 @@
 | 📈 | **性能监测** | 每秒一次快照取全：CPU 实时频率（`IA32_PERF_STATUS`）/ 六核占用 / 封装温度功耗 / dGPU / 内存 / 网络 / NVMe S.M.A.R.T.，90 秒曲线同屏 |
 | 🎛 | **设备控制** | 显卡路由热切换（无需注销）、散热模式（安静 / 均衡 / Boost）、风扇手动档位与温控曲线、电池充电阈值、触摸板 / Fn 锁 —— 每个开关都按 EC 位回读确认 |
 | ⌨ | **灯光矩阵** | 键盘 RGB 四区独立调色、海岸灯 |
-| 🖥 | **NVIDIA 驱动** | 自维护 fork 版本对照、一键下载安装、组件级卸载 |
-| 📶 | **网卡驱动** | AX200 二合一驱动包（Wi-Fi + 蓝牙 + AirDrop 修复），版本对照一键更新 |
+| 🖥 | **驱动组件** | NVIDIA 驱动 / 网卡驱动 / Hackintosh-cuda-llama-ai 组件版本对照：一键安装、重装、卸载，更新说明卡内直显 |
+| 🩺 | **体检中心** | 核显 / NVIDIA 编解码、CUDA 计算栈、无线生态四线体检：真机实测硬编硬解、真跑 GPU 向量加法，明细全程用户视角 |
 | 📷 | **连续互通相机解锁** | 无线 iPhone 变黑苹果的无线摄像头：设备白名单多选、一键重启枚举进程 —— 钉死单进程注入，全程用户域零提权 |
 | 🗺 | **状态栏** | 菜单栏逐项监控：频率 / 温度 / 风扇转速 / 网速 / 磁盘健康，逐项开关 |
 | 🎨 | **皮肤引擎** | 预设纯色 / 自定义图片 + 蒙层 / 玻璃皮肤，切换即时生效全局重绘 |
@@ -45,11 +45,25 @@
 - **电池充电阈值**：长期插电党可以把充电上限压下来护电池
 - **触摸板 / Fn 锁**：小开关也走“写入 → 回读校验”的完整闭环
 
-## 🖥 驱动维护
+## 🖥 驱动组件
 
-- **NVIDIA 驱动**：自维护 fork 的版本对照表，一键下载安装，支持组件级卸载
+「驱动组件」页按**驱动 / 组件**两组管理三样东西，统一版本对照、一键安装、重装与卸载（卸载走管理员授权）：
+
+- **NVIDIA 驱动**：自维护 fork 的版本对照表，一键下载安装，支持整体卸载（重启生效）
 - **AX200 网卡驱动**：Wi-Fi + 蓝牙二合一驱动包，附带 AirDrop 修复
-- 两个驱动页各自带版本对照，主程序与驱动共三个更新源**每日静默检查一次**，侧边栏出现「有更新」胶囊，点进去逐个处理
+- **Hackintosh-cuda-llama-ai 组件**：N 卡上的 AI / CUDA 计算环境（NVK 用户态 CUDA 兼容层），安装到 `/Library/SkyOneCode/hackintosh-cuda-sm75`，随 N 卡驱动同一 release 发版——只认 `Hackintosh-cuda-v<版本>-sm75.zip` 这个名字格式的资产
+- 卡内更新说明默认收起两行、点开看全文；检查更新是右上角的刷新图标；同版本资产补传或变更，1 分钟后重查即可看到
+
+## 🩺 体检中心
+
+四张体检卡，每张都跑真机实测而不是看文件在不在：
+
+- **核显编解码**（VideoToolbox）：H.264 / HEVC / VP9 / AV1 逐格式验证
+- **NVENC / NVDEC**（NVIDIA）：NVENC 注册 + 真实码流编码解码往返、VP9 及扩展格式逐格式会话探针——只有确认是 N 卡在编在解才给绿
+- **CUDA · NVK 计算栈**：环境对账 → 真跑 GPU 向量加法回读设备身份 → 库冒烟 → NVRM 四层短路检测
+- **无线生态**：Wi-Fi 驱动与链路、蓝牙固件、AWDL、隔空投送、接力/连续互通前提；网卡型号由系统 PCI ID 自动解析显示
+
+体检明细全部用户视角说明；结果本地缓存，改动口径会整体作废重测。
 
 ## 📷 连续互通相机解锁
 
@@ -143,7 +157,7 @@
 <details>
 <summary><b>更新检查一直不提示？</b></summary>
 
-每日静默检查有 24 小时节流（失败 2 小时后重试），不是每次启动都跑。想立刻查：NVIDIA 驱动 / 网卡驱动 / 设置页都有手动「检查更新」。
+每日静默检查有 24 小时节流（失败 2 小时后重试），不是每次启动都跑。想立刻查：驱动组件页各卡片右上角的刷新图标、设置页都有手动「检查更新」。
 </details>
 
 ## 🔧 硬件适配
@@ -174,6 +188,7 @@ cd Sky-CC
 | `/Applications/Sky CC.app` | 主程序 |
 | `/Library/GPUBundles/gpu-router.dylib` | 显卡路由注入库 |
 | `/Library/Application Support/SkyCC/Continuity/` | 相机解锁组件（签名 dylib） |
+| `/Library/SkyOneCode/hackintosh-cuda-sm75/` | Hackintosh-cuda AI 组件（组件包自行安装，装了才有） |
 | `~/Library/Application Support/SkyCC/` | 策略文件、相机解锁的任务定义副本 |
 
 ## 📜 许可
