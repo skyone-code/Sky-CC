@@ -51,8 +51,7 @@
 
 - **NVIDIA 驱动**：自维护 fork 的版本对照表，一键下载安装，支持整体卸载（重启生效）
 - **AX200 网卡驱动**：Wi-Fi + 蓝牙二合一驱动包，附带 AirDrop 修复
-- **Hackintosh-cuda-llama-ai 组件**：N 卡上的 AI / CUDA 计算环境（NVK 用户态 CUDA 兼容层），安装到 `/Library/SkyOneCode/hackintosh-cuda-sm75`，随 N 卡驱动同一 release 发版——只认 `Hackintosh-cuda-v<版本>-sm75.zip` 这个名字格式的资产
-- 卡内更新说明默认收起两行、点开看全文；检查更新是右上角的刷新图标；同版本资产补传或变更，1 分钟后重查即可看到
+- **Hackintosh-cuda-llama-ai 组件**：N 卡上的 AI / CUDA 计算环境（NVK 用户态 CUDA 兼容层）
 
 ## 🩺 体检中心
 
@@ -62,8 +61,6 @@
 - **NVENC / NVDEC**（NVIDIA）：NVENC 注册 + 真实码流编码解码往返、VP9 及扩展格式逐格式会话探针——只有确认是 N 卡在编在解才给绿
 - **CUDA · NVK 计算栈**：环境对账 → 真跑 GPU 向量加法回读设备身份 → 库冒烟 → NVRM 四层短路检测
 - **无线生态**：Wi-Fi 驱动与链路、蓝牙固件、AWDL、隔空投送、接力/连续互通前提；网卡型号由系统 PCI ID 自动解析显示
-
-体检明细全部用户视角说明；结果本地缓存，改动口径会整体作废重测。
 
 ## 📷 连续互通相机解锁
 
