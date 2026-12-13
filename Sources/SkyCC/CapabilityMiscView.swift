@@ -29,7 +29,7 @@ struct MiscView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                header
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 2026-11-18（用户要求）：两行式两列布局，行内左右等高（EqualHeightHStack）——
                 //   第一行：版本卡 | 系统与启动参数卡（BOOT ARGS 固定槽位补齐高度差）
                 //   第二行：外观与通用卡+自定义背景卡 | 系统调整卡
@@ -47,6 +47,7 @@ struct MiscView: View {
             }
             .padding(22)
         }
+        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数")
 
         .toastOverlay()
         // 检查/下载/安装的 sheet 与两个 alert 都挂在根视图（SkyCCApp），
@@ -86,10 +87,6 @@ struct MiscView: View {
         } else {
             ToastCenter.shared.show("图片加载失败，请换一张试试")
         }
-    }
-
-    private var header: some View {
-        PageHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数")
     }
 
     // MARK: - 版本信息（2026-10-19：版本号搬进系统页，方便核对装的是哪一版）

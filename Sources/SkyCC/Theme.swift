@@ -610,6 +610,42 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
+// MARK: - 工具栏页头（2026-12-14 B 方案，用户定案）
+//
+// 原 PageHeader 从各页滚动内容里挪进**系统工具栏**：标题栈在红绿灯右侧
+//（topBarLeading），trailing 控件在最右（topBarTrailing）。内容区的 PageHeader
+// 删除，内容区净高 +~48pt；页头常驻不随内容滚走。
+// 标题栏透明恒定（GlassWindowStyle，fullSizeContentView + titlebarAppearsTransparent），
+// 页面背景与玻璃照常透到工具栏底下，内容从其下方滚过。
+// 部署目标 15.0，topBarLeading/topBarTrailing（macOS 14+）直接可用。
+extension View {
+    /// 工具栏版页头：参数与 PageHeader 一致（title / sub / trailing）。
+    /// 各页在 ScrollView 上挂一个，内容里的 PageHeader 同步删掉。
+    func pageToolbarHeader<Trailing: View>(title: String, sub: String,
+                                           @ViewBuilder trailing: () -> Trailing) -> some View {
+        toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    Text(sub)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) { trailing() }
+        }
+    }
+
+    /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）
+    func pageToolbarHeader(title: String, sub: String) -> some View {
+        pageToolbarHeader(title: title, sub: sub) { EmptyView() }
+    }
+}
+
 // MARK: - kext 门控（2.8.12）
 //
 // 用户要求：所有「需要 SkyCCEC.kext 才能调」的项，在没检测到 kext 时必须

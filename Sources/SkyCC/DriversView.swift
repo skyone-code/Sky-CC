@@ -89,7 +89,7 @@ struct DriversView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                PageHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新")
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 驱动编组：NVIDIA + 网卡两张更新卡
                 GroupTitle(text: "驱动")
                 // NVIDIA：版本对照 + 安装/卸载（更新说明并卡，与网卡卡同款）
@@ -105,6 +105,7 @@ struct DriversView: View {
             }
             .padding(22)
         }
+        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新")
         .onAppear(perform: refresh)
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in

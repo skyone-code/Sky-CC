@@ -76,7 +76,7 @@ struct ControlView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if !kextOK { KextBanner() }
-                header
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 continuityCard
                 gpuCard
                 thermalCard
@@ -84,6 +84,21 @@ struct ControlView: View {
                 chargeCard
             }
             .padding(22)
+        }
+        .pageToolbarHeader(title: "控制",
+                           sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准") {
+            HStack(spacing: 10) {
+                if !synced {
+                    Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
+                } else {
+                    Text("\(thermalLabel) · \(powerLabel)\(benchmark ? " · 基准" : "")")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Theme.panel, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                }
+            }
         }
 
         .onAppear {
@@ -108,25 +123,6 @@ struct ControlView: View {
             syncFromBackend()
         }
         .toastOverlay()
-    }
-
-    private var header: some View {
-        PageHeader(title: "控制",
-                   sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准",
-                   trailing: {
-                       HStack(spacing: 10) {
-                           if !synced {
-                               Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                           } else {
-                               Text("\(thermalLabel) · \(powerLabel)\(benchmark ? " · 基准" : "")")
-                                   .font(.system(size: 11.5))
-                                   .foregroundStyle(Theme.dim)
-                                   .padding(.horizontal, 9).padding(.vertical, 5)
-                                   .background(Theme.panel, in: Capsule())
-                                   .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
-                           }
-                       }
-                   })
     }
 
     // MARK: - 从后端回读同步本地状态

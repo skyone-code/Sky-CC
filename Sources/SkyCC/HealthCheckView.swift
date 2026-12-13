@@ -36,9 +36,7 @@ struct HealthCheckView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                PageHeader(title: "体检中心", sub: "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权") {
-                    headerButtons
-                }
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 overviewRow
                 // 设计稿定稿：核显（NativeVT）与独显（NVDEC）并列，CUDA 单独一列全宽
                 HStack(alignment: .top, spacing: 14) {
@@ -51,6 +49,9 @@ struct HealthCheckView: View {
                 footer
             }
             .padding(22)
+        }
+        .pageToolbarHeader(title: "体检中心", sub: "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权") {
+            headerButtons
         }
         .onAppear {
             refreshDriverComponents()

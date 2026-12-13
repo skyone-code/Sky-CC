@@ -199,7 +199,7 @@ struct RGBView: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    header
+                    // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                     if !rgbAvailable {
                         unavailableCard
                     } else {
@@ -230,6 +230,18 @@ struct RGBView: View {
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
         }
+        .pageToolbarHeader(title: "灯效",
+                           sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B") {
+            HStack(spacing: 10) {
+                badge(on: rgbAvailable, onText: "键盘在线", offText: "键盘离线")
+                badge(on: lightbarAvailable, onText: "海岸灯可用", offText: "海岸灯离线")
+                if !synced {
+                    Text("读取中…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.dim2)
+                }
+            }
+        }
 
         .onAppear {
             // 2.8.15：海岸灯没有软件记忆，状态只能从 EC 读。进灯效页读一次，
@@ -245,22 +257,6 @@ struct RGBView: View {
         }
         .onChange(of: store.updatedAt) { _, _ in syncFromBackend() }
         .toastOverlay()
-    }
-
-    private var header: some View {
-        PageHeader(title: "灯效",
-                   sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B",
-                   trailing: {
-                       HStack(spacing: 10) {
-                           badge(on: rgbAvailable, onText: "键盘在线", offText: "键盘离线")
-                           badge(on: lightbarAvailable, onText: "海岸灯可用", offText: "海岸灯离线")
-                           if !synced {
-                               Text("读取中…")
-                                   .font(.system(size: 11))
-                                   .foregroundStyle(Theme.dim2)
-                           }
-                       }
-                   })
     }
 
     private func badge(on: Bool, onText: String, offText: String) -> some View {

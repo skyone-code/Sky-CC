@@ -70,7 +70,7 @@ struct MonitorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !backend.kextLoaded { KextBanner() }
-                header
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 3.0.4.5：机型 hero 条已按用户要求迁去「概览」页顶部。
                 // 2026-10-26（用户定的版式）：核心温度并进 CPU 卡后，那张卡删掉，
                 // 剩下的卡按**实测高度**配对，让每一行的两张尽量一样高（空位最小）。
@@ -96,6 +96,11 @@ struct MonitorView: View {
             }
             .padding(22)
         }
+        .pageToolbarHeader(title: "性能", sub: "每 1 秒刷新 · 一次快照取全") {
+            LiveBadge(connected: store.connected,
+                      updatedAt: store.updatedAt,
+                      ms: store.snapshotMs)
+        }
 
         .onAppear {
             // 2026-11-08（性能）：本页需要 1 秒逐拍刷新，在这里登记「快速轮询」需求；
@@ -115,19 +120,6 @@ struct MonitorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .locationAuthChanged)) { _ in
             Task { await store.refresh() }
         }
-    }
-
-    // MARK: 页头
-
-    private var header: some View {
-        PageHeader(
-            title: "性能",
-            sub: "每 1 秒刷新 · 一次快照取全",
-            trailing: {
-                LiveBadge(connected: store.connected,
-                          updatedAt: store.updatedAt,
-                          ms: store.snapshotMs)
-            })
     }
 
     // MARK: - CPU

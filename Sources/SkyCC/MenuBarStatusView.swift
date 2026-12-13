@@ -15,7 +15,7 @@ struct MenuBarStatusView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                PageHeader(title: "状态栏显示", sub: "状态栏监控项 · 逐项开关 · 按盘显示")
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 2026-11-18（用户要求，三次定稿）：拆卡重排为**两列式**，列等高 ——
                 //   左列两张：CPU 监控 / 内存与硬盘（内存和硬盘同卡，用户定案）
                 //   右列两张：GPU 监控 / 网速
@@ -36,6 +36,7 @@ struct MenuBarStatusView: View {
             }
             .padding(22)
         }
+        .pageToolbarHeader(title: "状态栏显示", sub: "状态栏监控项 · 逐项开关 · 按盘显示")
     }
 
     /// CPU 监控卡。note = 采样来源（2026-11-18 用户要求：填上中间空档，

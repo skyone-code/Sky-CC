@@ -25,8 +25,7 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if !backend.kextLoaded { KextBanner() }
-                // 机型 hero 条（原性能页顶部，用户要求挪来本页最上方）
-                header
+                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 机型 hero 条（2026-11-14 用户要求：放在页标题之下、身份卡之上）
                 MonitorHeroBar()
                 // 设备 / 本机两张身份卡（内部双列）；系统与启动参数已迁设置页底部
@@ -35,6 +34,11 @@ struct OverviewView: View {
                 diskCard
             }
             .padding(22)
+        }
+        .pageToolbarHeader(title: "概览", sub: "设备 · 存储") {
+            LiveBadge(connected: store.connected,
+                      updatedAt: store.updatedAt,
+                      ms: store.snapshotMs)
         }
 
         .onAppear {
@@ -45,17 +49,6 @@ struct OverviewView: View {
         .onDisappear {
             store.demandFast(false, page: "overview")
         }
-    }
-
-    private var header: some View {
-        PageHeader(
-            title: "概览",
-            sub: "设备 · 存储",
-            trailing: {
-                LiveBadge(connected: store.connected,
-                          updatedAt: store.updatedAt,
-                          ms: store.snapshotMs)
-            })
     }
 
     // MARK: - 存储（自「性能」页整体迁入，代码未改）
