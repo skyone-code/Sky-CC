@@ -610,24 +610,26 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
-// MARK: - 工具栏页头（2026-12-14 B 方案，用户定案）
+// MARK: - 固定页头（2026-12-14，B 方案系统工具栏实测否决后的自绘版）
 //
-// 原 PageHeader 从各页滚动内容里挪进**系统工具栏**：标题栈在红绿灯右侧
-//（topBarLeading），trailing 控件在最右（topBarTrailing）。内容区的 PageHeader
-// 删除，内容区净高 +~48pt；页头常驻不随内容滚走。
-// 标题栏透明恒定（GlassWindowStyle，fullSizeContentView + titlebarAppearsTransparent），
-// 页面背景与玻璃照常透到工具栏底下，内容从其下方滚过。
-// 部署目标 15.0。注意：topBarLeading/topBarTrailing 是 iOS 17 placement，
-// **macOS 上显式 unavailable**（swiftc 实报）；macOS 对应写法 = .navigation（leading）
-// 与 .primaryAction（trailing）。
+// 实测（用户 8 页截图）：macOS 26 的 NSToolbar 给每个 ToolbarItem 套胶囊材质底、
+// 行高装不下 21pt+副标题（上下裁切），且系统 chrome 无法去除 —— 否决。
+//
+// 现实现：safeAreaInset(edge: .top) 自绘常驻页头，位于红绿灯条之下：
+//   · 透明背景 —— 页面背景/玻璃在整窗铺一层，页头区域与内容区完全连续；
+//   · 内容不滚进页头底下（safeAreaInset 正常压缩滚动区），标题常驻可见；
+//   · API 与工具栏版一致（title/sub/trailing），8 个页面调用点零改动。
 extension View {
-    /// 工具栏版页头：参数与 PageHeader 一致（title / sub / trailing）。
+    /// 固定页头：参数与 PageHeader 一致（title / sub / trailing）。
     /// 各页在 ScrollView 上挂一个，内容里的 PageHeader 同步删掉。
     func pageToolbarHeader<Trailing: View>(title: String, sub: String,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
-        toolbar {
-            ToolbarItem(placement: .navigation) {
-                VStack(alignment: .leading, spacing: 2) {
+        // 先在非逃逸上下文里把 trailing 构建成具体视图值，再带进 safeAreaInset
+        // 的逃逸闭包（直接引用闭包本身会报 non-escaping/无法 conform 错）
+        let trailingView = trailing()
+        return safeAreaInset(edge: .top, spacing: 0) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(Theme.txt)
@@ -637,14 +639,19 @@ extension View {
                         .foregroundStyle(Theme.dim2)
                         .lineLimit(1)
                 }
+                Spacer(minLength: 12)
+                trailingView
             }
-            ToolbarItem(placement: .primaryAction) { trailing() }
+            // 左右 22 与各页滚动内容的 .padding(22) 对齐；上下留呼吸感
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
         }
     }
 
     /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）
     func pageToolbarHeader(title: String, sub: String) -> some View {
-        pageToolbarHeader(title: title, sub: sub) { EmptyView() }
+        pageToolbarHeader(title: title, sub: sub) { Color.clear.frame(width: 0, height: 0) }
     }
 }
 
