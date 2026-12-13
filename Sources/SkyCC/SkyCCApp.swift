@@ -959,6 +959,9 @@ struct RootView: View {
                 page = p
             }
         }
+        // 真标题栏（2026-12-14）：NavigationSplitView 会往工具栏里塞一个侧边栏
+        // 折叠按钮（红绿灯旁），系统设置没有这个东西，去掉
+        .toolbar(removing: .sidebarToggle)
         // 2026-12-14：详情页换装推迟一拍（见 detailPage 注释）——侧边栏反色先翻干净
         .onChange(of: page) { newPage in
             guard newPage != detailPage else { return }

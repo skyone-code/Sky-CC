@@ -90,12 +90,15 @@ struct PageBackgroundModifier: ViewModifier {
         .onChange(of: skin.isCustomImage) { _, _ in applyGlassWindowTransparency(skin) }
     }
 
-    /// 窗口透明开关（2026-11-18 第三版，用户定案「两边标题栏模式必须写一样」）。
-    /// 旧实现玻璃开才插 fullSizeContentView、关就拔掉 —— 两种状态标题栏结构不同
-    /// （系统标题栏 ⇄ 全幅内容），开关玻璃时标题栏跳变。现在统一成：
-    ///   · fullSizeContentView + titlebarAppearsTransparent **恒定**，两种状态
-    ///     同一结构，页面背景都铺到标题栏底下（title 文字与红绿灯照常显示）；
-    ///   · 玻璃只切「窗口本体透明与否」，标题栏结构永不切换。
+    /// 窗口标题栏模式（2026-12-14 用户定案「真标题栏」，与系统设置同机制）。
+    /// 2026-11-18 旧定案（透明标题栏恒定）作废：那只是「让内容区顶到窗口顶」，
+    /// 页头不管画在哪都还是内容区里的自绘假标题栏。现在：
+    ///   · fullSizeContentView 保留——内容可从标题栏下方滚过、被标题栏材质虚化
+    ///     （系统设置行为：内容滚过工具栏时模糊但不盖住标题）；
+    ///   · titlebarAppearsTransparent = false——标题栏由系统绘制（材质底 + 红绿灯），
+    ///     各页经 pageToolbarHeader 挂 navigationTitle / navigationSubtitle /
+    ///     ToolbarItem，标题渲染在标题栏里（侧边栏右侧，与系统设置一致）。
+    ///   · 玻璃只切「窗口本体透明与否」，标题栏结构恒定。
     /// 匹配谓词与 AppPolicy.isMainWindow 同款（2026-11-18 修玻璃不生效：
     /// SwiftUI 的 Window(id: "main") **不会**把 id 写进 NSWindow.identifier，
     /// 旧谓词靠 identifier / 宽度 ≥1020 都不可靠 —— 用户缩窗后彻底失效）。
@@ -104,7 +107,7 @@ struct PageBackgroundModifier: ViewModifier {
     }
 }
 
-// MARK: - 玻璃窗口样式（两态同模，见 PageBackgroundModifier 注释）
+// MARK: - 玻璃窗口样式（标题栏恒定为系统真标题栏，见 applyGlassWindowTransparency 注释）
 enum GlassWindowStyle {
     private static func isTarget(_ w: NSWindow) -> Bool {
         !(w is NSPanel) && w.styleMask.contains(.titled)
@@ -116,7 +119,8 @@ enum GlassWindowStyle {
         if !window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.insert(.fullSizeContentView)
         }
-        window.titlebarAppearsTransparent = true
+        window.titlebarAppearsTransparent = false
+        window.toolbarStyle = .unified
         if glassOn {
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -610,48 +614,37 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
-// MARK: - 固定页头（2026-12-14，B 方案系统工具栏实测否决后的自绘版）
+// MARK: - 页头 → 系统真标题栏（2026-12-14 用户定案）
 //
-// 实测（用户 8 页截图）：macOS 26 的 NSToolbar 给每个 ToolbarItem 套胶囊材质底、
-// 行高装不下 21pt+副标题（上下裁切），且系统 chrome 无法去除 —— 否决。
+// 演进史：B 方案把自定义视图塞 NSToolbar ToolbarItem —— macOS 26 给每个
+// ToolbarItem 套玻璃胶囊底、行高装不下 21pt+副标题（8 页截图实测否决）；
+// 改 safeAreaInset 自绘 —— 离窗口顶太远、看着像「钉死的 PageHeader」；
+// 再负 padding 上拉 —— 用户否决「假标题栏」。
 //
-// 现实现：safeAreaInset(edge: .top) 自绘常驻页头，位于红绿灯条之下：
-//   · 透明背景 —— 页面背景/玻璃在整窗铺一层，页头区域与内容区完全连续；
-//   · 内容不滚进页头底下（safeAreaInset 正常压缩滚动区），标题常驻可见；
-//   · API 与工具栏版一致（title/sub/trailing），8 个页面调用点零改动。
+// 终案：页头信息走**系统标题栏机制**——navigationTitle / navigationSubtitle
+// 由系统渲染在标题栏里（位置在侧边栏右侧、与红绿灯同一水平带，与系统设置
+// 完全一致），trailing 控件挂 ToolbarItem(.primaryAction) 落在标题栏最右。
+// 内容区从标题栏下方开始、滚动穿过时被标题栏材质虚化（GlassWindowStyle
+// 已关掉 titlebarAppearsTransparent），标题永不被内容盖住。
+// 前两轮的教训：凡自定义 VStack 塞进 ToolbarItem 都会被 macOS 26 套胶囊 +
+// 裁切 —— 所以标题/副标题绝不再自定义渲染，全部交给系统。
 extension View {
-    /// 固定页头：参数与 PageHeader 一致（title / sub / trailing）。
-    /// 各页在 ScrollView 上挂一个，内容里的 PageHeader 同步删掉。
+    /// 页头：参数与原 PageHeader 一致（title / sub / trailing）。
+    /// 各页在 ScrollView 上挂一个，8 个页面调用点零改动。
     func pageToolbarHeader<Trailing: View>(title: String, sub: String,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
-        // 先在非逃逸上下文里把 trailing 构建成具体视图值，再带进 safeAreaInset
-        // 的逃逸闭包（直接引用闭包本身会报 non-escaping/无法 conform 错）
         let trailingView = trailing()
-        return safeAreaInset(edge: .top, spacing: 0) {
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(Theme.txt)
-                        .lineLimit(1)
-                    Text(sub)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 12)
-                trailingView
+        return navigationTitle(title)
+            .navigationSubtitle(sub)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { trailingView }
             }
-            // 左右 22 与各页滚动内容的 .padding(22) 对齐；上下留呼吸感
-            .padding(.horizontal, 22)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-        }
     }
 
-    /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）
+    /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）。
+    /// EmptyView 占位：保证窗口始终挂着 NSToolbar（切页时标题栏高度不跳变）。
     func pageToolbarHeader(title: String, sub: String) -> some View {
-        pageToolbarHeader(title: title, sub: sub) { Color.clear.frame(width: 0, height: 0) }
+        pageToolbarHeader(title: title, sub: sub) { EmptyView() }
     }
 }
 
