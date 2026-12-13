@@ -189,4 +189,19 @@ enum ReleaseFallback {
         }
         return nil
     }
+
+    /// 从 release dict 的 assets 里按「前缀-版本-sm75.zip」格式找组件资产。
+    /// 2026-12-13 用户定：组件版本独立于 release tag（名字第 4 段就是版本号，
+    /// 如 Hackintosh-cuda-llama-b12921-sm75.zip 里的 b12921）——所以不能按
+    /// 完整名字精确匹配，按前缀 + 固定后缀的模式匹配，版本由调用方从名字里抽。
+    static func componentAssetURL(in dict: [String: Any], prefix: String) -> String? {
+        for a in (dict["assets"] as? [[String: Any]]) ?? [] {
+            guard let name = a["name"] as? String,
+                  name.hasPrefix("\(prefix)-"),
+                  name.hasSuffix("-sm75.zip"),
+                  let u = a["browser_download_url"] as? String, !u.isEmpty else { continue }
+            return u
+        }
+        return nil
+    }
 }

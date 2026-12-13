@@ -8,7 +8,8 @@
 //      （release/2.9-telemetry 线，含 NVRMFB phantom HDMI 热插拔修复；
 //       上游 v3.0 会覆盖掉这套自建二进制，所以更新以 fork 为准）。
 //    · 安装包不是上游的 nullmoth-nvidia-<tag>.tar.gz + install.sh，
-//      而是自建离线包 LAPQC71-NVIDIA-<tag>-fork.zip + install.command。
+//      而是自建离线包 LAPQC71-NVIDIA-Drive-<tag>.zip + install.command
+//      （2026-12-13 由 LAPQC71-NVIDIA-<tag>-fork.zip 改名，旧名不回退）。
 //    · 本机驱动走 /Library/Extensions（OC 不注入 NVRMFB）。
 //
 //  已安装版本来自本地（按可信度排序）：
@@ -25,64 +26,20 @@ import CFNetwork
 import SwiftUI
 
 struct NvidiaRelease {
-    var tag: String            // 2.9.2（去掉前缀 v）
+    var tag: String            // 3.4.3（去掉前缀 v）
     var name: String
     var published: Date?
     var pageURL: String
     var notes: String
     /// 检查更新时 API 给的离线包精确下载地址（Gitee/GitHub 都可能），nil = 未拿到
     var assetURL: String? = nil
-    /// 同 release 里 AI 组件（CUDA sm_75 包）的精确下载地址——只认
-    /// AIComponentUpdate.assetName(tag) 这个名字格式的资产（2026-12-11 用户定案：
-    /// AI 组件随 N 卡驱动同一个 release 发版），nil = 未拿到
-    var cudaAssetURL: String? = nil
+    // 2026-12-13 用户定案：三独立 release——组件（llama/pytorch）各有自己的
+    // tag 与 release，不再从驱动 release 里顺带匹配组件资产（原 cudaAssetURL /
+    // torchAssetURL 字段已拆，组件检查走 ComponentReleaseStore）
 }
 
-/// release body 小节拆分（2026-12-11 用户定：发版时用户自己把两部分分开写——
-/// 「NVIDIA driver」一块、「Hackintosh-cuda」一块）。
-/// 切分规则：标题行（去 # 前缀，短行且不带 "- " 列表前缀）里
-///   · 含 "hackintosh-cuda"（大小写不敏感，也兼容下划线）→ 组件小节开始
-///   · 含 "nvidia driver" → 驱动小节开始
-///   · 第一个标题行之前的内容归驱动部分（如版本日期行）
-/// 没有组件小节 = 本次不含组件变更（组件卡显示一行提示，驱动卡显全文）。
-/// 关键词行本身不进入任何部分的内容。
-enum ReleaseNotesSplitter {
-    static func split(_ notes: String) -> (driver: String, cuda: String?) {
-        guard !notes.isEmpty else { return ("", nil) }
-        enum Section { case driver, cuda }
-        var current: Section = .driver
-        var driverLines: [String] = []
-        var cudaLines: [String] = []
-
-        for line in notes.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let stripped = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
-            let low = stripped.lowercased()
-
-            // 标题行判定：带 # 前缀，或短行且不带列表前缀（防止正文长句误命中关键词）
-            let isHeading = trimmed.hasPrefix("#")
-                || (stripped.count <= 40 && !stripped.hasPrefix("-"))
-            if isHeading {
-                if low.contains("hackintosh-cuda") || low.contains("hackintosh_cuda") {
-                    current = .cuda
-                    continue
-                }
-                if low.contains("nvidia driver") {
-                    current = .driver
-                    continue
-                }
-            }
-            switch current {
-            case .driver: driverLines.append(line)
-            case .cuda:   cudaLines.append(line)
-            }
-        }
-
-        let d = driverLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        let c = cudaLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return (d, c.isEmpty ? nil : c)
-    }
-}
+// 2026-12-13：ReleaseNotesSplitter 已删——三独立 release 后各 release 的 body
+// 本来就是自己一块，各卡全文直显，不再按块名拆分。
 
 enum NvidiaUpdateState: Equatable {
     case unknown                 // 还没查过
@@ -147,7 +104,10 @@ enum NvidiaUpdate {
     static let repo = "skyone-code/nvidia-macos-driver-LAPQC71"
     static let releasesURL = "https://github.com/\(repo)/releases"
     private static let latestURL = "https://github.com/\(repo)/releases/latest"
-    private static let apiURL = "https://api.github.com/repos/\(repo)/releases/latest"
+    /// GitHub releases 列表 API（2026-12-13 三独立发版：组件 release 混进同一仓后，
+    /// releases/latest 单条 API 拿到的可能是组件——一切以列表过滤驱动 tag 为准；
+    /// 列表按创建时间最新在前）
+    private static let apiURL = "https://api.github.com/repos/\(repo)/releases?per_page=20"
     // Gitee 镜像仓（GitHub 不通时的兜底，tag 与 GitHub 一致但无 v 前缀）
     static let giteeRepo = "nvidia-macos-driver-LAPQC71"
     /// Gitee 的 releases/latest **页面**：302 跳转里就带 tag，0 API 配额（2026-11-17）
@@ -166,8 +126,9 @@ enum NvidiaUpdate {
     }
 
     /// 离线包资产名（release 上传时统一成 ASCII 名，URL 不用转义）。
-    /// 不能带 NullMoth 字样——这是 fork 的发布，避免被当成官方包。
-    static func assetName(tag: String) -> String { "LAPQC71-NVIDIA-\(tag)-fork.zip" }
+    /// 2026-12-13 打包改名：LAPQC71-NVIDIA-{tag}-fork.zip → LAPQC71-NVIDIA-Drive-{tag}.zip，
+    /// 旧名字不回退（只认新格式，历史 release 检不出驱动包是正常的）。
+    static func assetName(tag: String) -> String { "LAPQC71-NVIDIA-Drive-\(tag).zip" }
     static func downloadURL(tag: String) -> String {
         // 检查更新时 API 给过精确资产地址就优先用（哪个源通的就用哪个）
         if let r = cachedRelease, r.tag == tag, let u = r.assetURL, !u.isEmpty { return u }
@@ -291,7 +252,8 @@ enum NvidiaUpdate {
         static let published = "nvidia.latestPublished"
         static let checkedAt = "nvidia.checkedAt"
         static let assetURL = "nvidia.latestAssetURL"   // 离线包精确下载地址（源感知）
-        static let cudaAssetURL = "nvidia.latestCudaAssetURL"  // AI 组件（CUDA 包）精确下载地址
+        // 2026-12-13：cudaAssetURL / torchAssetURL 键已删——组件独立发版后
+        // 组件资产与检查走 ComponentReleaseStore 的自有缓存（aicomp.* 键）
     }
 
     static var lastChecked: Date? {
@@ -317,8 +279,7 @@ enum NvidiaUpdate {
                              published: published,
                              pageURL: UserDefaults.standard.string(forKey: Keys.page) ?? releasesURL,
                              notes: notes,
-                             assetURL: UserDefaults.standard.string(forKey: Keys.assetURL),
-                             cudaAssetURL: UserDefaults.standard.string(forKey: Keys.cudaAssetURL))
+                             assetURL: UserDefaults.standard.string(forKey: Keys.assetURL))
     }
 
     private static func save(_ release: NvidiaRelease) {
@@ -331,7 +292,6 @@ enum NvidiaUpdate {
         d.set(release.published.map { iso.string(from: $0) } ?? "", forKey: Keys.published)
         d.set(iso.string(from: Date()), forKey: Keys.checkedAt)
         d.set(release.assetURL ?? "", forKey: Keys.assetURL)
-        d.set(release.cudaAssetURL ?? "", forKey: Keys.cudaAssetURL)
     }
 
     /// 用缓存 + 本地版本算出当前状态（不发网络请求）
@@ -374,28 +334,37 @@ enum NvidiaUpdate {
     ///   ① **Gitee 的 302**（`releases/latest` 页面，Location 里就是 tag）——
     ///      国内可达，且**一个字节 API 配额都不吃**，也不需要仓库里放 latest.json；
     ///   ② GitHub 的同一条 302（Gitee 不通时）；
-    ///   ③ 两家页面都拿不到 tag，才落到 Gitee API（这一步才计配额）。
+    ///   ③ 列表过滤（见 fetchTagFromList）。
+    /// 2026-12-13 三独立发版：组件 release（llama-… / pytorch-…）混进同一仓后，
+    /// `releases/latest` 拿到的可能是组件 tag——①② 的结果都要过 isDriverTag 校验，
+    /// 不像驱动 tag 就直接落到 ③ 的列表过滤（这里才开始吃 API 配额）。
     /// 成功时记录 lastSource，供下载 URL 跟随同一源。
     private static func fetchTag(completion: @escaping (Result<String, Error>) -> Void) {
         let ua = "SkyCC/\(mcHelperBuildVersion)"
         ReleaseFallback.latestTag(from: giteeLatestPage, userAgent: ua) { gtag in
-            if let gtag {
+            if let gtag, isDriverTag(gtag) {
                 lastSource = .gitee
                 completion(.success(gtag))
                 return
             }
             fetchTagFromGitHub { result in
-                switch result {
-                case .success(let tag):
+                if case .success(let tag) = result, isDriverTag(tag) {
                     lastSource = .github
                     completion(.success(tag))
-                case .failure(let error):
-                    fetchTagFromGitee { fallback in
-                        if let fallback {
-                            lastSource = .gitee
-                            completion(.success(fallback))
-                        } else {
+                    return
+                }
+                // 302 拿到的是组件 tag（组件比驱动新）或 302 挂了 → 列表过滤
+                fetchTagFromList { listResult in
+                    switch listResult {
+                    case .success(let tag):
+                        completion(.success(tag))
+                    case .failure(let listError):
+                        // 列表也挂了：302 本来就失败时报原始错误（更有诊断价值），
+                        // 302 拿到组件 tag 时报列表错误
+                        if case .failure(let error) = result {
                             completion(.failure(error))
+                        } else {
+                            completion(.failure(listError))
                         }
                     }
                 }
@@ -403,13 +372,94 @@ enum NvidiaUpdate {
         }
     }
 
-    /// Gitee 镜像拿 tag（releases/latest API 的 tag_name，无 v 前缀；带 v 也剥掉）
-    private static func fetchTagFromGitee(_ completion: @escaping (String?) -> Void) {
-        ReleaseFallback.getDict(ReleaseFallback.giteeAPI(giteeRepo),
-                                userAgent: "SkyCC/3.0") { dict in
-            var tag = dict?["tag_name"] as? String ?? ""
-            if tag.hasPrefix("v") { tag.removeFirst() }
-            completion(tag.isEmpty ? nil : tag)
+    /// 驱动 tag 判定（2026-12-13 三独立发版）：组件 tag 形如 llama-b12921 /
+    /// pytorch-v2.8.0（首字符是字母），驱动 tag 形如 v3.4.3 / 3.0-Patch.1——
+    /// 剥掉 v 前缀后首字符是数字才算驱动。
+    private static func isDriverTag(_ raw: String) -> Bool {
+        var t = raw
+        if t.hasPrefix("v") || t.hasPrefix("V") { t.removeFirst() }
+        return t.first?.isNumber == true
+    }
+
+    /// release dict → 驱动 NvidiaRelease（tag 归一化剥 v；非驱动 tag 返回 nil）。
+    /// GitHub / Gitee 的 releases 列表解析共用（列表里组件与驱动 release 混排）。
+    private static func driverRelease(from dict: [String: Any], github: Bool) -> NvidiaRelease? {
+        guard let rawTag = dict["tag_name"] as? String, isDriverTag(rawTag) else { return nil }
+        var tag = rawTag
+        if tag.hasPrefix("v") { tag.removeFirst() }
+        var published: Date?
+        if let s = (dict["published_at"] as? String) ?? (dict["created_at"] as? String) {
+            published = ISO8601DateFormatter().date(from: s)
+        }
+        // 2026-12-10：页内「更新说明」显示 body 全文（不再截第一行）
+        let notes = ((dict["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return NvidiaRelease(
+            tag: tag,
+            name: (dict["name"] as? String) ?? tag,
+            published: published,
+            pageURL: (dict["html_url"] as? String) ?? (github
+                ? "https://github.com/\(repo)/releases/tag/\(rawTag)"
+                : "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/tag/\(rawTag)"),
+            notes: notes,
+            assetURL: ReleaseFallback.assetURL(in: dict, named: assetName(tag: tag)))
+    }
+
+    /// 拉 releases 列表，解析出最新的**驱动** release（列表里组件混排，过滤后取第一个；
+    /// 列表通了但没有驱动 release → success(nil)）。GitHub 主源 → Gitee 备源由调用方编排。
+    private static func fetchDriverList(from source: ReleaseFallback.Source,
+                                        completion: @escaping (Result<NvidiaRelease?, Error>) -> Void) {
+        // Gitee 默认按创建时间升序（最老在前），必须显式 desc——否则过滤到的是最老的驱动 release
+        let urlString = source == .gitee
+            ? "https://gitee.com/api/v5/repos/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases?per_page=20&direction=desc"
+            : apiURL
+        guard let url = URL(string: urlString) else {
+            completion(.failure(NSError(domain: "nvidia", code: -1,
+                                        userInfo: [NSLocalizedDescriptionKey: "URL 无效"])))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("SkyCC/3.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            guard error == nil,
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let data,
+                  let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                let msg = error?.localizedDescription
+                    ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)"
+                completion(.failure(NSError(domain: "nvidia", code: -2,
+                                            userInfo: [NSLocalizedDescriptionKey: msg])))
+                return
+            }
+            var found: NvidiaRelease?
+            for dict in list {
+                if let rel = driverRelease(from: dict, github: source != .gitee) { found = rel; break }
+            }
+            completion(.success(found))
+        }.resume()
+    }
+
+    /// releases 列表过滤驱动 tag（2026-12-13：latest 被组件 release 占据时的正规路径；
+    /// 成功时记 lastSource，供下载 URL 跟随同一源）
+    private static func fetchTagFromList(_ completion: @escaping (Result<String, Error>) -> Void) {
+        fetchDriverList(from: .github) { ghResult in
+            if case .success(let rel) = ghResult, let rel {
+                lastSource = .github
+                completion(.success(rel.tag))
+                return
+            }
+            fetchDriverList(from: .gitee) { geResult in
+                switch geResult {
+                case .success(let rel) where rel != nil:
+                    lastSource = .gitee
+                    completion(.success(rel!.tag))
+                case .failure(let e):
+                    completion(.failure(e))
+                default:
+                    completion(.failure(NSError(domain: "nvidia", code: -3,
+                                                userInfo: [NSLocalizedDescriptionKey: "releases 列表里没有驱动 release"])))
+                }
+            }
         }
     }
 
@@ -456,7 +506,7 @@ enum NvidiaUpdate {
     private static func fetchDetail(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
         fetchDetailFromPrimary(tag: tag) { primary in
             guard let primary else { completion(nil); return }
-            let missing = (primary.assetURL ?? "").isEmpty || (primary.cudaAssetURL ?? "").isEmpty
+            let missing = (primary.assetURL ?? "").isEmpty
             guard missing else { completion(primary); return }
             fetchDetailFromBackup(tag: tag) { backup in
                 guard let backup else { completion(primary); return }
@@ -466,8 +516,7 @@ enum NvidiaUpdate {
                     published: primary.published ?? backup.published,
                     pageURL: primary.pageURL,
                     notes: primary.notes.isEmpty ? backup.notes : primary.notes,
-                    assetURL: (primary.assetURL ?? "").isEmpty ? backup.assetURL : primary.assetURL,
-                    cudaAssetURL: (primary.cudaAssetURL ?? "").isEmpty ? backup.cudaAssetURL : primary.cudaAssetURL))
+                    assetURL: (primary.assetURL ?? "").isEmpty ? backup.assetURL : primary.assetURL))
             }
         }
     }
@@ -489,67 +538,28 @@ enum NvidiaUpdate {
         }
     }
 
-    /// GitHub 详情路径
+    /// GitHub 详情路径（2026-12-13）：releases 列表按 tag 匹配——latest 单条 API
+    /// 在组件混仓后拿到的可能是组件 release
     private static func fetchDetailFromGitHub(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
-        guard let url = URL(string: apiURL) else {
-            fetchDetailFromGitee(tag: tag, completion: completion)
-            return
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("SkyCC/3.0", forHTTPHeaderField: "User-Agent")
-
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            guard error == nil,
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                // GitHub 不通 → Gitee 兜底
+        fetchDriverList(from: .github) { result in
+            switch result {
+            case .success(let rel) where rel?.tag == tag:
+                completion(rel)
+            default:
+                // GitHub 列表不通 / 没有该 tag → Gitee 兜底
                 fetchDetailFromGitee(tag: tag, completion: completion)
-                return
             }
-            var published: Date?
-            if let s = obj["published_at"] as? String {
-                published = ISO8601DateFormatter().date(from: s)
-            }
-            let body = (obj["body"] as? String) ?? ""
-            // 2026-12-10：不再截第一行——页内「更新说明」直接显示 body 全文
-            // （发 release 时写的发布说明原样展示，见 ReleaseNotesView）
-            let notes = body.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            completion(NvidiaRelease(tag: tag,
-                                     name: (obj["name"] as? String) ?? tag,
-                                     published: published,
-                                     pageURL: (obj["html_url"] as? String)
-                                        ?? "https://github.com/\(repo)/releases/tag/v\(tag)",
-                                     notes: notes,
-                                     assetURL: ReleaseFallback.assetURL(in: obj, named: assetName(tag: tag)),
-                                     cudaAssetURL: ReleaseFallback.assetURL(in: obj, named: AIComponentUpdate.assetName(tag: tag))))
-        }.resume()
+        }
     }
 
-    /// 发布说明的 Gitee 路径（body 取第一行非空行，与 GitHub 路径的提取逻辑一致）
+    /// Gitee 详情路径：releases 列表按 tag 匹配（同上）
     private static func fetchDetailFromGitee(tag: String, completion: @escaping (NvidiaRelease?) -> Void) {
-        ReleaseFallback.getDict(ReleaseFallback.giteeAPI(giteeRepo),
-                                userAgent: "SkyCC/3.0") { dict in
-            guard let dict else { completion(nil); return }
-            var published: Date?
-            // Gitee 的 release 对象可能只有 created_at（带时区偏移，ISO8601 能解析）
-            if let s = (dict["published_at"] as? String) ?? (dict["created_at"] as? String) {
-                published = ISO8601DateFormatter().date(from: s)
+        fetchDriverList(from: .gitee) { result in
+            if case .success(let rel) = result, let rel, rel.tag == tag {
+                completion(rel)
+            } else {
+                completion(nil)
             }
-            let body = (dict["body"] as? String) ?? ""
-            // 2026-12-10：与 GitHub 路径一致，body 全文（不再截第一行）
-            let notes = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            completion(NvidiaRelease(tag: tag,
-                                     name: (dict["name"] as? String) ?? tag,
-                                     published: published,
-                                     pageURL: (dict["html_url"] as? String)
-                                        ?? "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/tag/\(tag)",
-                                     notes: notes,
-                                     assetURL: ReleaseFallback.assetURL(in: dict, named: assetName(tag: tag)),
-                                     cudaAssetURL: ReleaseFallback.assetURL(in: dict, named: AIComponentUpdate.assetName(tag: tag))))
         }
     }
 
@@ -980,7 +990,7 @@ enum DriverFirmware {
     }
 }
 
-/// 下载自建离线包（LAPQC71-NVIDIA-<tag>-fork.zip），解压后以管理员权限执行其中的 install.command。
+/// 下载自建离线包（LAPQC71-NVIDIA-Drive-<tag>.zip，2026-12-13 由 *-fork.zip 改名），解压后以管理员权限执行其中的 install.command。
 ///
 /// 关键点（全部继承自 Vela-X 的踩坑记录）：
 /// · 安装脚本要求 euid == 0，必须整段以 root 运行，而不是在脚本里调 sudo

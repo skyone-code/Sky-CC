@@ -321,8 +321,13 @@ final class MenuBarMonitors: NSObject {
     /// 用 pending 标记把同一轮 runloop 的多次调用合并成一次测量；
     /// 双跳 async 保证跑到 SwiftUI 对 hosting view 的重排**之后**再量。
     private var widthSyncPending = false
+    /// 2026-12-14（性能优化）：上一拍的「宽度签名」。数值字体是 monospacedDigit，
+    /// 字符数不变 = 渲染宽度不变——hub 每拍数值都在抖（频率 / 占用尾数），
+    /// 原来每拍都做一次双跳 async + fittingSize 全树测量 + 可能的状态项 length
+    /// 回写（牵动系统状态栏重排）；现在签名没变就直接跳过测量。
+    private var lastBarSignature: String?
 
-    func syncContentWidth() {
+    func syncContentWidth(skipIfSameWidth: Bool = false) {
         guard !widthSyncPending else { return }
         widthSyncPending = true
         DispatchQueue.main.async { [weak self] in
@@ -335,6 +340,13 @@ final class MenuBarMonitors: NSObject {
                 // （hub 每 5 秒一拍，一次测量会牵动整条 SwiftUI 布局）。
                 guard let item = self.monitorItem, item.isVisible,
                       let host = self.monitorHost else { return }
+                // 宽度签名：必须在新值落定后算（objectWillChange 是 willSet，
+                // 闭包里读到的还是旧值），所以放在这里的双跳 async 内取 hub。
+                let sig = Self.barWidthSignature(overview: MetricsHub.shared.overview,
+                                                 live: MetricsHub.shared.live,
+                                                 sensors: MetricsHub.shared.sensors)
+                if skipIfSameWidth, sig == self.lastBarSignature { return }
+                self.lastBarSignature = sig
                 let w = host.fittingSize.width
                 // variableLength 初始为 -2，跳过无意义值；0.5pt 抖动不回写（防每拍微动）
                 guard w > 1, abs(item.length - w) > 0.5 else { return }
@@ -434,6 +446,26 @@ final class MenuBarMonitors: NSObject {
     }
 
     // MARK: 数值文本
+
+    /// 宽度签名（2026-12-14 性能优化）：把每段渲染文本的**字符数**拼起来。
+    /// 段数值字体是 monospacedDigit（等宽数字），标签 / 图标固定，所以
+    /// 字符数不变 ⇒ 渲染宽度不变。网速段取上下行两串的字符数。
+    /// 数值抖动但位数不变时（绝大多数拍），签名相同 → 跳过 fittingSize 测量。
+    static func barWidthSignature(overview: [String: Any],
+                                  live: [String: Any],
+                                  sensors: [String: Any]) -> String {
+        var parts: [String] = []
+        for ref in currentSegments(overview: overview) {
+            if case .seg(.netBoth) = ref {
+                let n = BackendService.dict(overview, "net") ?? [:]
+                parts.append("N\(netSpeedText((BackendService.double(n, "up_kbs") ?? 0) * 1024).count)")
+                parts.append("N\(netSpeedText((BackendService.double(n, "down_kbs") ?? 0) * 1024).count)")
+            } else {
+                parts.append("\(valueText(ref, overview: overview, live: live, sensors: sensors).count)")
+            }
+        }
+        return parts.joined(separator: ",")
+    }
 
     /// 某段的数值文本。不可用时显示「—」，绝不显示假数字。
     static func valueText(_ ref: SegmentRef,
@@ -660,9 +692,10 @@ struct MenuBarMonitorBar: View {
             NotificationCenter.default.post(name: .skyCCShowMain, object: nil)
         }
         // 内容宽一变就把状态项长度跟上去（hub 每拍都会动数值）
+        // 2026-12-14（性能优化）：每拍先比宽度签名，数值位数没变就跳过测量
         .onAppear { MenuBarMonitors.shared.syncContentWidth() }
         .onReceive(hub.objectWillChange) { _ in
-            MenuBarMonitors.shared.syncContentWidth()
+            MenuBarMonitors.shared.syncContentWidth(skipIfSameWidth: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
             MenuBarMonitors.invalidateSegmentCache()   // 开关变了，段清单要重算

@@ -27,6 +27,28 @@ enum NvidiaBrandIcon {
     }()
 }
 
+/// PyTorch 官方火焰 logo（Wikimedia 的 PyTorch_logo_icon.svg，打包在
+/// Contents/Resources/；2026-12-13 组件卡 pytorch 用）。同样缓存一次读取。
+enum PyTorchBrandIcon {
+    static let image: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "PyTorchLogo", withExtension: "svg"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        return img
+    }()
+}
+
+/// llama.cpp 官方图标（ggml-org/llama.brand 的 logo/svg/icon，打包在
+/// Contents/Resources/；2026-12-13 组件卡 llama 用）。纯色填充形状，设 template
+/// 后系统按浅/深外观自动取标签色，正好等同官方 icon-light / icon-dark 两变体。
+enum LlamaBrandIcon {
+    static let image: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "LlamaLogo", withExtension: "svg"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        img.isTemplate = true
+        return img
+    }()
+}
+
 struct DriversView: View {
     /// 安装进度放窗口级单例（2026-11-22 用户报 bug：切页后视图销毁，进度回到 .idle，
     /// 看起来像下载断了，其实后台还在跑；回来只剩「安装」按钮）
@@ -36,14 +58,20 @@ struct DriversView: View {
     @State private var nvidiaState: NvidiaUpdateState = NvidiaUpdate.stateFromCache()
     @State private var nvidiaRelease: NvidiaRelease? = NvidiaUpdate.cachedRelease
     @State private var showUninstallConfirm = false
-    @State private var showAIUninstallConfirm = false
+    @State private var showLlamaUninstallConfirm = false
+    @State private var showTorchUninstallConfirm = false
+    // 2026-12-13：pytorch 安装前 Python 3.13 预检——缺就弹窗征得同意再装
+    // （包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg）
+    @State private var showPythonInstallConfirm = false
+    @State private var pendingInstallTag: String = ""
 
     // 网卡侧状态
     @State private var networkState: NetworkUpdateState = .unknown
     @State private var networkRelease: NetworkUpdate.NetworkRelease?
 
-    // AI 组件侧状态（随 N 卡驱动同 release 发版；状态枚举与网卡同形）
-    @State private var aiState: NetworkUpdateState = .unknown
+    // 组件侧状态（llama / pytorch 两张卡，各自独立 release；状态枚举与网卡同形）
+    @State private var llamaState: NetworkUpdateState = .unknown
+    @State private var torchState: NetworkUpdateState = .unknown
 
     private var installPhase: DriverInstallPhase { center.nvidia.phase }
     private var installLog: String { center.nvidia.log }
@@ -53,22 +81,27 @@ struct DriversView: View {
     private var networkPhase: DriverInstallPhase { center.network.phase }
     private var networkLog: String { center.network.log }
 
-    private var aiPhase: DriverInstallPhase { center.ai.phase }
-    private var aiLog: String { center.ai.log }
+    private var llamaPhase: DriverInstallPhase { center.llama.phase }
+    private var llamaLog: String { center.llama.log }
+    private var torchPhase: DriverInstallPhase { center.pytorch.phase }
+    private var torchLog: String { center.pytorch.log }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                PageHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / AI 组件 · 版本对照 · 一键安装更新")
+                PageHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新")
                 // 驱动编组：NVIDIA + 网卡两张更新卡
                 GroupTitle(text: "驱动")
                 // NVIDIA：版本对照 + 安装/卸载（更新说明并卡，与网卡卡同款）
                 nvidiaHeroCard
                 // 网卡：二合一包更新
                 networkUpdateCard
-                // 组件编组：AI 组件（随 N 卡驱动同 release 发版）
+                // 组件编组：两张组件卡（各自独立 release 发版）
                 GroupTitle(text: "组件")
-                aiCard
+                componentCard(for: ComponentUpdate.llama, state: llamaState,
+                       phase: llamaPhase, log: llamaLog)
+                componentCard(for: ComponentUpdate.pytorch, state: torchState,
+                       phase: torchPhase, log: torchLog)
             }
             .padding(22)
         }
@@ -77,13 +110,17 @@ struct DriversView: View {
         .onChange(of: installPhase) { _, new in
             guard case .succeeded = new else { return }
             nvidiaState = NvidiaUpdate.stateFromCache()   // 卸载干净时它自己会给 .notInstalled
-            aiState = AIComponentUpdate.stateFromCache()  // release 缓存可能已刷新
+            llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
+            torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
         }
         .onChange(of: networkPhase) { _, new in
             if case .succeeded = new { refreshNetwork() }
         }
-        .onChange(of: aiPhase) { _, new in
-            if case .succeeded = new { aiState = AIComponentUpdate.stateFromCache() }
+        .onChange(of: llamaPhase) { _, new in
+            if case .succeeded = new { llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama) }
+        }
+        .onChange(of: torchPhase) { _, new in
+            if case .succeeded = new { torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch) }
         }
         .confirmationDialog("确认卸载 NVIDIA 驱动？", isPresented: $showUninstallConfirm,
                             titleVisibility: .visible) {
@@ -92,19 +129,36 @@ struct DriversView: View {
         } message: {
             Text("将以管理员权限执行 /Library/NullMoth/uninstall.sh：卸载四个驱动组件并删除 /Library/NullMoth。卸载后独显不再可用（回到纯核显），需要重启一次。")
         }
-        .confirmationDialog("确认卸载 Hackintosh-cuda 组件？", isPresented: $showAIUninstallConfirm,
+        .confirmationDialog("确认卸载 \(ComponentUpdate.llama.title) 组件？", isPresented: $showLlamaUninstallConfirm,
                             titleVisibility: .visible) {
-            Button("卸载组件（需管理员授权）", role: .destructive) { runAIUninstall() }
+            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.llama) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将以管理员权限删除 /Library/SkyOneCode/hackintosh-cuda-sm75 整个目录。卸载后 CUDA 计算环境不可用，需要时重新安装即可恢复。")
+            Text("将以管理员权限删除 \(ComponentUpdate.llama.installRootPath) 整个目录。卸载后 CUDA 计算环境不可用，需要时重新安装即可恢复。")
+        }
+        .confirmationDialog("确认卸载 \(ComponentUpdate.pytorch.title) 组件？", isPresented: $showTorchUninstallConfirm,
+                            titleVisibility: .visible) {
+            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.pytorch) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将以管理员权限删除 \(ComponentUpdate.pytorch.installRootPath) 整个目录。卸载后 PyTorch 计算环境不可用，需要时重新安装即可恢复。")
+        }
+        // 2026-12-13：pytorch 包是 cp313 构建，本机没有 Python 3.13 时包内安装器
+        // 会静默下载 python.org 官方 3.13.16（约 67MB）装进系统——先弹窗征得同意
+        .confirmationDialog("未检测到 Python 3.13", isPresented: $showPythonInstallConfirm,
+                            titleVisibility: .visible) {
+            Button("下载并安装 Python，继续装组件") { runComponentInstall(ComponentUpdate.pytorch, tag: pendingInstallTag) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("PyTorch 组件需要 Python 3.13。安装过程将自动下载并静默安装 python.org 官方 Python 3.13.16（约 67MB），随后继续安装组件；装完首次使用还会联网下载 NVRTC 缓存（约 106MB）。全程需管理员授权。")
         }
     }
 
     private func refresh() {
         refreshNvidia()
         refreshNetwork()
-        aiState = AIComponentUpdate.stateFromCache()
+        llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
+        torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
         // 2026-11-14（用户要求）：去掉每 6 小时自动检查更新机制 ——
         // 只保留手动「检查更新」按钮，进页不再自动发请求。
     }
@@ -128,8 +182,7 @@ struct DriversView: View {
             case .success(let rel):
                 nvidiaRelease = rel
                 nvidiaState = NvidiaUpdate.stateFromCache()
-                // AI 组件随同一 release 发版：release 缓存刷新后状态联动
-                aiState = AIComponentUpdate.stateFromCache()
+                // 2026-12-13 三独立 release：组件各查各的，驱动检查不再联动组件状态
             case .failure(let error):
                 nvidiaState = .failed(installed: NvidiaUpdate.installedVersion() ?? "—",
                                       message: error.localizedDescription)
@@ -139,8 +192,25 @@ struct DriversView: View {
         } onEnrich: { rel in
             nvidiaRelease = rel
             nvidiaState = NvidiaUpdate.stateFromCache()
-            aiState = AIComponentUpdate.stateFromCache()
             UpdateBadgeCenter.shared.refreshNvidia()
+        }
+    }
+
+    /// 组件独立检查更新（2026-12-13 三独立发版定案）：查组件自己的 release，
+    /// 与驱动检查互不联动
+    private func checkComponentNow(_ spec: ComponentSpec) {
+        if spec.id == "pytorch" { torchState = .checking } else { llamaState = .checking }
+        ComponentReleaseStore.fetchLatest(spec) { result in
+            switch result {
+            case .success:
+                let st = ComponentUpdate.stateFromCache(spec)
+                if spec.id == "pytorch" { torchState = st } else { llamaState = st }
+            case .failure(let error):
+                let failed = NetworkUpdateState.failed(
+                    installed: ComponentUpdate.installedVersion(spec) ?? "—",
+                    message: error.localizedDescription)
+                if spec.id == "pytorch" { torchState = failed } else { llamaState = failed }
+            }
         }
     }
 
@@ -311,13 +381,11 @@ struct DriversView: View {
                 }
 
                 // 更新说明并卡（2026-12-11 用户要求：与网卡卡一致，不再单独一张卡）。
-                // 同 release 里「CUDA 组件」小节归组件卡显示，这里只显驱动部分
+                // 2026-12-13 三独立 release 后不再拆块——驱动 release 的 body 本来
+                // 就是驱动一块，全文直显
                 if let notes = nvidiaRelease?.notes, !notes.isEmpty {
-                    let driverPart = ReleaseNotesSplitter.split(notes).driver
-                    if !driverPart.isEmpty {
-                        Divider().opacity(0.5)
-                        CollapsibleNotes(title: "更新说明", markdown: driverPart)
-                    }
+                    Divider().opacity(0.5)
+                    CollapsibleNotes(title: "更新说明", markdown: notes)
                 }
 
                 if installPhase != .idle {
@@ -536,31 +604,61 @@ struct DriversView: View {
         }
     }
 
-    // MARK: - AI 组件卡（Hackintosh CUDA sm_75，随 N 卡驱动同 release 发版）
+    // MARK: - 组件卡（Hackintosh CUDA sm_75 可选包，各自独立 release 发版）
 
     /// AI 卡的状态签文案（复用 NetworkUpdateState，但「未加载」在这里应是「未安装」）
-    private func aiStatus(_ s: NetworkUpdateState) -> (String, Color) {
+    private func componentStatus(_ s: NetworkUpdateState) -> (String, Color) {
         switch s {
         case .notInstalled: return ("未安装", Theme.dim2)
         default: return (s.statusLabel, s.statusColor)
         }
     }
 
-    private func runAIInstall(tag: String) {
-        center.ai = DriverInstallCenter.fresh(phase: .downloading(progress: 0))
-        AIComponentInstaller.install(tag: tag) { p in
-            center.ai.phase = p
-        } onLog: { line in
-            center.ai.log = line
+    /// 安装入口拦截：pytorch 需要 CPython 3.13（cp313 构建），本机没有时
+    /// 包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg——先弹窗征得同意。
+    /// llama 无此依赖，直接装。
+    private func requestComponentInstall(_ spec: ComponentSpec, tag: String) {
+        if spec.id == "pytorch", ComponentUpdate.python313Path() == nil {
+            pendingInstallTag = tag
+            showPythonInstallConfirm = true
+        } else {
+            runComponentInstall(spec, tag: tag)
         }
     }
 
-    private func runAIUninstall() {
-        center.ai = DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true)
-        AIComponentInstaller.uninstall { p in
-            center.ai.phase = p
-        } onLog: { line in
-            center.ai.log = line
+    private func runComponentInstall(_ spec: ComponentSpec, tag: String) {
+        if spec.id == "pytorch" {
+            center.pytorch = DriverInstallCenter.fresh(phase: .downloading(progress: 0))
+            ComponentInstaller.install(spec, tag: tag) { p in
+                center.pytorch.phase = p
+            } onLog: { line in
+                center.pytorch.log = line
+            }
+        } else {
+            center.llama = DriverInstallCenter.fresh(phase: .downloading(progress: 0))
+            ComponentInstaller.install(spec, tag: tag) { p in
+                center.llama.phase = p
+            } onLog: { line in
+                center.llama.log = line
+            }
+        }
+    }
+
+    private func runComponentUninstall(_ spec: ComponentSpec) {
+        if spec.id == "pytorch" {
+            center.pytorch = DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true)
+            ComponentInstaller.uninstall(spec) { p in
+                center.pytorch.phase = p
+            } onLog: { line in
+                center.pytorch.log = line
+            }
+        } else {
+            center.llama = DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true)
+            ComponentInstaller.uninstall(spec) { p in
+                center.llama.phase = p
+            } onLog: { line in
+                center.llama.log = line
+            }
         }
     }
 
@@ -600,25 +698,30 @@ struct DriversView: View {
         }
     }
 
-    private var aiCard: some View {
-        let rel = nvidiaRelease
-        let aiStatusPair = aiStatus(aiState)
-        // 组件只认资产：当前 release 没带 Hackintosh-cuda 资产就没有可装/可更的包
-        let hasCudaAsset = !(rel?.cudaAssetURL ?? "").isEmpty
+    private func componentCard(for spec: ComponentSpec,
+                        state: NetworkUpdateState,
+                        phase: DriverInstallPhase,
+                        log: String) -> some View {
+        let componentStatusPair = componentStatus(state)
+        // 组件独立 release（2026-12-13 三独立发版定案）：组件查自己的 tag
+        let compRel = ComponentReleaseStore.cachedRelease(spec)
+        let hasAsset = !(compRel?.assetURL ?? "").isEmpty
+        // 「最新」显示的是资产名里的组件版本（如 b12921 / 2.8.0），不是 release tag
+        let latestDisplay = state.latestVersion ?? compRel?.version ?? "—"
 
-        return Card(title: AIComponentUpdate.title,
+        return Card(title: spec.title,
                     trailing: {
                         // 状态胶囊挪到卡片标题行右上角（2026-12-12 用户改版）
                         HStack(spacing: 7) {
-                            Chip(text: aiStatusPair.0,
-                                 color: aiStatusPair.1,
-                                 filled: aiState.hasUpdate)
-                            // 刷新图标：检查更新收到右上角胶囊旁（AI 与 N 卡同 release，联动刷新）
+                            Chip(text: componentStatusPair.0,
+                                 color: componentStatusPair.1,
+                                 filled: state.hasUpdate)
+                            // 刷新图标：检查更新收进右上角胶囊旁（组件独立 release，各查各的）
                             Button {
-                                checkNvidiaNow()
+                                checkComponentNow(spec)
                             } label: {
                                 Group {
-                                    if nvidiaState.isChecking {
+                                    if state.isChecking {
                                         ProgressView().controlSize(.mini)
                                     } else {
                                         Image(systemName: "arrow.clockwise")
@@ -629,22 +732,18 @@ struct DriversView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.bordered)
-                            .disabled(nvidiaState.isChecking || aiPhase.isBusy)
+                            .disabled(state.isChecking || phase.isBusy)
                             .help("检查更新")
                         }
                     }) {
             VStack(alignment: .leading, spacing: 12) {
                 // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中（2026-12-12 用户改版）
                 HStack(alignment: .center, spacing: 20) {
-                    Image(systemName: "puzzlepiece.extension")
-                        .font(.system(size: 30, weight: .medium))
-                        .foregroundStyle(Theme.purple)
-                        .frame(width: 46, height: 46)
-                        .padding(.top, 2)
+                    componentIcon(for: spec)
 
                     versionBlock(title: "已装版本",
-                                 version: aiState.installedVersion ?? AIComponentUpdate.installedVersion() ?? "—",
-                                 sub: AIComponentUpdate.installedVersion() == nil
+                                 version: state.installedVersion ?? ComponentUpdate.installedVersion(spec) ?? "—",
+                                 sub: ComponentUpdate.installedVersion(spec) == nil
                                       ? "未安装（/Library/SkyOneCode 下未检测到）" : "")
 
                     Image(systemName: "arrow.right")
@@ -653,76 +752,68 @@ struct DriversView: View {
                         .padding(.top, 14)
 
                     versionBlock(                                 title: "最新",
-                                 version: aiState.latestVersion ?? rel?.tag ?? "—",
-                                 color: aiState.hasUpdate ? Theme.amber : Theme.txt)
+                                 version: latestDisplay,
+                                 color: state.hasUpdate ? Theme.amber : Theme.txt)
 
                     Spacer(minLength: 12)
 
                     // 操作按钮组：右对齐（2026-12-12 用户改版）
-                    aiButtons
+                    componentButtons(for: spec, state: state, phase: phase, hasAsset: hasAsset)
                 }
 
-                // 组件条目身份（卡片可容纳多个条目，当前是 Hackintosh-cuda-llama-ai 包）
+                // 组件条目身份（卡片可容纳多个条目）
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(AIComponentUpdate.entryName)
+                    Text(spec.entryName)
                         .font(.system(size: 12, weight: .medium).monospaced())
                         .textSelection(.enabled)
-                    Text(AIComponentUpdate.entrySub)
+                    Text(spec.entrySub)
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.dim2)
                 }
 
-                // 更新说明 · 组件小节（2026-12-11 用户定：同一 release 只有一份 body，
-                // 发版时用「CUDA 组件」小节标题拆分，驱动卡显其余部分、这里显本节；
-                // 没写该小节 = 本次不含组件变更）
-                if let notes = rel?.notes, !notes.isEmpty {
-                    let cudaPart = ReleaseNotesSplitter.split(notes).cuda
-                    if let cudaPart, !cudaPart.isEmpty {
-                        Divider().opacity(0.5)
-                        CollapsibleNotes(title: "更新说明 · 组件", markdown: cudaPart)
-                    } else {
-                        Text("本次更新不含组件变更")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.dim2)
-                    }
+                // 更新说明（2026-12-13 三独立 release：组件 release 的 body 全文直显，
+                // 不再拆块；没查过 = 不显示）
+                if let notes = compRel?.notes, !notes.isEmpty {
+                    Divider().opacity(0.5)
+                    CollapsibleNotes(title: "更新说明", markdown: notes)
                 }
 
-                if case .failed(_, let message) = aiState {
-                    // aiState 的 failed 只会来自 AIComponentUpdate.stateFromCache（无缓存 /
-                    // release 未附带组件资产），不是检查网络失败——用中性提示而非红色报错
+                if case .failed(_, let message) = state {
+                    // failed 现在只会来自「尚无版本缓存」（2026-12-13 起
+                    // release 未附带组件资产不再走 failed，直接按无更新处理）
                     Text(message)
                         .font(.system(size: 10.5))
                         .foregroundStyle(Theme.amber.opacity(0.9))
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if aiPhase != .idle {
+                if phase != .idle {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            if aiPhase.isBusy { ProgressView().controlSize(.small) }
-                            Text(aiPhase.label)
+                            if phase.isBusy { ProgressView().controlSize(.small) }
+                            Text(phase.label)
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(isFailed(aiPhase) ? Theme.red : Theme.dim)
+                                .foregroundStyle(isFailed(phase) ? Theme.red : Theme.dim)
                         }
-                        if let p = aiPhase.progress {
+                        if let p = phase.progress {
                             ProgressView(value: p)
                                 .progressViewStyle(.linear)
                                 .tint(Theme.blue)
-                        } else if aiPhase.isDownloading {
+                        } else if phase.isDownloading {
                             ProgressView()
                                 .progressViewStyle(.linear)
                                 .tint(Theme.blue)
                         }
-                        if !aiLog.isEmpty {
-                            Text(aiLog)
+                        if !log.isEmpty {
+                            Text(log)
                                 .font(.system(size: 9.5).monospaced())
                                 .foregroundStyle(Theme.dim2)
                                 .textSelection(.enabled)
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if case .installing = aiPhase {
-                            Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 /Library/SkyOneCode），日志：\(AIComponentUpdate.logPath)")
+                        if case .installing = phase {
+                            Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 /Library/SkyOneCode），日志：\(spec.logPath)")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(Theme.dim2)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -734,51 +825,78 @@ struct DriversView: View {
         }
     }
 
+    /// 组件卡图标：llama / pytorch 各用官方品牌 logo，未知组件走通用符号（2026-12-13 用户定）
+    @ViewBuilder
+    private func componentIcon(for spec: ComponentSpec) -> some View {
+        if spec.id == "pytorch", let logo = PyTorchBrandIcon.image {
+            Image(nsImage: logo)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 36, height: 36)
+                .padding(.top, 2)
+        } else if spec.id == "llama", let logo = LlamaBrandIcon.image {
+            Image(nsImage: logo)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 36, height: 36)
+                .padding(.top, 2)
+        } else {
+            Image(systemName: "puzzlepiece.extension")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(Theme.purple)
+                .frame(width: 46, height: 46)
+                .padding(.top, 2)
+        }
+    }
+
     // MARK: - 通用
 
     /// 组件卡操作按钮组：右对齐、与版本对照行垂直居中（2026-12-12 改版）
     @ViewBuilder
-    private var aiButtons: some View {
-        let rel = nvidiaRelease
-        // 组件只认资产：当前 release 没带 Hackintosh-cuda 资产就没有可装/可更的包
-        let hasCudaAsset = !(rel?.cudaAssetURL ?? "").isEmpty
+    private func componentButtons(for spec: ComponentSpec,
+                           state: NetworkUpdateState,
+                           phase: DriverInstallPhase,
+                           hasAsset: Bool) -> some View {
+        let compRel = ComponentReleaseStore.cachedRelease(spec)
+        let installed = ComponentUpdate.installedVersion(spec)
 
-        if hasCudaAsset, aiState.hasUpdate || AIComponentUpdate.installedVersion() == nil {
+        if hasAsset, state.hasUpdate || installed == nil {
             // 2026-12-12 改版：检查更新收进右上角刷新图标，按钮组只留安装/重装/卸载
             Button {
-                if let tag = aiState.latestVersion ?? rel?.tag {
-                    runAIInstall(tag: tag)
+                if let tag = compRel?.tag {
+                    requestComponentInstall(spec, tag: tag)
                 } else {
-                    checkNvidiaNow()   // 没有版本缓存就先查一次（AI 与 N 卡同 release）
+                    checkComponentNow(spec)   // 没有版本缓存就先查一次（组件独立 release）
                 }
             } label: {
-                Text(aiPhase.isBusy
-                     ? aiPhase.shortLabel
-                     : (aiPhase.isFailed
+                Text(phase.isBusy
+                     ? phase.shortLabel
+                     : (phase.isFailed
                         ? "重试"
-                        : (aiState.hasUpdate
-                           ? "下载并安装 \(aiState.latestVersion ?? "")"
-                           : "安装 AI 组件")))
+                        : (state.hasUpdate
+                           ? "下载并安装 \(state.latestVersion ?? "")"
+                           : "立即安装")))
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.amber)
-            .disabled(aiPhase.isBusy)
+            .disabled(phase.isBusy)
         }
 
         // 重新安装 / 卸载组件：本机装过才出现，合并为一个带下拉小三角的菜单按钮
-        if AIComponentUpdate.installedVersion() != nil, !aiPhase.isBusy {
+        if installed != nil, !phase.isBusy {
             Menu {
                 Button("重新安装") {
-                    if let tag = aiState.latestVersion ?? rel?.tag {
-                        runAIInstall(tag: tag)
+                    if let tag = compRel?.tag {
+                        requestComponentInstall(spec, tag: tag)
                     } else {
-                        checkNvidiaNow()
+                        checkComponentNow(spec)
                     }
                 }
-                .disabled(nvidiaState.isChecking)
+                .disabled(state.isChecking)
                 Divider()
                 Button("卸载组件…", role: .destructive) {
-                    showAIUninstallConfirm = true
+                    if spec.id == "pytorch" { showTorchUninstallConfirm = true }
+                    else { showLlamaUninstallConfirm = true }
                 }
             } label: {
                 Text("重新安装")

@@ -48,9 +48,21 @@ final class HistoryStore: ObservableObject {
     }
 }
 
+/// 后台服务连接标志（2026-12-14 性能优化）。
+///
+/// 只关心「helper 在不在线」的常驻视图（菜单栏 S 飘带 / 侧边栏页脚）原来挂着
+/// 整个 MonitorStore —— 每拍 5~8 个 @Published 赋值全都会让它们 body 重算，
+/// S 飘带在系统状态栏里、页脚在主窗口 List 里，重算都会牵动一次 AppKit 布局。
+/// 现在只订阅这个轻量对象（connected 几乎不变，发布次数趋近于零）。
+@MainActor
+final class ConnectionFlag: ObservableObject {
+    static let shared = ConnectionFlag()
+    @Published var connected = false
+    private init() {}
+}
+
 @MainActor
 final class MonitorStore: ObservableObject {
-
     /// 单例：与 BackendService.shared 配对，app 启动即挂上轮询（不等主窗口出现）。
     static let shared = MonitorStore()
 
@@ -160,7 +172,10 @@ final class MonitorStore: ObservableObject {
     func refresh() async {
         guard let backend else { return }
         guard let snap = try? await backend.getJSON("/api/snapshot") as? [String: Any] else {
-            if windowVisible { connected = false }
+            if windowVisible {
+                connected = false
+                ConnectionFlag.shared.connected = false
+            }
             return
         }
 
@@ -215,7 +230,10 @@ final class MonitorStore: ObservableObject {
         // 2026-11-21：诊断数字加死区（±2ms 内不刷新）—— 后端每拍耗时都在抖，
         // 逐毫秒赋值等于每拍多一次 objectWillChange，而 1~2ms 的差别没人看得出来。
         if abs(snapshotMs - ms) > 2 { snapshotMs = ms }
-        if !connected { connected = true }
+        if !connected {
+            connected = true
+            ConnectionFlag.shared.connected = true
+        }
         // updatedAt 只在「需要显示时间」的页面用得上，1 秒一次足够，但也做 diff
         let now = Date()
         if updatedAt == nil || now.timeIntervalSince(updatedAt!) >= 0.9 { updatedAt = now }

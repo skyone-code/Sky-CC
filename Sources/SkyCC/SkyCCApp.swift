@@ -465,7 +465,10 @@ struct SkyCCApp: App {
 /// —— 监控数字全部搬到 MenuBarMonitors 自建的独立 NSStatusItem 里拼接显示
 /// （见 MenuBarMonitors.swift），本视图只渲染 S 飘带本身 + 弹窗/唤窗链路。
 struct MenuBarLabel: View {
-    @EnvironmentObject var store: MonitorStore
+    // 2026-12-14（性能优化）：只订阅 ConnectionFlag——原来挂整个 MonitorStore，
+    // 每拍 5~8 个 @Published 赋值都让本 body 重算（这里只用 connected 一个字段）；
+    // S 飘带常驻系统状态栏，重算会牵动 AppKit 状态项布局。
+    @ObservedObject private var conn = ConnectionFlag.shared
     @Environment(\.openWindow) private var openWindow
     @AppStorage(UIControlPrefs.K.menubarIcon) private var iconStyle = "auto"
 
@@ -507,8 +510,8 @@ struct MenuBarLabel: View {
         // 主图标：S 飘带，风格由设置页「状态栏主图标」选择（随系统 / 白 / 彩色）；
         // 后台服务离线时降为半透明作区分。监控数字在右侧独立状态项（MenuBarMonitorBar）。
         Image(nsImage: menuIcon)
-            .opacity(store.connected ? 1 : 0.45)
-            .accessibilityLabel(store.connected ? "Sky CC · 已连接" : "Sky CC · 连接中断")
+            .opacity(conn.connected ? 1 : 0.45)
+            .accessibilityLabel(conn.connected ? "Sky CC · 已连接" : "Sky CC · 连接中断")
             // 静默启动时主窗口没被创建，双击 app 图标要靠这里把窗口叫出来。
             // 放在菜单栏图标上是因为它常驻实例化，能拿到 openWindow 环境值。
             .onReceive(NotificationCenter.default.publisher(for: .skyCCShowMain)) { _ in
@@ -822,8 +825,8 @@ struct VisualEffectBackground: NSViewRepresentable {
 // 2.7.0 重排：原来六个平铺页（仪表盘/监控/全部信息/控制/键盘灯效/系统）语义混乱——
 // 「仪表盘」与「监控」有一半重叠，「控制」里塞了散热/充电/亮度/音量/休眠五类东西。
 // 现在按「看」与「改」两分：
-//   监测 · 性能（每核 / 内存分项 / 双显卡 / 每卷 / SMART / 电池）
-//   监测 · 概览（机型 hero + 身份卡 + 风扇 + 电池 + 存储）
+//   监测 · 性能（每核 / 内存分项 / 双显卡 / 每卷 / SMART / 风扇 / 电池）
+//   监测 · 概览（机型 hero + 身份卡 + 存储）
 //   硬件 · 控制（散热模式、手动风扇/温控曲线、充电阈值——全部写 EC）
 //   硬件 · 灯效（键盘 RGB、逐键投影、海岸灯）
 //   硬件 · NVIDIA 驱动（版本对照、组件、一键安装/卸载）
@@ -856,8 +859,8 @@ struct RootView: View {
         }
         var subtitle: String {
             switch self {
-            case .overview: return "设备 · 风扇 · 电池 · 存储"
-            case .performance: return "CPU · GPU · 内存 · 网络"
+            case .overview: return "设备 · 存储"
+            case .performance: return "CPU · GPU · 内存 · 网络 · 风扇 · 电池"
             case .health: return "硬解硬编 / CUDA / 无线 / 驱动组件"
             case .menubar: return "监控项逐项开关 · 按盘显示"
             case .control: return "散热 / 功耗 / 风扇手动 / 充电"
@@ -911,6 +914,17 @@ struct RootView: View {
     }
 
     @State private var page: Page = .overview
+    // 2026-12-14（用户反馈）：浅色下从一行切到另一行，旧选中行的白字要「卡一下」
+    // 才翻回黑 —— 根因是点行后 page 一变，**同一个 SwiftUI 事务**里既翻侧边栏
+    // 文字、又整页换装（新详情页构建 + 整窗 AutoLayout 重排）；macOS 所有视觉
+    // 更新要在同一笔 CATransaction 提交里落地，详情页那层重排拖慢整个提交，
+    // 旧选中行的反色就被压到提交落地才翻。深色主题没有黑白反转所以看不出。
+    //
+    // 修法 = 拆两笔事务：`page` 只管侧边栏锚点（高亮/文字立即翻），
+    // `detailPage` 是详情页锚点，onChange 里 **推迟到下一个 runloop 拍**再跟上
+    //（async 落在独立事务里，不跟侧边栏那笔提交挤在一起）。中间这拍（~16ms）
+    // 详情页还挂着旧页，肉眼不可见。
+    @State private var detailPage: Page = .overview
     // 最小宽度（2026-11-18 用户定案）：整窗最小 = 1020，**与侧边栏无关** ——
     // 侧边栏展开时详情列 = 1020 − 侧边栏实际宽（~788），各页卡片必须能压到
     // 这个宽度（概览双环/电池环已改自适应，灯效页右列 360 之外的左列自适应，
@@ -944,6 +958,11 @@ struct RootView: View {
             if let raw = note.object as? String, let p = Page(rawValue: raw) {
                 page = p
             }
+        }
+        // 2026-12-14：详情页换装推迟一拍（见 detailPage 注释）——侧边栏反色先翻干净
+        .onChange(of: page) { newPage in
+            guard newPage != detailPage else { return }
+            DispatchQueue.main.async { detailPage = newPage }
         }
         // 2026-11-15 用户定案（第三轮）：公共背景层提到整窗（侧边栏 + 详情共用一张图/一个底色），
         // 各页不再单独铺背景
@@ -1081,10 +1100,15 @@ struct RootView: View {
             // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了；
             //   2026-12-11 两驱动页合并，任一安装位忙就转）
             if p == .drivers {
-                DriverBusyDot(kinds: [.nvidia, .network, .ai])
+                DriverBusyDot(kinds: [.nvidia, .network, .llama, .pytorch])
             }
         }
         .padding(.vertical, 2)
+        // 2026-12-14（用户反馈）：浅色下选中「灰字 ↔ 白字」瞬间反色太生硬 ——
+        // 主/副标题、更新徽标的黑白翻转跟一次 0.15s 的颜色过渡，
+        // 选中高亮切换时文字是渐变过去而不是跳变。系统那层蓝色高亮底由
+        // List 自绘，动不了；能压软的就是这层文字/徽标的反转。
+        .animation(.easeInOut(duration: 0.15), value: p == page)
     }
 
     /// 侧边栏顶部：横版 lockup（2026-11-18 定稿：再放大 + 去掉版本号）
@@ -1111,7 +1135,8 @@ struct RootView: View {
 
     @ViewBuilder
     private var detailView: some View {
-        switch page {
+        // 2026-12-14：锚点改 detailPage（比 page 晚一拍，见其注释）
+        switch detailPage {
         case .overview: OverviewView()
         case .performance: MonitorView()
         case .health: HealthCheckView()
@@ -1155,15 +1180,18 @@ private struct DriverBusyDot: View {
 /// 整个 store，监控数据每拍（1~5 秒）都会把侧边栏 List、详情页、整窗约束求解
 /// 全部重算一遍 —— 采样里那条 `updateConstraintsIfNeeded → NSISEngine` 热点
 /// 就是这么来的。现在重算范围收敛到这一行 HStack。
+/// 2026-12-14：改订阅 ConnectionFlag——原来 @ObservedObject store 仍会吃进
+/// store 每拍的所有 @Published 发布（objectWillChange 不分字段），换轻量源后
+/// 本视图只在连接状态真实翻转时才重算。
 private struct SidebarFooter: View {
-    @ObservedObject private var store = MonitorStore.shared
+    @ObservedObject private var conn = ConnectionFlag.shared
 
     var body: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(store.connected ? Theme.green : Theme.red)
+                .fill(conn.connected ? Theme.green : Theme.red)
                 .frame(width: 6, height: 6)
-            Text(store.connected ? "helper 在线" : "helper 离线")
+            Text(conn.connected ? "helper 在线" : "helper 离线")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)

@@ -1,0 +1,7 @@
+<!-- llama.cpp 官方图标（ggml-org/llama.brand logo/svg/icon，2026-12-13 组件卡 llama 用）。
+     纯色填充形状，App 里作为 NSImage template 使用：系统按浅/深外观自动取标签色
+     （浅色模式≈#111111、深色模式≈#FAFAFA），与官方 icon-light / icon-dark 两变体一致。 -->
+<svg width="600" height="600" viewBox="0 0 600 600" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M600 392L504.249 558L504.137 557.929C487.252 584.069 458.193 600 426.864 600H120L240 392H600Z" fill="#111111"/>
+<path d="M240 392H0L199.602 46.0254C216.032 17.5463 246.411 3.25756e-05 279.29 0H466.154L240 392Z" fill="#111111"/>
+</svg>

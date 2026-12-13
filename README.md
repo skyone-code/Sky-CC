@@ -25,7 +25,7 @@
 | 📈 | **性能监测** | 每秒一次快照取全：CPU 实时频率（`IA32_PERF_STATUS`）/ 六核占用 / 封装温度功耗 / dGPU / 内存 / 网络 / NVMe S.M.A.R.T.，90 秒曲线同屏 |
 | 🎛 | **设备控制** | 显卡路由热切换（无需注销）、散热模式（安静 / 均衡 / Boost）、风扇手动档位与温控曲线、电池充电阈值、触摸板 / Fn 锁 —— 每个开关都按 EC 位回读确认 |
 | ⌨ | **灯光矩阵** | 键盘 RGB 四区独立调色、海岸灯 |
-| 🖥 | **驱动组件** | NVIDIA 驱动 / 网卡驱动 / Hackintosh-cuda-llama-ai 组件版本对照：一键安装、重装、卸载，更新说明卡内直显 |
+| 🖥 | **驱动组件** | NVIDIA 驱动 / 网卡驱动 / Hackintosh-cuda-llama / Hackintosh-cuda-pytorch 组件版本对照：一键安装、重装、卸载，更新说明卡内直显 |
 | 🩺 | **体检中心** | 核显 / NVIDIA 编解码、CUDA 计算栈、无线生态四线体检：真机实测硬编硬解、真跑 GPU 向量加法，明细全程用户视角 |
 | 📷 | **连续互通相机解锁** | 无线 iPhone 变黑苹果的无线摄像头：设备白名单多选、一键重启枚举进程 —— 钉死单进程注入，全程用户域零提权 |
 | 🗺 | **状态栏** | 菜单栏逐项监控：频率 / 温度 / 风扇转速 / 网速 / 磁盘健康，逐项开关 |
@@ -51,7 +51,8 @@
 
 - **NVIDIA 驱动**：自维护 fork 的版本对照表，一键下载安装，支持整体卸载（重启生效）
 - **AX200 网卡驱动**：Wi-Fi + 蓝牙二合一驱动包，附带 AirDrop 修复
-- **Hackintosh-cuda-llama-ai 组件**：N 卡上的 AI / CUDA 计算环境（NVK 用户态 CUDA 兼容层）
+- **Hackintosh-cuda-llama 组件**：N 卡 AI 环境 · llama.cpp CUDA backend（NVK 用户态 CUDA 兼容层）
+- **Hackintosh-cuda-pytorch 组件**：PyTorch 2.8 GPU 版（基于 CUDA 用户态在 sm_75 上全量构建，需 Python 3.13，缺失时安装器自动下载安装官方 Python）
 
 ## 🩺 体检中心
 
@@ -185,7 +186,8 @@ cd Sky-CC
 | `/Applications/Sky CC.app` | 主程序 |
 | `/Library/GPUBundles/gpu-router.dylib` | 显卡路由注入库 |
 | `/Library/Application Support/SkyCC/Continuity/` | 相机解锁组件（签名 dylib） |
-| `/Library/SkyOneCode/hackintosh-cuda-sm75/` | Hackintosh-cuda AI 组件（组件包自行安装，装了才有） |
+| `/Library/SkyOneCode/hackintosh-cuda-sm75/` | Hackintosh-cuda-llama 组件（组件包自行安装，装了才有） |
+| `/Library/SkyOneCode/pytorch-sm75/` | Hackintosh-cuda-pytorch 组件（组件包自行安装，装了才有） |
 | `~/Library/Application Support/SkyCC/` | 策略文件、相机解锁的任务定义副本 |
 
 ## 📜 许可

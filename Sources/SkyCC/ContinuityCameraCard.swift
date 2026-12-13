@@ -209,11 +209,19 @@ struct ContinuityCameraSection: View {
         ccMsg = nil
         Task {
             let r = await ContinuityCameraControl.setMode(on: on)
+            let ok = r["ok"] as? Bool == true
             ccBusy = false
-            ccMsg = (r["ok"] as? Bool == true)
+            ccMsg = ok
                 ? (r["note"] as? String ?? "已应用")
                 : (r["error"] as? String ?? "应用失败")
             refresh()
+            // 开启成功：开关流程本身已重启 Agent，设备对象要一两秒才落定——
+            // 等落定后自动再读一轮设备列表（2026-12-13 用户定：开开关的最后
+            // 一步就是刷新设备列表，不用再手动点「刷新设备列表」）
+            if on && ok {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                refresh()
+            }
         }
     }
 }

@@ -304,6 +304,10 @@ cp "$BUILD/icons/MenuSIconWhite.png" "$RES/MenuSIconWhite.png"
 cp "$BUILD/icons/MenuSIconColor.png" "$RES/MenuSIconColor.png"
 # NVIDIA 品牌 logo（用户提供的 24x24 绿眼 SVG，侧栏与 NVIDIA 页用）
 cp "$BUILD/icons/NvidiaLogo.svg" "$RES/NvidiaLogo.svg"
+# PyTorch 官方火焰 logo（Wikimedia PyTorch_logo_icon.svg，组件卡 pytorch 用，2026-12-13）
+cp "$BUILD/icons/PyTorchLogo.svg" "$RES/PyTorchLogo.svg"
+# llama.cpp 官方图标（ggml-org/llama.brand logo/svg/icon，组件卡 llama 用，2026-12-13）
+cp "$BUILD/icons/LlamaLogo.svg" "$RES/LlamaLogo.svg"
 cp "$BUILD/templates/Info.plist" "$APP/Contents/Info.plist"
 # 版本号统一由脚本顶部 VERSION 注入，避免模板硬编码与脚本不同步（2.3.1 曾因此跑偏）
 # CFBundleVersion 必须保持纯数字：BackendService 用它跟 helper 的 BuildVersion 比对，

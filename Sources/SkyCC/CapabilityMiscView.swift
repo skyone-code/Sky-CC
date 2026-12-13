@@ -243,7 +243,8 @@ private struct MenuBarIconStylePicker: View {
                 // 2026-11-18（用户三版定稿）：预设全删，配色 = 色板自选颜色
                 //（浅/深外观各记一色，选的是当前外观那一档）+ 玻璃独立开关。
                 // 色板管颜色、玻璃管材质，正交可叠加。
-                Divider().overlay(Theme.line)
+                // 2026-12-14（用户要求）：配色行不再上下夹横线——本卡下半的
+                // 行间都没有分隔线，夹线反而像被切出来的孤段，整卡一个整体。
 
                 HStack(spacing: 10) {
                     Text("配色").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
@@ -258,15 +259,13 @@ private struct MenuBarIconStylePicker: View {
                         .help("把浅色/深色两档底色都恢复为默认值")
                     Spacer(minLength: 0)
                     // 玻璃效果开关：只切材质（窗口透明 + 磨砂透桌面），与颜色无关
+                    // 2026-12-14（用户要求）：去掉 small——与「开机自动启动」的常规开关同号
                     Toggle("玻璃效果", isOn: Binding(
                         get: { skin.glassOn },
                         set: { skin.setGlassEffect($0) }))
                         .toggleStyle(.switch)
-                        .controlSize(.small)
                         .help("开启后窗口透出桌面模糊、卡片更透，染色跟随所选颜色；关闭后页面为所选颜色实心底。铺了自定义背景图时玻璃暂停生效。")
                 }
-
-                Divider().overlay(Theme.line)
 
                 if #available(macOS 13.0, *) {
                     // 2026-11-14（用户要求）：开关右对齐，不再跟在文字后面

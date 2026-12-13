@@ -76,7 +76,9 @@ final class HealthCheckEngine: ObservableObject {
     // v3：新增无线生态卡（v2 缓存只有三卡，直接作废）
     // v5：NVDEC 卡改子进程探针口径（NVENC 注册+噪声帧往返、VP9 会话探针，见 NVProbeMain.swift）
     // v6：明细文案全面用户化 + 删蓝牙已连设备 + CUDA 路径 /Library/SkyOneCode（v5 缓存含旧文案，作废）
-    static let cacheKey = "healthcheck.last.v6"
+    // v7：CUDA 体检与组件解耦（驱动自带用户态首选）+ 缓存含旧口径文案，作废
+    // v8：核显卡 VP9 改 RequireHW 会话探针（VTIsHardwareDecodeSupported 把软解误报 true，缓存翻绿假象，作废）
+    static let cacheKey = "healthcheck.last.v8"
 
     @Published private(set) var cards: [CheckCard] = []
     @Published private(set) var running = false
@@ -185,6 +187,31 @@ enum HealthChecks {
     /// 系统级硬解能力探测（毫秒级）
     static func vtDecodeSupported(_ codec: CMVideoCodecType) -> Bool {
         VTIsHardwareDecodeSupported(codec)
+    }
+
+    /// 强制硬件解码会话探针（2026-12-13 用户报：核显卡 VP9 翻绿是误报——
+    /// VTIsHardwareDecodeSupported(VP9) 在 macOS 上把软解通路也报成 true，
+    /// 而 Intel 平台根本不存在 VP9 硬件解码器（真 Intel Mac 亦然，仅 Apple
+    /// Silicon 有）。口径与 NVProbeMain.decProbe 一致：裸格式描述 +
+    /// RequireHW 建 session，建得起来才是真硬件通路，建不起来 = 软解。
+    static func vtDecodeRequireHWCheck(_ codec: CMVideoCodecType) -> (ok: Bool, status: OSStatus) {
+        var fmt: CMVideoFormatDescription?
+        let fs = CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault,
+            codecType: codec, width: 1920, height: 1080,
+            extensions: nil, formatDescriptionOut: &fmt)
+        guard fs == noErr, let f = fmt else { return (false, fs) }
+        let spec: [CFString: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true,
+            kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true,
+        ]
+        var cb = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: nil, decompressionOutputRefCon: nil)
+        var sess: VTDecompressionSession?
+        let s = VTDecompressionSessionCreate(allocator: kCFAllocatorDefault,
+            formatDescription: f, decoderSpecification: spec as CFDictionary,
+            imageBufferAttributes: nil, outputCallback: &cb, decompressionSessionOut: &sess)
+        if s == noErr, let sess { VTDecompressionSessionInvalidate(sess) }
+        return (s == noErr, s)
     }
 
     /// 强制硬件编码：建会话 + 回读 UsingHardwareAcceleratedVideoEncoder 真值
@@ -388,17 +415,33 @@ enum HealthChecks {
     static func nativeVTCard() async -> CheckCard {
         var items = HealthCheckEngine.nativeVTTemplate()
 
-        // 解码能力（5s 超时兜底）
+        // 解码能力（5s 超时兜底）。VP9 特殊：VTIsHardwareDecodeSupported 会把
+        // macOS 的软解通路误报成 true（2026-12-13 用户抓到核显卡 VP9 翻绿），
+        // 必须走 RequireHW 会话探针实测——Intel 平台没有硬件 VP9，预期 ⚪。
         let dec: [(String, String, CMVideoCodecType, CheckState?)] = [
             ("vt.h264.dec", "H.264 硬解", kCMVideoCodecType_H264, nil),
             ("vt.hevc.dec", "HEVC 硬解", kCMVideoCodecType_HEVC, nil),
-            ("vt.vp9.dec", "VP9 硬解", kCMVideoCodecType_VP9, .notEnabled),   // false 不判败（方案 §1.3）
+            ("vt.vp9.dec", "VP9 硬解", kCMVideoCodecType_VP9, .notEnabled),   // RequireHW 探针，见上
             ("vt.prores.dec", "ProRes 硬解", kCMVideoCodecType_AppleProRes422, .notApplicable), // AS 专属
         ]
         for (id, _, codec, forced) in dec {
             let s = Date()
-            let ok = await withTimeout(seconds: 5) { Self.vtDecodeSupported(codec) }
             let i = items.firstIndex { $0.id == id }!
+            if id == "vt.vp9.dec" {
+                let r = await withTimeout(seconds: 5) { Self.vtDecodeRequireHWCheck(codec) }
+                if let r, r.ok {
+                    items[i].state = .pass
+                    items[i].detail = "RequireHW 解码会话建立成功——VP9 硬件通路真实可用"
+                } else {
+                    let statusText = r.map { "osstatus \(Self.osstatusText($0.status))" } ?? "检测超时（5s）"
+                    items[i].state = forced ?? .notEnabled
+                    items[i].detail = "强制硬件的 VP9 解码会话建立失败（\(statusText)）"
+                        + " · macOS 的 Intel 平台只提供 VP9 软解，不开放硬件通路（真 Intel Mac 亦然，仅 Apple Silicon 有硬件 VP9）——播放 VP9 视频由 CPU 软解，属预期"
+                }
+                items[i].elapsed = Date().timeIntervalSince(s)
+                continue
+            }
+            let ok = await withTimeout(seconds: 5) { Self.vtDecodeSupported(codec) }
             if let forced {
                 items[i].state = ok == true ? .pass : forced
                 items[i].detail = ok == true
@@ -567,15 +610,31 @@ enum HealthChecks {
 
     // MARK: CUDA 四层
 
-    /// 安装根目录（2026-12-12 用户定：包改装到系统目录 /Library/SkyOneCode 下）
-    static let cudaRoot = URL(fileURLWithPath: "/Library/SkyOneCode/hackintosh-cuda-sm75")
+    /// CUDA 用户态根目录探测（2026-12-13 用户定：体检测的是 CUDA 计算栈本身，
+    /// **不依赖任何可选组件**——驱动包 3.4.2 起自带完整 NVK CUDA sm_75 用户态）：
+    ///   ① /Library/SkyOneCode/cuda-sm75 —— 驱动安装时落到系统目录（首选）
+    ///   ② /Library/SkyOneCode/hackintosh-cuda-sm75 —— llama 组件自带的一份（旧驱动兜底）
+    /// 都没有 = nil（整卡显示未启用）。pytorch 包只带高层运行时（lib/），没有
+    /// 测试工具与 kernels，不能作为此体检的用户态来源。
+    static func cudaRootProbe() -> (root: URL, source: String)? {
+        let fm = FileManager.default
+        let driver = URL(fileURLWithPath: "/Library/SkyOneCode/cuda-sm75")
+        if fm.fileExists(atPath: driver.path) {
+            return (driver, "N 卡驱动自带")
+        }
+        let llama = URL(fileURLWithPath: "/Library/SkyOneCode/hackintosh-cuda-sm75")
+        if fm.fileExists(atPath: llama.path) {
+            return (llama, "Hackintosh-cuda-llama 组件")
+        }
+        return nil
+    }
 
     /// 子进程环境（照 verify.sh / env.sh 抄，不自己发明）
-    static func cudaEnv() -> [String: String] {
+    static func cudaEnv(root: URL) -> [String: String] {
         var env: [String: String] = [
-            "DYLD_LIBRARY_PATH": cudaRoot.appendingPathComponent("lib").path
-                + ":" + cudaRoot.appendingPathComponent("bin").path,
-            "NVK_CUDA_ROOT": cudaRoot.path,
+            "DYLD_LIBRARY_PATH": root.appendingPathComponent("lib").path
+                + ":" + root.appendingPathComponent("bin").path,
+            "NVK_CUDA_ROOT": root.path,
             "GGML_CUDA_PDL": "0",            // sm_75 上 PDL 探测必报错，必须关
             "LLAMA_ARG_DEVICE": "CUDA0",     // 多后端注册时显式指定（env.sh 注释）
         ]
@@ -594,8 +653,8 @@ enum HealthChecks {
         return env
     }
 
-    static func cubinsAll() -> [URL] {
-        let kernels = cudaRoot.appendingPathComponent("share/nvk-cuda/kernels")
+    static func cubinsAll(root: URL) -> [URL] {
+        let kernels = root.appendingPathComponent("share/nvk-cuda/kernels")
         var out: [URL] = []
         if let en = FileManager.default.enumerator(at: kernels, includingPropertiesForKeys: nil) {
             for case let u as URL in en where u.pathExtension == "cubin" { out.append(u) }
@@ -607,45 +666,55 @@ enum HealthChecks {
         var items = HealthCheckEngine.cudaTemplate()
         var deviceInfo: String?
 
+        // CUDA 用户态探测：驱动自带优先、llama 组件兜底；没有就没得测，整卡短路
+        guard let cuda = cudaRootProbe() else {
+            let i = items.firstIndex { $0.id == "cuda.l1" }!
+            items[i].state = .notEnabled
+            items[i].detail = "未检测到 CUDA 用户态——随 N 卡驱动（v3.4.3 起）安装，或从驱动组件页安装组件后自动检测"
+            for j in items.indices where items[j].id != "cuda.l1" {
+                items[j].state = .skipped
+                items[j].detail = "上层未通过，未执行"
+            }
+            return CheckCard(id: "cuda", title: "CUDA · NVK 计算栈",
+                             subtitle: "四层短路检测 · sm_75 用户态",
+                             items: items, deviceInfo: nil, ranAt: Date())
+        }
+        let cudaRoot = cuda.root
+
         // L1 环境对账
         do {
             let s = Date()
             let i = items.firstIndex { $0.id == "cuda.l1" }!
             defer { items[i].elapsed = Date().timeIntervalSince(s) }
             let fm = FileManager.default
-            if !fm.fileExists(atPath: cudaRoot.path) {
-                items[i].state = .notEnabled
-                items[i].detail = "未检测到 \(cudaRoot.path) 安装——从 NVIDIA 驱动页获取 Hackintosh-cuda 包安装后自动检测"
+            let need = ["env.sh", "bin/vector_add", "bin/cublaslt_matmul", "bin/gemm_ex",
+                        "bin/cublas_gemm_batched_ex"]
+            let missing = need.filter { !fm.fileExists(atPath: cudaRoot.appendingPathComponent($0).path) }
+            if !missing.isEmpty {
+                items[i].state = .fail
+                items[i].detail = "安装不完整，缺：\(missing.joined(separator: "、"))"
             } else {
-                let need = ["env.sh", "bin/vector_add", "bin/cublaslt_matmul", "bin/gemm_ex",
-                            "bin/cublas_gemm_batched_ex"]
-                let missing = need.filter { !fm.fileExists(atPath: cudaRoot.appendingPathComponent($0).path) }
-                if !missing.isEmpty {
-                    items[i].state = .fail
-                    items[i].detail = "安装不完整，缺：\(missing.joined(separator: "、"))"
-                } else {
-                    // cubin 点名 + SHA256SUMS 对账（包根，有就对账，没有按存在性通过——方案 §6）
-                    let cubins = cubinsAll()
-                    let sums = cudaRoot.appendingPathComponent("SHA256SUMS")
-                    if fm.fileExists(atPath: sums.path) {
-                        let r = runTool("/usr/bin/shasum", args: ["-a", "256", "-c", "SHA256SUMS"],
-                                        env: [:], cwd: cudaRoot.path, timeout: 180)
-                        let lines = r.out.split(separator: "\n")
-                        let ok = lines.filter { $0.hasSuffix(": OK") }.count
-                        if r.timedOut {
-                            items[i].state = .fail
-                            items[i].detail = "完整性校验超时，请重新体检"
-                        } else if r.code == 0 {
-                            items[i].state = .pass
-                            items[i].detail = "\(cubins.count) 个计算内核文件全部校验通过（\(ok)/\(lines.count)）"
-                        } else {
-                            items[i].state = .fail
-                            items[i].detail = "完整性校验未通过（\(ok)/\(lines.count)）· 有文件缺失或损坏，建议重装组件包"
-                        }
-                    } else {
+                // cubin 点名 + SHA256SUMS 对账（包根，有就对账，没有按存在性通过——方案 §6）
+                let cubins = cubinsAll(root: cudaRoot)
+                let sums = cudaRoot.appendingPathComponent("SHA256SUMS")
+                if fm.fileExists(atPath: sums.path) {
+                    let r = runTool("/usr/bin/shasum", args: ["-a", "256", "-c", "SHA256SUMS"],
+                                    env: [:], cwd: cudaRoot.path, timeout: 180)
+                    let lines = r.out.split(separator: "\n")
+                    let ok = lines.filter { $0.hasSuffix(": OK") }.count
+                    if r.timedOut {
+                        items[i].state = .fail
+                        items[i].detail = "完整性校验超时，请重新体检"
+                    } else if r.code == 0 {
                         items[i].state = .pass
-                        items[i].detail = "\(cubins.count) 个计算内核文件齐备（本版本安装包未附带校验清单，按文件存在性确认）"
+                        items[i].detail = "\(cubins.count) 个计算内核文件全部校验通过（\(ok)/\(lines.count)）· 用户态来源：\(cuda.source)"
+                    } else {
+                        items[i].state = .fail
+                        items[i].detail = "完整性校验未通过（\(ok)/\(lines.count)）· 有文件缺失或损坏，建议重装驱动或组件包（用户态来源：\(cuda.source)）"
                     }
+                } else {
+                    items[i].state = .pass
+                    items[i].detail = "\(cubins.count) 个计算内核文件齐备（本版本未附带校验清单，按文件存在性确认）· 用户态来源：\(cuda.source)"
                 }
             }
         }
@@ -667,7 +736,7 @@ enum HealthChecks {
             let i = items.firstIndex { $0.id == "cuda.l2" }!
             defer { items[i].elapsed = Date().timeIntervalSince(s) }
             let r = runTool(cudaRoot.appendingPathComponent("bin/vector_add").path,
-                            args: ["--probe"], env: cudaEnv(), timeout: 30)
+                            args: ["--probe"], env: cudaEnv(root: cudaRoot), timeout: 30)
             let lines = r.out.split(separator: "\n").map(String.init)
             let gpuLine = lines.first { $0.hasPrefix("GPU: ") }
             let memLine = lines.first { $0.contains("Device-local memory:") }
@@ -715,13 +784,13 @@ enum HealthChecks {
             // vector_add 按 verify.sh 口径要带 kernel cubin 参数。
             // 判定口径照 verify.sh：数 PASS / 看 FAIL，**不看退出码**——gemm_ex 全 PASS
             // 也退出码 1（2026-12-11 实测），verify.sh 的管道正是把它吃掉的。
-            let vadd = cubinsAll().first { $0.lastPathComponent.contains("vector_add") }
+            let vadd = cubinsAll(root: cudaRoot).first { $0.lastPathComponent.contains("vector_add") }
             var parts: [String] = []
             var passed = 0
             let total = 4
             if let vadd {
                 let r = runTool(cudaRoot.appendingPathComponent("bin/vector_add").path,
-                                args: [vadd.path], env: cudaEnv(), cwd: "/tmp", timeout: 60)
+                                args: [vadd.path], env: cudaEnv(root: cudaRoot), cwd: "/tmp", timeout: 60)
                 let n = r.out.split(separator: "\n").filter { $0.contains("PASS") }.count
                 let f = r.out.split(separator: "\n").filter { $0.contains("FAIL") }.count
                 let ok = !r.timedOut && n > 0 && f == 0
@@ -732,7 +801,7 @@ enum HealthChecks {
             }
             for t in ["cublaslt_matmul", "gemm_ex", "cublas_gemm_batched_ex"] {
                 let r = runTool(cudaRoot.appendingPathComponent("bin/\(t)").path,
-                                args: [], env: cudaEnv(), cwd: "/tmp", timeout: 60)
+                                args: [], env: cudaEnv(root: cudaRoot), cwd: "/tmp", timeout: 60)
                 let n = r.out.split(separator: "\n").filter { $0.contains("PASS") }.count
                 let f = r.out.split(separator: "\n").filter { $0.contains("FAIL") }.count
                 let ok = !r.timedOut && n > 0 && f == 0

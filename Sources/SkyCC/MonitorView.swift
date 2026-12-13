@@ -2,8 +2,9 @@ import SwiftUI
 
 // MARK: - 性能页（2.7.0 重写）
 //
-// 3.0.4.5（2026-11-14 用户要求）：只留 CPU / GPU / 内存 / 网络四张卡；
-// 存储、电池两卡迁去「概览」页（OverviewView.swift），风扇卡在「概览」页。
+// 2026-12-14（用户要求）：风扇 / 电池两卡自「概览」页迁回本页（Grid 第三行），
+// 实时转速租约（demandLiveFan）随之搬回；本页现为 CPU / GPU / 内存 / 网络 /
+// 风扇 / 电池 六卡三行。
 //
 // 3.0.3.7 起是唯一的监测页（原「概览」页合并进来，见 SystemIdentity.swift）：
 // 顶部机型 hero 条 + 每核占用、内存分项、双显卡、每块卷、每块盘 SMART、
@@ -75,7 +76,8 @@ struct MonitorView: View {
                 // 剩下的卡按**实测高度**配对，让每一行的两张尽量一样高（空位最小）。
                 //
                 // 2026-11-07（用户要求）：风扇卡整体挪到「控制」页（FanRPMCard）。
-                // 3.0.4.5（用户要求）：存储 / 电池迁去「概览」页，本页只剩四卡两行。
+                // 3.0.4.5（用户要求）：存储 / 电池迁去「概览」页。
+                // 2026-12-14（用户要求）：风扇 / 电池迁回本页第三行。
                 Grid(horizontalSpacing: 14, verticalSpacing: 14) {
                     GridRow {
                         cpuCard.gridEqual()
@@ -85,6 +87,11 @@ struct MonitorView: View {
                         memCard.gridEqual()
                         netCard.gridEqual()
                     }
+                    // 风扇 + 电池并排双列（自「概览」页迁回，同一行版式照搬）
+                    GridRow {
+                        FanRPMCard().gridEqual()
+                        batteryCard.gridEqual()
+                    }
                 }
             }
             .padding(22)
@@ -93,14 +100,16 @@ struct MonitorView: View {
         .onAppear {
             // 2026-11-08（性能）：本页需要 1 秒逐拍刷新，在这里登记「快速轮询」需求；
             // 切到别的页面后自动降到 3 秒。
-            // （3.0.4.5：实时转速租约随风扇卡搬到「概览」页，本页不再声明。）
+            // 2026-12-14：风扇卡在本页，声明实时转速租约（helper 才按 1 秒读 EC），离开即收回。
             store.demandFast(true, page: "performance")
+            store.demandLiveFan(true, page: "performance")
             // 2026-11-14（用户反馈）：Wi-Fi SSID 被 macOS 14 的定位服务门控，
             // 系统设置里不会主动出现本 app 的条目 —— 进页申请一次，系统弹授权框。
             LocationPermission.shared.requestIfNeeded()
         }
         .onDisappear {
             store.demandFast(false, page: "performance")
+            store.demandLiveFan(false, page: "performance")
         }
         // 授权刚批下来：立即拉一拍快照，SSID 下一秒就出现在网络卡里
         .onReceive(NotificationCenter.default.publisher(for: .locationAuthChanged)) { _ in
@@ -971,8 +980,25 @@ struct MonitorView: View {
                     ("累计发送", Fmt.bytes(BackendService.double(store.net, "total_sent"))),
                 ], columns: 2)
                 if !active.isEmpty {
-                    ForEach(Array(active.prefix(3).enumerated()), id: \.offset) { _, it in
-                        ifRow(it)
+                    // 2026-12-14（用户要求）：接口全部展示——原来只取前 3 个，
+                    // 黑苹果上 utun / bridge / awdl 虚拟接口一堆放不下；超过 4 行
+                    // 给固定高度滚动区，少则原样平铺不撑卡片
+                    if active.count <= 4 {
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach(Array(active.enumerated()), id: \.offset) { _, it in
+                                ifRow(it)
+                            }
+                        }
+                    } else {
+                        ScrollView(.vertical) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(Array(active.enumerated()), id: \.offset) { _, it in
+                                    ifRow(it)
+                                }
+                            }
+                            .padding(.trailing, 2)
+                        }
+                        .frame(height: 86)
                     }
                 }
                 // 2.7.1：Wi-Fi 详情（用户要求补在下方）
@@ -1124,6 +1150,116 @@ struct MonitorView: View {
             + "5 分钟 \(String(format: "%.2f", load[1]))　"
             + "15 分钟 \(String(format: "%.2f", load[2]))\n"
             + "口径：可运行 + 不可中断的进程数，4 核满载约等于 4.00。"
+    }
+
+    // MARK: - 电池（2026-12-14 自「概览」页整体迁入，代码未改）
+
+    /// 循环次数是否真的读到了（0 既可能是「真 0 次」也可能是「平台没上报」）
+    private var cycleAvailable: Bool {
+        if let b = store.battery["cycle_count_available"] as? Bool { return b }
+        return (BackendService.int(store.battery, "cycle_count") ?? 0) > 0
+    }
+
+    /// 读得到就显示「次数 / 设计次数」，读不到就显示「— / 设计次数」，
+    /// 避免把「读不到」直接显示成「0」让人误以为电池是新的。
+    private var cycleValueText: String {
+        let c = BackendService.int(store.battery, "cycle_count") ?? 0
+        let design = BackendService.int(store.battery, "design_cycle_count") ?? 0
+        if cycleAvailable { return design > 0 ? "\(c) / \(design)" : "\(c)" }
+        return design > 0 ? "— / \(design)" : "—"
+    }
+
+    /// 健康度 = 满容量 / 设计容量。后端已算好 health_percent，这里只在缺失时自己补算一次。
+    /// 注意不要用 IOPS 的 BatteryHealth（本机恒为 "Good"，与 54.9% 的容量比矛盾，会误导）。
+    private var healthPercent: Double? {
+        if let h = BackendService.double(store.battery, "health_percent"), h > 0 { return h }
+        guard let maxCap = BackendService.int(store.battery, "max_capacity"),
+              let design = BackendService.int(store.battery, "design_capacity"),
+              design > 0, maxCap > 0 else { return nil }
+        return Double(maxCap) / Double(design) * 100
+    }
+
+    private var healthColor: Color {
+        guard let h = healthPercent else { return Theme.txt }
+        return h >= 80 ? Theme.green : (h >= 60 ? Theme.amber : Theme.red)
+    }
+
+    /// 「满容量 / 设计容量」；只有满容量时退化成单个值
+    private var capacityText: String {
+        let maxCap = BackendService.int(store.battery, "max_capacity") ?? 0
+        let design = BackendService.int(store.battery, "design_capacity") ?? 0
+        if design > 0 { return "\(maxCap) / \(design) mAh" }
+        return "\(maxCap) mAh"
+    }
+
+    private var batteryCard: some View {
+        let pct = BackendService.double(store.battery, "percent") ?? 0
+        let state = BackendService.string(store.battery, "state") ?? "—"
+        return Card(title: "电池",
+                    trailing: { Chip(text: state, color: state.contains("充电") ? Theme.green : Theme.blue) }) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 18) {
+                    // 2.7.2：环跟着右列行数走，把卡片高度撑满（用户要求）；
+                    // 用 GeometryReader 取高度而不是写死 128，右侧多出「剩余时间」时也会自适应。
+                    // 2026-11-18（最小宽排查）：固定 190 是概览页挤爆的第二元凶 ——
+                    // 改成 130–190 弹性宽，窗口窄时环跟着缩（batteryRing 内部本来
+                    // 就按 min(宽,高) 取直径，无需改）。
+                    batteryRing(pct)
+                        .frame(minWidth: 130, maxWidth: 190)
+                    VStack(spacing: 0) {
+                        TightRow(label: "电压", value: String(format: "%.2f V",
+                                 Double(BackendService.int(store.battery, "voltage_mv") ?? 0) / 1000))
+                        TightRow(label: "电流", value: String(format: "%.0f mA",
+                                 BackendService.double(store.battery, "amperage_ma") ?? 0))
+                        TightRow(label: "功耗", value: Fmt.watts(BackendService.double(store.battery, "power_w")))
+                        TightRow(label: "温度", value: String(format: "%.1f ℃",
+                                 BackendService.double(store.battery, "temperature_c") ?? 0))
+                        TightRow(label: "循环次数", value: cycleValueText)
+                        // 健康度只显示百分比：>=80 绿、60–80 橙、<60 红
+                        TightRow(label: "健康度",
+                                 value: healthPercent.map { String(format: "%.1f%%", $0) } ?? "—",
+                                 color: healthColor)
+                        TightRow(label: "容量", value: capacityText)
+                        if let m = BackendService.int(store.battery, "time_to_empty_min"), m > 0 {
+                            TightRow(label: "剩余时间", value: Fmt.minutes(m))
+                        }
+                    }
+                    // 数值列先按自然宽排（TightRow 的值不许被挤截断），余量归环
+                    .layoutPriority(1)
+                }
+            }
+        }
+    }
+
+    /// 电池环：直径 = min(给定宽度, 行高)，所以右侧列表长多高、环就多高。
+    /// （2026-11-18 用户定案：电池环的尺寸是对的，作为风扇环的对齐基准，不动。）
+    private func batteryRing(_ pct: Double) -> some View {
+        GeometryReader { geo in
+            let side = max(72, min(geo.size.width, geo.size.height))
+            let scale = side / 110
+            ZStack {
+                Circle().stroke(Theme.barBg, lineWidth: 9 * scale)
+                Circle()
+                    .trim(from: 0, to: CGFloat(min(max(pct, 0), 100) / 100))
+                    .stroke(pct > 20 ? Theme.green : Theme.red,
+                            style: StrokeStyle(lineWidth: 9 * scale, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.4), value: pct)
+                VStack(spacing: 0) {
+                    Text("\(Int(pct))")
+                        .font(.system(size: 27 * scale, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Text("%")
+                        .font(.system(size: 9.5 * scale))
+                        .foregroundStyle(Theme.dim2)
+                }
+            }
+            .frame(width: side, height: side)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
