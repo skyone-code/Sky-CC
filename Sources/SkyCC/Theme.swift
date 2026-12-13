@@ -617,14 +617,16 @@ struct PageHeader<Trailing: View>: View {
 // 删除，内容区净高 +~48pt；页头常驻不随内容滚走。
 // 标题栏透明恒定（GlassWindowStyle，fullSizeContentView + titlebarAppearsTransparent），
 // 页面背景与玻璃照常透到工具栏底下，内容从其下方滚过。
-// 部署目标 15.0，topBarLeading/topBarTrailing（macOS 14+）直接可用。
+// 部署目标 15.0。注意：topBarLeading/topBarTrailing 是 iOS 17 placement，
+// **macOS 上显式 unavailable**（swiftc 实报）；macOS 对应写法 = .navigation（leading）
+// 与 .primaryAction（trailing）。
 extension View {
     /// 工具栏版页头：参数与 PageHeader 一致（title / sub / trailing）。
     /// 各页在 ScrollView 上挂一个，内容里的 PageHeader 同步删掉。
     func pageToolbarHeader<Trailing: View>(title: String, sub: String,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
         toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .navigation) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 21, weight: .semibold))
@@ -636,7 +638,7 @@ extension View {
                         .lineLimit(1)
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { trailing() }
+            ToolbarItem(placement: .primaryAction) { trailing() }
         }
     }
 
