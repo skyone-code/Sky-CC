@@ -238,7 +238,7 @@ private struct MenuBarMonitorBarPreview: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 8, style: .continuous)))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .strokeBorder(Theme.line.opacity(0.6), lineWidth: 1))
         .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in

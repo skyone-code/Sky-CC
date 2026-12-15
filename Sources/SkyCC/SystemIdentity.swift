@@ -90,7 +90,7 @@ struct MonitorHeroBar: View {
             heroRow(statsBelow: true)
         }
         .padding(12)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(Theme.line, lineWidth: 1))
     }

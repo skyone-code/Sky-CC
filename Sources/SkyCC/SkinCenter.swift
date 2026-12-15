@@ -83,9 +83,18 @@ final class SkinCenter: ObservableObject {
     var isCustomImage: Bool { customImage != nil }
     var hasSidebarImage: Bool { sidebarImage != nil }
 
-    /// 玻璃效果当前是否真正生效：玻璃开关开 + 没铺自定义图片。
+    /// 是否处于出厂默认底色（2026-12-14 定稿 C35 原型：macOS 26 上默认底 =
+    /// 毛玻璃透桌面，见 PageBackgroundModifier）。用户动过色板 / 选过图就视为
+    /// 自定义底，仍走原来的纯色 / 图片分支。
+    var usesDefaultBase: Bool {
+        colorLight == Self.defaultLight && colorDark == Self.defaultDark && !isCustomImage
+    }
+
+    /// 玻璃效果当前是否生效：只看玻璃开关（2026-12-16 用户定案「共存：图留底座」，
+    /// 解除 2026-11-18 的互斥判定）——自定义背景图/侧边栏图与玻璃皮肤可同时生效：
+    /// 图留在底座，卡片 / 侧边栏挂 glassEffect（玻璃糊的是身后的图）。
     /// Theme 的背景层 / 表面透明度 / 窗口透明都认这一个口径。
-    var isGlassActive: Bool { glassOn && customImage == nil }
+    var isGlassActive: Bool { glassOn }
 
     /// 当前外观的底色 hex（供 pageBackground / 蒙层 / 色板取值）
     private var currentHex: UInt32 {

@@ -67,6 +67,17 @@ enum ComponentUpdate {
         tagPrefix: "pytorch-",
         logPath: "/tmp/mc-pytorch-install.log")
 
+    static let userland = ComponentSpec(
+        id: "userland",
+        title: "Hackintosh-cuda-userland",
+        entryName: "CUDA Userland sm_75",
+        entrySub: "CUDA 用户态运行时 · 13 库 + sm_75 内核镜像 · llama / pytorch 依赖底座",
+        // 2026-12-14 release body 明确：安装到 /Library/SkyOneCode/cuda-sm75
+        installRootPath: "/Library/SkyOneCode/cuda-sm75",
+        assetPrefix: "Hackintosh-cuda-userland",
+        tagPrefix: "userland-",
+        logPath: "/tmp/mc-userland-install.log")
+
     // MARK: - 版本与资产
 
     /// 从资产下载地址里抽版本号（资产名「前缀-版本-sm75.zip」的第 4 段，
@@ -95,12 +106,9 @@ enum ComponentUpdate {
         return latest != installed
     }
 
-    /// 本机已装版本（2026-12-13 实测定案）：新组件包 README 首行**没有**版本号
-    /// （llama-b12921 包首行是装配模板标题），不能靠 README 抽版本——
-    /// 改为 Sky CC 自己记账：install.sh 跑成功后把版本号（从资产名抽的）写入
-    /// UserDefaults，卸载成功后清掉。README 正则保留兜底（旧 3.4.2 包 README
-    /// 有 "v3.4.2-sm75"），两种形态：旧式 "# Hackintosh-cuda v3.4.2-sm75" → "3.4.2"；
-    /// 构建号式 "… b12921-sm75" → "b12921"
+    /// 本机已装版本（2026-12-15 更新）：优先 Sky CC 自己记账（本 App 装的包，
+    /// install.sh 成功后写入 UserDefaults、卸载清掉）；包外安装按包内 VERSION 文件
+    /// 或 README 首行正则兜底（详见 installedVersion 内注释，三种形态都支持）。
     static func installedVersion(_ spec: ComponentSpec) -> String? {
         // 1) Sky CC 自己记的账（本 App 安装的包；卸载时清空）
         let d = UserDefaults.standard
@@ -118,10 +126,25 @@ enum ComponentUpdate {
                 }
             }
         }
-        // 3) 兜底：旧包 README 首行正则
+        // 3) 兜底：包外安装（非本 App 装的）按 README 首行正则抽版本。
+        //    三种形态（2026-12-15 实测 llama 新包首行是括号格式）：
+        //    旧式 "# Hackintosh-cuda v3.4.2-sm75" → "3.4.2"；
+        //    构建号式 "… b12921-sm75" → "b12921"；
+        //    新式 "# Hackintosh-cuda llama (b12921) — …" → "b12921"（括号格式，无 -sm75 后缀）
         let readme = spec.installRoot.appendingPathComponent("README.md")
         guard let text = try? String(contentsOf: readme, encoding: .utf8) else { return nil }
         let first = text.split(separator: "\n").first.map(String.init) ?? text
+        // 新式：括号格式 "(b12921)" / "(1.0.0)"——b/B 并入（构建号），v 剥掉
+        if let r = first.range(of: #"\((b|B|v)?[0-9]+(?:\.[0-9]+)*\)"#,
+                               options: .regularExpression) {
+            var token = String(first[r])
+            token = String(token.dropFirst().dropLast())   // 剥括号
+            if token.hasPrefix("v") || token.hasPrefix("V") {
+                token = String(token.dropFirst())          // v 前缀不展示
+            }
+            return token
+        }
+        // 旧式："-sm75" 后缀格式
         guard let r = first.range(of: #"[0-9]+(?:\.[0-9]+)*-sm75"#,
                                   options: .regularExpression) else { return nil }
         var range = r

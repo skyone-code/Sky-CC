@@ -70,13 +70,25 @@ struct PageBackgroundModifier: ViewModifier {
             } else if skin.isGlassActive {
                 // 玻璃材质（2026-11-18 三版）：
                 //   底层 = NSVisualEffectView（behindWindow 模糊，透出窗口后面的桌面，
-                //   配合 applyGlassWindowTransparency 把窗口改成透明）；
-                //   上层 = 所选颜色的低透明度染色（三版改轻：旧版三层渐变 0.55–0.66
-                //   把桌面盖得几乎看不见，用户观感「不透桌面」）。
+                //   配合 applyGlassWindowTransparency 把窗口改成透明）。
                 GlassVibrancyView().ignoresSafeArea()
-                // 染色透明度（2026-11-18 用户三轮反馈）：浅色 0.38→0.18；
-                // 深色 0.48→0.32→0.24（「还能再透一些」）。磨砂主导、染色只给色调倾向。
-                skin.bgColor.opacity(colorScheme == .light ? 0.18 : 0.24).ignoresSafeArea()
+                // C39（2026-12-16 原型定稿）：macOS 26 上玻璃皮肤**零蒙色**——底座
+                // 裸真玻璃，玻璃感由侧边栏 / 卡片的 glassEffect 承担（玻璃态唯一
+                // 允许的半透明层）；<26 无 glassEffect，保持旧的染色玻璃。
+                if #available(macOS 26.0, *) {
+                    // 裸透，无染色层
+                } else {
+                    // 染色透明度（2026-11-18 用户三轮反馈）：浅色 0.38→0.18；
+                    // 深色 0.48→0.32→0.24（「还能再透一些」）。磨砂主导、染色只给色调倾向。
+                    skin.bgColor.opacity(colorScheme == .light ? 0.18 : 0.24).ignoresSafeArea()
+                }
+            } else if #available(macOS 26.0, *), skin.usesDefaultBase {
+                // 2026-12-14 定稿（C35 原型）：macOS 26 默认底 = 毛玻璃透桌面。
+                // 底层复用玻璃皮肤那颗 underWindowBackground 磨砂（OcclusionAware
+                // 遮挡感知：窗口被盖住时不烧 GPU），上层本色蒙层 0.35 定浓度——
+                // 用户自选预设色 / 自定义图片时不走这分支，仍是原样。
+                GlassVibrancyView().ignoresSafeArea()
+                Theme.mistTint.opacity(0.35).ignoresSafeArea()
             } else {
                 skin.bgColor.ignoresSafeArea()
             }
@@ -85,25 +97,30 @@ struct PageBackgroundModifier: ViewModifier {
         // 窗口透明度随皮肤切换（玻璃需要窗口本体透明，见下）
         // 注：customImage 是 NSImage（非 Equatable），onChange 用 isCustomImage 这个
         // Bool 标志代替 —— skin 是 @EnvironmentObject，任何变更都会触发 body 重算。
+        // 玻璃开 + 自定义图共存（2026-12-16）：底座是图，窗口不必透（<26 省一次
+        // 透明合成）；26 上窗口恒透明不受此影响。只有玻璃底座（无图）才需要透窗。
         .onAppear { applyGlassWindowTransparency(skin) }
         .onChange(of: skin.glassOn) { _, _ in applyGlassWindowTransparency(skin) }
         .onChange(of: skin.isCustomImage) { _, _ in applyGlassWindowTransparency(skin) }
     }
 
     /// 窗口标题栏模式（2026-12-14 用户定案「真标题栏」，与系统设置同机制）。
-    /// 2026-11-18 旧定案（透明标题栏恒定）作废：那只是「让内容区顶到窗口顶」，
-    /// 页头不管画在哪都还是内容区里的自绘假标题栏。现在：
+    /// 终案（标题栏重写 + 原型逐轮校准）：
     ///   · fullSizeContentView 保留——内容可从标题栏下方滚过、被标题栏材质虚化
     ///     （系统设置行为：内容滚过工具栏时模糊但不盖住标题）；
-    ///   · titlebarAppearsTransparent = false——标题栏由系统绘制（材质底 + 红绿灯），
-    ///     各页经 pageToolbarHeader 挂 navigationTitle / navigationSubtitle /
-    ///     ToolbarItem，标题渲染在标题栏里（侧边栏右侧，与系统设置一致）。
+    ///   · titlebarAppearsTransparent = false + toolbarStyle = .unified——
+    ///     标题栏由系统绘制（材质底 + 红绿灯）；
+    ///   · titleVisibility = .hidden——窗口标题文字不显示，页名/副标题由各页
+    ///     pageToolbarHeader 的 ToolbarItem(.navigation) 渲染（原型定稿样式）；
     ///   · 玻璃只切「窗口本体透明与否」，标题栏结构恒定。
     /// 匹配谓词与 AppPolicy.isMainWindow 同款（2026-11-18 修玻璃不生效：
     /// SwiftUI 的 Window(id: "main") **不会**把 id 写进 NSWindow.identifier，
     /// 旧谓词靠 identifier / 宽度 ≥1020 都不可靠 —— 用户缩窗后彻底失效）。
     private func applyGlassWindowTransparency(_ skin: SkinCenter) {
-        GlassWindowStyle.syncAll(skin.isGlassActive)
+        // 共存模式（2026-12-16）：自定义图铺底时底座不是玻璃，透窗无意义——
+        // 只有「玻璃开 + 无自定义图」的玻璃底座分支（GlassVibrancyView 透桌面）
+        // 才需要窗口透明。26 上 apply() 恒透窗，不受此布尔影响。
+        GlassWindowStyle.syncAll(skin.isGlassActive && skin.customImage == nil)
     }
 }
 
@@ -119,12 +136,22 @@ enum GlassWindowStyle {
         if !window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.insert(.fullSizeContentView)
         }
-        window.titlebarAppearsTransparent = false
         window.toolbarStyle = .unified
-        if glassOn {
+        window.titleVisibility = .hidden
+        if #available(macOS 26.0, *) {
+            // 2026-12-14 定稿（C35 原型）：页头改 safeAreaBar 自绘（macOS 26 滚动
+            // 边缘效果家族），系统标题栏材质退场（titlebarAppearsTransparent=true）；
+            // 默认底 = 毛玻璃透桌面，窗口恒透明。玻璃皮肤在这底子上再叠真玻璃
+            //（PageBackgroundModifier 玻璃分支），玻璃态处理后续另行定稿。
+            window.titlebarAppearsTransparent = true
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        } else if glassOn {
+            window.titlebarAppearsTransparent = false
             window.isOpaque = false
             window.backgroundColor = .clear
         } else {
+            window.titlebarAppearsTransparent = false
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
         }
@@ -251,6 +278,43 @@ struct SidebarBackgroundModifier: ViewModifier {
 extension View {
     /// 侧边栏背景：选了专属图就铺图+蒙层，否则透明透到公共背景层
     func sidebarBackground() -> some View { modifier(SidebarBackgroundModifier()) }
+
+    /// 侧边栏上探（2026-12-14 定稿 C35 原型）：macOS 26 上 List 忽略顶部容器
+    /// 安全区，内容延伸进标题栏区域、红绿灯落在侧边栏里（原生 Finder 同形态）。
+    /// <26 有系统真标题栏占位，保持原样。部署目标 15.0，必须走可用性分支。
+    @ViewBuilder
+    func sidebarTopExtend() -> some View {
+        if #available(macOS 26.0, *) {
+            self.ignoresSafeArea(.container, edges: .top)
+        } else {
+            self
+        }
+    }
+
+    /// 玻璃皮肤侧边栏板（2026-12-16 C39 定稿 + 共存定稿）：玻璃皮肤开 + macOS 26 =
+    /// 整列 Liquid Glass 玻璃板（红绿灯区、logo、导航全在玻璃里，原型同款）。
+    /// 有侧边栏专属图时也挂——挂载顺序见 SkyCCApp.sidebar（图垫底、玻璃糊图）。
+    /// 其余状态裸透公共背景层。
+    @ViewBuilder
+    func sidebarGlassPanel() -> some View {
+        if #available(macOS 26.0, *) {
+            self.modifier(SidebarGlassPanelModifier())
+        } else {
+            self
+        }
+    }
+
+    /// 侧边栏折叠按钮移除只在 <26 保留（2026-12-14）：26 上页头改 safeAreaBar
+    /// 自绘、窗口无 NSToolbar，无按钮可移；toolbar(removing:) 在无 toolbar 的窗口上
+    /// 可能凭空实例化空 toolbar 产生 toolbar 安全区，干扰侧边栏上探。
+    @ViewBuilder
+    func legacySidebarToggleRemoval() -> some View {
+        if #available(macOS 26.0, *) {
+            self
+        } else {
+            self.toolbar(removing: .sidebarToggle)
+        }
+    }
 }
 
 enum Theme {
@@ -259,6 +323,9 @@ enum Theme {
     //   页面底 ≈ 系统 windowBackground，卡片比底色略亮一档，控件再亮一档。
     //   原来是 0x17191d / 0x22252a / 0x2c3037，确实压得太死。
     static let bg = Theme.dyn(light: 0xf6f7f9, dark: 0x1e1f21)        // 页面底
+    // 毛玻璃蒙色（2026-12-14 定稿 C35 原型）：macOS 26 默认底 = 透桌面模糊 + 本色 0.35 蒙层
+    //（深色档与 bg 深色同值；浅色 0xf2f3f5 比 bg 浅色略暖半档，原型实测定稿）
+    static let mistTint = Theme.dyn(light: 0xf2f3f5, dark: 0x1e1f21)
 
     // 表面色（卡片 / 控件 / 进度条底）—— 皮肤 + 外观双感知（2026-11-15 用户定案）：
     // 默认皮肤（ink 且无图片）= 原值实色，观感与历史版本完全一致；
@@ -405,6 +472,43 @@ func styledLabel(_ t: String) -> String {
     t.contains(where: { $0.isLowercase }) ? t : t.uppercased()
 }
 
+/// 玻璃皮肤卡片底（2026-12-16 C39 原型定稿）：玻璃皮肤开 + macOS 26 =
+/// Liquid Glass 卡片（glassEffect 糊窗口内身后内容，零蒙色——卡片后面是什么
+/// 就糊什么：玻璃底座透桌面 / 壁纸图）；其余状态 = Theme.panel 半透底。
+/// shape 由调用方传（各卡圆角不同）。仅**内容大卡**使用——磁贴(panel2)、
+/// 胶囊徽标仍走 panel 半透底，玻璃不叠玻璃。
+struct GlassCardSurface<S: Shape>: ViewModifier {
+    var shape: S
+    @ObservedObject private var skin = SkinCenter.shared
+
+    func body(content: Content) -> some View {
+        // 2026-12-16 用户定案（C41 原型对比）：走 .clear 清晰档——.regular 自带
+        // 散射模糊，身后是自定义背景图时观感=毛玻璃；clear 几乎不糊身后内容，
+        // 才是用户要的「玻璃样式」。文字可读性依赖背景图清淡程度（系统规范同源约束）。
+        if #available(macOS 26.0, *), skin.isGlassActive {
+            content.glassEffect(.clear, in: shape)
+        } else {
+            content.background(shape.fill(Theme.panel))
+        }
+    }
+}
+
+/// 玻璃皮肤侧边栏板（C39）：玻璃皮肤开 + macOS 26 = 整列全高玻璃板。
+/// 2026-12-16 共存定稿：有侧边栏专属图时也挂玻璃——挂载顺序在 sidebarBackground()
+/// **之前**（见 SkyCCApp.sidebar），专属图垫在最底、玻璃居中、内容在最上，
+/// 玻璃糊的就是那张图。挂在侧边栏 VStack 上（sidebarGlassPanel() 封装见 View 扩展）。
+struct SidebarGlassPanelModifier: ViewModifier {
+    @ObservedObject private var skin = SkinCenter.shared
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), skin.isGlassActive {
+            content.glassEffect(.clear, in: Rectangle())
+        } else {
+            content
+        }
+    }
+}
+
 /// 圆角卡片容器。
 ///
 /// 2026-11-18（极限优化）：badge / trailing 由 `(() -> AnyView)?` 改为泛型
@@ -475,12 +579,7 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
         // 所以内容最后一行到卡片下沿的实际观感是 28pt（2026-11-08 实测）。
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            // 皮肤感知 computed var：默认皮肤 = 实色，非默认/图片模式 = 0.72 半透明
-            // （与 hero 条同款普通半透明，不带毛玻璃模糊 —— 2026-11-15 用户定案不要磨砂）
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Theme.panel)
-        }
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 13, style: .continuous)))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
             .strokeBorder(Theme.line, lineWidth: 1))
         // 2026-11-08（性能）：去掉卡片投影。
@@ -621,24 +720,69 @@ struct PageHeader<Trailing: View>: View {
 // 改 safeAreaInset 自绘 —— 离窗口顶太远、看着像「钉死的 PageHeader」；
 // 再负 padding 上拉 —— 用户否决「假标题栏」。
 //
-// 终案：页头信息走**系统标题栏机制**——navigationTitle / navigationSubtitle
-// 由系统渲染在标题栏里（位置在侧边栏右侧、与红绿灯同一水平带，与系统设置
-// 完全一致），trailing 控件挂 ToolbarItem(.primaryAction) 落在标题栏最右。
-// 内容区从标题栏下方开始、滚动穿过时被标题栏材质虚化（GlassWindowStyle
-// 已关掉 titlebarAppearsTransparent），标题永不被内容盖住。
-// 前两轮的教训：凡自定义 VStack 塞进 ToolbarItem 都会被 macOS 26 套胶囊 +
-// 裁切 —— 所以标题/副标题绝不再自定义渲染，全部交给系统。
+// 终案（2026-12-14 原型定稿，参数经用户逐轮校准）：页头走系统工具栏三件套——
+//   · 标题栈 ToolbarItem(.navigation)：20pt semibold + 11pt 副标题，
+//     左 18 / 上 8（2026-12-14 二次校准：16pt 用户嫌小，从旧版 21pt 回调到 20pt）；
+//     .sharedBackgroundVisibility(.hidden) 让非交互标题项不上玻璃（WWDC25 规范）——
+//     没有胶囊底、没有裁切；
+//   · ToolbarSpacer(.flexible)（macOS 26 新 API）把 trailing 推到最右；
+//   · trailing 挂 ToolbarItem(.primaryAction)，同样关共享玻璃底
+//    （app 的 trailing 全是自绘样式：LiveBadge / 状态胶囊 / 徽标 / 按钮），
+//     右内边距 30 与卡片右缘对齐（原型 6/18/20/21/24/36 轮实测，30 定稿）。
+// 窗口侧：titlebarAppearsTransparent = false + toolbarStyle = .unified +
+// titleVisibility = .hidden（见 GlassWindowStyle），内容滚过标题栏被虚化。
 extension View {
-    /// 页头：参数与原 PageHeader 一致（title / sub / trailing）。
+    /// 页头：参数与旧 PageHeader 一致（title / sub / trailing），
     /// 各页在 ScrollView 上挂一个，8 个页面调用点零改动。
+    @ViewBuilder
     func pageToolbarHeader<Trailing: View>(title: String, sub: String,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
         let trailingView = trailing()
-        return navigationTitle(title)
-            .navigationSubtitle(sub)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) { trailingView }
+        // sharedBackgroundVisibility / ToolbarSpacer / safeAreaBar 是 macOS 26 专属 API，
+        // 而部署目标是 15.0（见 build-swift.sh minos 注释）——必须走可用性分支。
+        // 标题栈两个分支共用（字号定稿：20pt semibold / 11pt，间距 2，前距 18）。
+        let titleStack = VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Theme.txt)
+                .lineLimit(1)
+            Text(sub)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
+        }
+        .padding(.leading, 18)
+        if #available(macOS 26.0, *) {
+            // 2026-12-14 定稿（C35 原型）：26 上 NSToolbar 退场，页头改 safeAreaBar
+            // 自绘条——滚动边缘效果作用于自定义条，红绿灯落进侧边栏、标题贴窗口顶。
+            // 两个 modifier 的顺序是实测定死的：ignoresSafeArea 必须套在 safeAreaBar
+            // **外层**（内层时只把滚动内容顶上去，页头条自己不动、还在下探）。
+            // fixedSize 保留：防 trailing 被压缩截断（开始体检→开始…）。
+            let trailingStyled = trailingView
+                .fixedSize(horizontal: true, vertical: false)
+                // trailing 36（2026-12-14 用户定稿）
+                .padding(.trailing, 36)
+            let bar = HStack(alignment: .top, spacing: 12) {
+                titleStack
+                Spacer()
+                trailingStyled
             }
+            .padding(.top, 22)      // 页头顶距 22（C35 定稿，0 嫌顶 22 合适）
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .top)
+            self
+                .safeAreaBar(edge: .top) { bar }
+                .ignoresSafeArea(.container, edges: .top)
+        } else {
+            // <26：NSToolbar 老路（safeAreaBar 不可用；top 8 是工具栏内定位基准）
+            let trailingStyled = trailingView
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 30)
+            toolbar {
+                ToolbarItem(placement: .navigation) { titleStack.padding(.top, 8) }
+                ToolbarItem(placement: .primaryAction) { trailingStyled }
+            }
+        }
     }
 
     /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）。

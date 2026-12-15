@@ -30,16 +30,62 @@ final class DriverInstallCenter: ObservableObject {
     @Published var network = Slot()
     @Published var llama = Slot()      // 2026-12-11：组件卡一（Hackintosh-cuda-llama，CUDA sm_75 包）
     @Published var pytorch = Slot()    // 2026-12-13：组件卡二（Hackintosh-cuda-pytorch）
+    @Published var userland = Slot()   // 2026-12-14：组件卡三（CUDA 用户态底座，llama/pytorch 链接它）
 
     /// 哪个驱动通道
-    enum Kind { case nvidia, network, llama, pytorch }
+    enum Kind {
+        case nvidia, network, llama, pytorch, userland
+
+        /// 组件 id → 槽位通道（仅组件三张卡用）
+        static func from(componentId: String) -> Kind? {
+            switch componentId {
+            case "llama":    return .llama
+            case "pytorch":  return .pytorch
+            case "userland": return .userland
+            default:         return nil
+            }
+        }
+    }
 
     func slot(_ kind: Kind) -> Slot {
         switch kind {
-        case .nvidia:  return nvidia
-        case .network: return network
-        case .llama:   return llama
-        case .pytorch: return pytorch
+        case .nvidia:   return nvidia
+        case .network:  return network
+        case .llama:    return llama
+        case .pytorch:  return pytorch
+        case .userland: return userland
+        }
+    }
+
+    /// Slot 是 struct：center.slot(k) 取出来是副本，直接 `center.slot(k).phase = p`
+    /// 写不回 @Published 属性——增删槽位一律走这两个方法（2026-12-14 组件卡三）
+    func begin(_ kind: Kind, fresh: Slot) {
+        switch kind {
+        case .nvidia:   nvidia = fresh
+        case .network:  network = fresh
+        case .llama:    llama = fresh
+        case .pytorch:  pytorch = fresh
+        case .userland: userland = fresh
+        }
+    }
+
+    func update(_ kind: Kind, phase: DriverInstallPhase? = nil, log: String? = nil) {
+        switch kind {
+        case .nvidia:
+            if let phase { nvidia.phase = phase }
+            if let log { nvidia.log = log }
+        case .network:
+            if let phase { network.phase = phase }
+            if let log { network.log = log }
+        case .llama:
+            if let phase { llama.phase = phase }
+            if let log { llama.log = log }
+        case .pytorch:
+            if let phase { pytorch.phase = phase }
+            if let log { pytorch.log = log }
+        case .userland:
+            if let phase { userland.phase = phase }
+            if let log { userland.log = log }
         }
     }
 

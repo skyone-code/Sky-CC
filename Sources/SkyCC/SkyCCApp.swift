@@ -959,9 +959,8 @@ struct RootView: View {
                 page = p
             }
         }
-        // 真标题栏（2026-12-14）：NavigationSplitView 会往工具栏里塞一个侧边栏
-        // 折叠按钮（红绿灯旁），系统设置没有这个东西，去掉
-        .toolbar(removing: .sidebarToggle)
+        // 页头标题栏（2026-12-14 原型终案）：页名/副标题由各页 pageToolbarHeader
+        // 的 ToolbarItem(.navigation) 渲染，RootView 不再管窗口标题文字。
         // 2026-12-14：详情页换装推迟一拍（见 detailPage 注释）——侧边栏反色先翻干净
         .onChange(of: page) { newPage in
             guard newPage != detailPage else { return }
@@ -978,13 +977,42 @@ struct RootView: View {
 
     /// 侧边栏（从 body 拆出，2026-11-15：body 整块太大编译器会超时）
     private var sidebar: some View {
-        List(selection: $page) {
-            // 侧边栏顶部：app 图标 + 名称 + 版本号（v2.4.3 新增）
-            Section {
-                appHeaderRow
-            }
-            .listRowSeparator(.hidden)
+        VStack(spacing: 0) {
+            // 2026-12-14（26 上探实装修正）：logo 挪出 List——26 的 inset grouped
+            // List 会给 section 卡片自带顶部内边距，logo 卡片顶不进窗口顶，红绿灯
+            // 上方空一条带（实装截图 vs C35 原型对照）。挪出来直接铺在玻璃上，
+            // 和原型首行同位置；<26 无卡片化，观感基本不变。
+            appHeaderRow
+                .padding(.horizontal, 28)
+            sidebarNavList
+        }
+        // 2026-11-18（探针 A/B 对照 + 用户定案）：不再用 .listStyle(.sidebar)——
+        // 用户更喜欢单独 List 的观感（选中态是普通高亮，不带 sidebar 样式的
+        // 系统材质语义）；背景透明度由下面这组 modifier 控制。
+        .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+        // 2026-12-14：26 上页头已改 safeAreaBar 自绘、窗口没有 NSToolbar，不存在
+        // 要移除的侧边栏折叠按钮；toolbar(removing:) 反而可能凭空实例化出空
+        // toolbar 产生 toolbar 安全区——只在 <26 保留。
+        .legacySidebarToggleRemoval()
+        // 2026-12-16 定稿（C39 原型）：玻璃皮肤开 + 26 = 整列 Liquid Glass 板
+        // （压在公共背景层上，玻璃感来自对身后内容的系统模糊）。
+        // 2026-12-16 共存定稿（图留底座）：玻璃板必须挂在 sidebarBackground()
+        // **之前**——修饰器越靠后越靠外（垫越底），层叠=专属图(最底)→玻璃→内容，
+        // 玻璃糊的就是那张图；旧顺序图先挂会把玻璃整个盖住，玻璃白挂。
+        .sidebarGlassPanel()
+        // 2026-11-15 用户定案（第三轮）：侧边栏**透到公共背景层**，不再有独立背景层 ——
+        // 公共背景（皮肤预设色 / 背景图）在根视图整窗铺一次（见 body 最外层 .pageBackground()）；
+        // 选了侧边栏专属图时 sidebarBackground() 铺那张图遮住公共层，没选就直达公共层。
+        // 2026-12-14：挂 VStack 上（logo 挪出 List 后，专属图要盖住整列含 logo 区）。
+        .sidebarBackground()
+        // 2026-12-14 定稿（C35 原型）：macOS 26 上侧边栏上探进标题栏区域——
+        // 红绿灯落在侧边栏里（原生 Finder 同形态）。<26 有系统真标题栏占位，不需要。
+        .sidebarTopExtend()
+    }
 
+    /// 侧边栏导航列表（logo 已挪出，见 sidebar 注释；2026-12-14）
+    private var sidebarNavList: some View {
+        List(selection: $page) {
             ForEach(Page.groups, id: \.self) { g in
                 Section {
                     ForEach(Page.inGroup(g)) { p in
@@ -1000,17 +1028,7 @@ struct RootView: View {
                 }
             }
         }
-        // 2026-11-18（探针 A/B 对照 + 用户定案）：不再用 .listStyle(.sidebar)——
-        // 用户更喜欢单独 List 的观感（选中态是普通高亮，不带 sidebar 样式的
-        // 系统材质语义）；背景透明度仍由下面这组 modifier 控制。
-        .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
-        // 2026-11-15 用户定案（第三轮）：侧边栏**透到公共背景层**，不再有独立背景层 ——
-        // 公共背景（皮肤预设色 / 背景图）在根视图整窗铺一次（见 body 最外层 .pageBackground()），
-        // 侧边栏只隐藏 List 系统底 + 铺与卡片同款的半透明 panel；若选了侧边栏专属图，
-        // sidebarBackground() 在 panel 底下再铺那张图（遮住公共层），没选就直达公共层。
         .scrollContentBackground(.hidden)
-        .background(Theme.panel)
-        .sidebarBackground()
         // 侧边栏左下角：连接状态 + 退出控制台
         // （2026-11-17：抽成独立视图，只为它自己订阅 MonitorStore —— 见 SidebarFooter）
         .safeAreaInset(edge: .bottom) { SidebarFooter() }
@@ -1103,7 +1121,7 @@ struct RootView: View {
             // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了；
             //   2026-12-11 两驱动页合并，任一安装位忙就转）
             if p == .drivers {
-                DriverBusyDot(kinds: [.nvidia, .network, .llama, .pytorch])
+                DriverBusyDot(kinds: [.nvidia, .network, .userland, .llama, .pytorch])
             }
         }
         .padding(.vertical, 2)
@@ -1126,7 +1144,18 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        // 2026-12-14 实装修正：还原原始节奏（vertical 10 / 无额外顶底间距）——
+        // 加呼吸感的尝试被用户否了「感觉怪怪的」。只保留挪出 List + 红绿灯让位。
         .padding(.vertical, 10)
+        .padding(.top, Self.sidebarTopClearance)
+    }
+
+    /// 26 上侧边栏上探后顶部让位高度。原版（真标题栏+List 分组）logo 顶距窗口顶
+    /// 实测 75pt（截图量取：标题栏 28 + List 首段内边距 ~20 + vertical 10 + 段间距）；
+    /// logo 挪出 List 后系统内边距消失，让位 = 75 - vertical 10 = 65（2026-12-14）
+    private static var sidebarTopClearance: CGFloat {
+        if #available(macOS 26.0, *) { return 65 }
+        return 0
     }
 
     /// 横版组合标（构建时拷到 Resources/LogoComboHorizontal.png）

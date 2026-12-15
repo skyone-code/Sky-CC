@@ -217,7 +217,7 @@ struct HealthCheckView: View {
             }
         }
         .padding(14)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(Theme.line, lineWidth: 1))
     }

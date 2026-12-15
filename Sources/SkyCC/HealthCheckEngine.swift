@@ -78,7 +78,8 @@ final class HealthCheckEngine: ObservableObject {
     // v6：明细文案全面用户化 + 删蓝牙已连设备 + CUDA 路径 /Library/SkyOneCode（v5 缓存含旧文案，作废）
     // v7：CUDA 体检与组件解耦（驱动自带用户态首选）+ 缓存含旧口径文案，作废
     // v8：核显卡 VP9 改 RequireHW 会话探针（VTIsHardwareDecodeSupported 把软解误报 true，缓存翻绿假象，作废）
-    static let cacheKey = "healthcheck.last.v8"
+    // v9：CUDA 卡口径改组件化（userland 组件来源 + 未安装直接提示 + L1 附版本，缓存含旧文案，作废）
+    static let cacheKey = "healthcheck.last.v9"
 
     @Published private(set) var cards: [CheckCard] = []
     @Published private(set) var running = false
@@ -189,11 +190,12 @@ enum HealthChecks {
         VTIsHardwareDecodeSupported(codec)
     }
 
-    /// 强制硬件解码会话探针（2026-12-13 用户报：核显卡 VP9 翻绿是误报——
-    /// VTIsHardwareDecodeSupported(VP9) 在 macOS 上把软解通路也报成 true，
-    /// 而 Intel 平台根本不存在 VP9 硬件解码器（真 Intel Mac 亦然，仅 Apple
-    /// Silicon 有）。口径与 NVProbeMain.decProbe 一致：裸格式描述 +
-    /// RequireHW 建 session，建得起来才是真硬件通路，建不起来 = 软解。
+    /// 强制硬件解码会话探针（仅 Apple Silicon 分支使用，见 vt.vp9.dec 处理处）。
+    /// 历史：2026-12-13 用户报 VTIsHardwareDecodeSupported(VP9) 把软解也报 true；
+    /// v8 改 RequireHW 建会话口径——但 2026-12-14 用户实测推翻：macOS 在 Intel
+    /// 平台上 RequireHW 会话照样建得起来（0.1s 翻绿），实际解码仍走软解，
+    /// 「建会话成功」在 Intel 上不构成硬件证据。Intel 已直接判软解，本探针
+    /// 只保留给 AS 分支（AS 有硬件 VP9，会话成立即真硬件）。
     static func vtDecodeRequireHWCheck(_ codec: CMVideoCodecType) -> (ok: Bool, status: OSStatus) {
         var fmt: CMVideoFormatDescription?
         let fs = CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault,
@@ -415,29 +417,38 @@ enum HealthChecks {
     static func nativeVTCard() async -> CheckCard {
         var items = HealthCheckEngine.nativeVTTemplate()
 
-        // 解码能力（5s 超时兜底）。VP9 特殊：VTIsHardwareDecodeSupported 会把
-        // macOS 的软解通路误报成 true（2026-12-13 用户抓到核显卡 VP9 翻绿），
-        // 必须走 RequireHW 会话探针实测——Intel 平台没有硬件 VP9，预期 ⚪。
+        // 解码能力（5s 超时兜底）。VP9 特殊（2026-12-14 用户定案「直接判软解」）：
+        //   · Intel 平台：macOS 不开放 VP9 硬件通路（真 Intel Mac 亦然，仅 AS 有），
+        //     且 RequireHW 会话探针在此平台上会假绿（会话建得起、解码仍走软解）——
+        //     不再探测，直接判软解 ⚪；
+        //   · Apple Silicon：硬件 VP9 真实存在，RequireHW 会话探针有效，正常跑。
         let dec: [(String, String, CMVideoCodecType, CheckState?)] = [
             ("vt.h264.dec", "H.264 硬解", kCMVideoCodecType_H264, nil),
             ("vt.hevc.dec", "HEVC 硬解", kCMVideoCodecType_HEVC, nil),
-            ("vt.vp9.dec", "VP9 硬解", kCMVideoCodecType_VP9, .notEnabled),   // RequireHW 探针，见上
+            ("vt.vp9.dec", "VP9 硬解", kCMVideoCodecType_VP9, .notEnabled),   // Intel 判软解 / AS RequireHW 探针
             ("vt.prores.dec", "ProRes 硬解", kCMVideoCodecType_AppleProRes422, .notApplicable), // AS 专属
         ]
         for (id, _, codec, forced) in dec {
             let s = Date()
             let i = items.firstIndex { $0.id == id }!
             if id == "vt.vp9.dec" {
+                #if arch(arm64)
                 let r = await withTimeout(seconds: 5) { Self.vtDecodeRequireHWCheck(codec) }
                 if let r, r.ok {
                     items[i].state = .pass
-                    items[i].detail = "RequireHW 解码会话建立成功——VP9 硬件通路真实可用"
+                    items[i].detail = "RequireHW 解码会话建立成功——Apple Silicon 硬件 VP9 通路可用"
                 } else {
                     let statusText = r.map { "osstatus \(Self.osstatusText($0.status))" } ?? "检测超时（5s）"
-                    items[i].state = forced ?? .notEnabled
+                    items[i].state = .fail
                     items[i].detail = "强制硬件的 VP9 解码会话建立失败（\(statusText)）"
-                        + " · macOS 的 Intel 平台只提供 VP9 软解，不开放硬件通路（真 Intel Mac 亦然，仅 Apple Silicon 有硬件 VP9）——播放 VP9 视频由 CPU 软解，属预期"
                 }
+                #else
+                // Intel：直接判软解（2026-12-14 用户定案）。会话级探针在此平台
+                // 无法区分真硬件（RequireHW 建得起但解码走软解），不作假证据。
+                items[i].state = forced ?? .notEnabled
+                items[i].detail = "软解。macOS 不为 Intel 平台开放 VP9 硬件解码通路"
+                    + "（真 Intel Mac 亦然，仅 Apple Silicon 有硬件 VP9）——播放 VP9 视频由 CPU 软解，属预期，不是故障"
+                #endif
                 items[i].elapsed = Date().timeIntervalSince(s)
                 continue
             }
@@ -610,21 +621,36 @@ enum HealthChecks {
 
     // MARK: CUDA 四层
 
-    /// CUDA 用户态根目录探测（2026-12-13 用户定：体检测的是 CUDA 计算栈本身，
-    /// **不依赖任何可选组件**——驱动包 3.4.2 起自带完整 NVK CUDA sm_75 用户态）：
-    ///   ① /Library/SkyOneCode/cuda-sm75 —— 驱动安装时落到系统目录（首选）
-    ///   ② /Library/SkyOneCode/hackintosh-cuda-sm75 —— llama 组件自带的一份（旧驱动兜底）
-    /// 都没有 = nil（整卡显示未启用）。pytorch 包只带高层运行时（lib/），没有
+    /// CUDA 用户态根目录探测（2026-12-15 更新：CUDA 已从驱动剥离，独立组件
+    /// Hackintosh-cuda-userland 装到 /Library/SkyOneCode/cuda-sm75，是体检唯一正式来源）：
+    ///   ① /Library/SkyOneCode/cuda-sm75 —— userland 组件安装目录（正式）
+    ///   ② /Library/SkyOneCode/hackintosh-cuda-sm75 —— 旧 llama 组件自带的遗留形态（兜底），
+    ///      新 llama 包已不再自带 CUDA；须目录里确有探针工具才算数，避免拿残缺根误报
+    /// 都没有 = nil（整卡显示未安装）。pytorch 包只带高层运行时（lib/），没有
     /// 测试工具与 kernels，不能作为此体检的用户态来源。
     static func cudaRootProbe() -> (root: URL, source: String)? {
         let fm = FileManager.default
-        let driver = URL(fileURLWithPath: "/Library/SkyOneCode/cuda-sm75")
-        if fm.fileExists(atPath: driver.path) {
-            return (driver, "N 卡驱动自带")
+        let userland = URL(fileURLWithPath: "/Library/SkyOneCode/cuda-sm75")
+        if fm.fileExists(atPath: userland.appendingPathComponent("bin/vector_add").path) {
+            return (userland, "Hackintosh-cuda-userland 组件")
         }
-        let llama = URL(fileURLWithPath: "/Library/SkyOneCode/hackintosh-cuda-sm75")
-        if fm.fileExists(atPath: llama.path) {
-            return (llama, "Hackintosh-cuda-llama 组件")
+        let legacy = URL(fileURLWithPath: "/Library/SkyOneCode/hackintosh-cuda-sm75")
+        if fm.fileExists(atPath: legacy.appendingPathComponent("bin/vector_add").path) {
+            return (legacy, "Hackintosh-cuda-llama 组件（旧版自带）")
+        }
+        return nil
+    }
+
+    /// userland 安装目录的 VERSION 文件里抽版本（首行 "version: 1.0.0"），没有返回 nil
+    static func cudaUserlandVersion(root: URL) -> String? {
+        guard let text = try? String(contentsOf: root.appendingPathComponent("VERSION"),
+                                     encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("version:") {
+                let v = t.dropFirst("version:".count).trimmingCharacters(in: .whitespaces)
+                if !v.isEmpty { return v }
+            }
         }
         return nil
     }
@@ -666,11 +692,11 @@ enum HealthChecks {
         var items = HealthCheckEngine.cudaTemplate()
         var deviceInfo: String?
 
-        // CUDA 用户态探测：驱动自带优先、llama 组件兜底；没有就没得测，整卡短路
+        // CUDA 用户态探测（2026-12-15 用户定：检测到安装了才检测；没装直接提示未安装）
         guard let cuda = cudaRootProbe() else {
             let i = items.firstIndex { $0.id == "cuda.l1" }!
             items[i].state = .notEnabled
-            items[i].detail = "未检测到 CUDA 用户态——随 N 卡驱动（v3.4.3 起）安装，或从驱动组件页安装组件后自动检测"
+            items[i].detail = "未安装 CUDA——从驱动页「组件」编组安装 Hackintosh-cuda-userland 后重试"
             for j in items.indices where items[j].id != "cuda.l1" {
                 items[j].state = .skipped
                 items[j].detail = "上层未通过，未执行"
@@ -680,6 +706,7 @@ enum HealthChecks {
                              items: items, deviceInfo: nil, ranAt: Date())
         }
         let cudaRoot = cuda.root
+        let verNote = cudaUserlandVersion(root: cudaRoot).map { "· userland \($0)" } ?? ""
 
         // L1 环境对账
         do {
@@ -707,14 +734,14 @@ enum HealthChecks {
                         items[i].detail = "完整性校验超时，请重新体检"
                     } else if r.code == 0 {
                         items[i].state = .pass
-                        items[i].detail = "\(cubins.count) 个计算内核文件全部校验通过（\(ok)/\(lines.count)）· 用户态来源：\(cuda.source)"
+                        items[i].detail = "\(cubins.count) 个计算内核文件全部校验通过（\(ok)/\(lines.count)）\(verNote) · 用户态来源：\(cuda.source)"
                     } else {
                         items[i].state = .fail
-                        items[i].detail = "完整性校验未通过（\(ok)/\(lines.count)）· 有文件缺失或损坏，建议重装驱动或组件包（用户态来源：\(cuda.source)）"
+                        items[i].detail = "完整性校验未通过（\(ok)/\(lines.count)）· 有文件缺失或损坏，建议重装组件包（用户态来源：\(cuda.source)）"
                     }
                 } else {
                     items[i].state = .pass
-                    items[i].detail = "\(cubins.count) 个计算内核文件齐备（本版本未附带校验清单，按文件存在性确认）· 用户态来源：\(cuda.source)"
+                    items[i].detail = "\(cubins.count) 个计算内核文件齐备（本版本未附带校验清单，按文件存在性确认）\(verNote) · 用户态来源：\(cuda.source)"
                 }
             }
         }
@@ -820,8 +847,10 @@ enum HealthChecks {
             let i = items.firstIndex { $0.id == "cuda.l4" }!
             defer { items[i].elapsed = Date().timeIntervalSince(s) }
             var lines: [String] = []
+            // CUDA 用户态独立发版后，内核驱动仍是它的运行依赖（NVK 用户态要靠
+            // NullMoth 驱动把计算派给 N 卡）——本层只核对依赖驱动装没装、有无异常
             let ver = NvidiaUpdate.installedVersion()
-            lines.append("NVRM 版本：\(ver ?? "未检出（驱动未装或版本文件缺失）")")
+            lines.append("依赖驱动 NVRM 版本：\(ver ?? "未检出（驱动未装或版本文件缺失）")")
             let rm = "/Library/NullMoth/rmmsgctl"
             if FileManager.default.fileExists(atPath: rm) {
                 let r = runTool(rm, args: ["GET"], env: [:], timeout: 5)

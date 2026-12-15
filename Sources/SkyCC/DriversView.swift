@@ -60,6 +60,7 @@ struct DriversView: View {
     @State private var showUninstallConfirm = false
     @State private var showLlamaUninstallConfirm = false
     @State private var showTorchUninstallConfirm = false
+    @State private var showUserlandUninstallConfirm = false
     // 2026-12-13：pytorch 安装前 Python 3.13 预检——缺就弹窗征得同意再装
     // （包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg）
     @State private var showPythonInstallConfirm = false
@@ -69,9 +70,10 @@ struct DriversView: View {
     @State private var networkState: NetworkUpdateState = .unknown
     @State private var networkRelease: NetworkUpdate.NetworkRelease?
 
-    // 组件侧状态（llama / pytorch 两张卡，各自独立 release；状态枚举与网卡同形）
+    // 组件侧状态（userland / llama / pytorch 三张卡，各自独立 release；状态枚举与网卡同形）
     @State private var llamaState: NetworkUpdateState = .unknown
     @State private var torchState: NetworkUpdateState = .unknown
+    @State private var userlandState: NetworkUpdateState = .unknown
 
     private var installPhase: DriverInstallPhase { center.nvidia.phase }
     private var installLog: String { center.nvidia.log }
@@ -85,6 +87,35 @@ struct DriversView: View {
     private var llamaLog: String { center.llama.log }
     private var torchPhase: DriverInstallPhase { center.pytorch.phase }
     private var torchLog: String { center.pytorch.log }
+    private var userlandPhase: DriverInstallPhase { center.userland.phase }
+    private var userlandLog: String { center.userland.log }
+
+    // MARK: 组件卡通用分派（2026-12-14 加组件卡三时收敛：原来 llama/pytorch 各一套
+    // if-else，三张卡起改走 spec.id → 状态辅助方法 + InstallCenter 槽位方法，
+    // 以后加第四张组件卡只需扩 ComponentSpec + Kind 映射 + 这里两个 switch）
+
+    /// spec → 组件卡状态（读）
+    private func componentState(_ spec: ComponentSpec) -> NetworkUpdateState {
+        switch spec.id {
+        case "userland": return userlandState
+        case "pytorch":  return torchState
+        default:         return llamaState   // llama 兜底
+        }
+    }
+
+    /// spec → 组件卡状态（写）
+    private func setComponentState(_ spec: ComponentSpec, _ st: NetworkUpdateState) {
+        switch spec.id {
+        case "userland": userlandState = st
+        case "pytorch":  torchState = st
+        default:         llamaState = st
+        }
+    }
+
+    /// spec → 槽位通道（组件 id 必须都在 Kind 的组件映射里）
+    private func componentKind(_ spec: ComponentSpec) -> DriverInstallCenter.Kind {
+        DriverInstallCenter.Kind.from(componentId: spec.id) ?? .llama
+    }
 
     var body: some View {
         ScrollView {
@@ -96,8 +127,11 @@ struct DriversView: View {
                 nvidiaHeroCard
                 // 网卡：二合一包更新
                 networkUpdateCard
-                // 组件编组：两张组件卡（各自独立 release 发版）
+                // 组件编组：三张组件卡（各自独立 release 发版）；
+                // userland 是 CUDA 底座（llama/pytorch 链接它），排第一（2026-12-14 用户定）
                 GroupTitle(text: "组件")
+                componentCard(for: ComponentUpdate.userland, state: userlandState,
+                       phase: userlandPhase, log: userlandLog)
                 componentCard(for: ComponentUpdate.llama, state: llamaState,
                        phase: llamaPhase, log: llamaLog)
                 componentCard(for: ComponentUpdate.pytorch, state: torchState,
@@ -111,11 +145,15 @@ struct DriversView: View {
         .onChange(of: installPhase) { _, new in
             guard case .succeeded = new else { return }
             nvidiaState = NvidiaUpdate.stateFromCache()   // 卸载干净时它自己会给 .notInstalled
+            userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
             llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
             torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
         }
         .onChange(of: networkPhase) { _, new in
             if case .succeeded = new { refreshNetwork() }
+        }
+        .onChange(of: userlandPhase) { _, new in
+            if case .succeeded = new { userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland) }
         }
         .onChange(of: llamaPhase) { _, new in
             if case .succeeded = new { llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama) }
@@ -144,6 +182,13 @@ struct DriversView: View {
         } message: {
             Text("将以管理员权限删除 \(ComponentUpdate.pytorch.installRootPath) 整个目录。卸载后 PyTorch 计算环境不可用，需要时重新安装即可恢复。")
         }
+        .confirmationDialog("确认卸载 \(ComponentUpdate.userland.title) 组件？", isPresented: $showUserlandUninstallConfirm,
+                            titleVisibility: .visible) {
+            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.userland) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("userland 是 CUDA 底座：将以管理员权限删除 \(ComponentUpdate.userland.installRootPath) 整个目录，已安装的 llama / pytorch 链接的 CUDA 库会一并失效，AI 计算环境不可用；重新安装 userland（必要时连同 llama / pytorch 重装）即可恢复。")
+        }
         // 2026-12-13：pytorch 包是 cp313 构建，本机没有 Python 3.13 时包内安装器
         // 会静默下载 python.org 官方 3.13.16（约 67MB）装进系统——先弹窗征得同意
         .confirmationDialog("未检测到 Python 3.13", isPresented: $showPythonInstallConfirm,
@@ -158,6 +203,7 @@ struct DriversView: View {
     private func refresh() {
         refreshNvidia()
         refreshNetwork()
+        userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
         llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
         torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
         // 2026-11-14（用户要求）：去掉每 6 小时自动检查更新机制 ——
@@ -200,17 +246,15 @@ struct DriversView: View {
     /// 组件独立检查更新（2026-12-13 三独立发版定案）：查组件自己的 release，
     /// 与驱动检查互不联动
     private func checkComponentNow(_ spec: ComponentSpec) {
-        if spec.id == "pytorch" { torchState = .checking } else { llamaState = .checking }
+        setComponentState(spec, .checking)
         ComponentReleaseStore.fetchLatest(spec) { result in
             switch result {
             case .success:
-                let st = ComponentUpdate.stateFromCache(spec)
-                if spec.id == "pytorch" { torchState = st } else { llamaState = st }
+                self.setComponentState(spec, ComponentUpdate.stateFromCache(spec))
             case .failure(let error):
-                let failed = NetworkUpdateState.failed(
+                self.setComponentState(spec, .failed(
                     installed: ComponentUpdate.installedVersion(spec) ?? "—",
-                    message: error.localizedDescription)
-                if spec.id == "pytorch" { torchState = failed } else { llamaState = failed }
+                    message: error.localizedDescription))
             }
         }
     }
@@ -628,38 +672,22 @@ struct DriversView: View {
     }
 
     private func runComponentInstall(_ spec: ComponentSpec, tag: String) {
-        if spec.id == "pytorch" {
-            center.pytorch = DriverInstallCenter.fresh(phase: .downloading(progress: 0))
-            ComponentInstaller.install(spec, tag: tag) { p in
-                center.pytorch.phase = p
-            } onLog: { line in
-                center.pytorch.log = line
-            }
-        } else {
-            center.llama = DriverInstallCenter.fresh(phase: .downloading(progress: 0))
-            ComponentInstaller.install(spec, tag: tag) { p in
-                center.llama.phase = p
-            } onLog: { line in
-                center.llama.log = line
-            }
+        let kind = componentKind(spec)
+        center.begin(kind, fresh: DriverInstallCenter.fresh(phase: .downloading(progress: 0)))
+        ComponentInstaller.install(spec, tag: tag) { p in
+            center.update(kind, phase: p)
+        } onLog: { line in
+            center.update(kind, log: line)
         }
     }
 
     private func runComponentUninstall(_ spec: ComponentSpec) {
-        if spec.id == "pytorch" {
-            center.pytorch = DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true)
-            ComponentInstaller.uninstall(spec) { p in
-                center.pytorch.phase = p
-            } onLog: { line in
-                center.pytorch.log = line
-            }
-        } else {
-            center.llama = DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true)
-            ComponentInstaller.uninstall(spec) { p in
-                center.llama.phase = p
-            } onLog: { line in
-                center.llama.log = line
-            }
+        let kind = componentKind(spec)
+        center.begin(kind, fresh: DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true))
+        ComponentInstaller.uninstall(spec) { p in
+            center.update(kind, phase: p)
+        } onLog: { line in
+            center.update(kind, log: line)
         }
     }
 
@@ -826,7 +854,7 @@ struct DriversView: View {
         }
     }
 
-    /// 组件卡图标：llama / pytorch 各用官方品牌 logo，未知组件走通用符号（2026-12-13 用户定）
+    /// 组件卡图标：llama / pytorch / userland 各用品牌 logo，未知组件走通用符号（2026-12-13 用户定）
     @ViewBuilder
     private func componentIcon(for spec: ComponentSpec) -> some View {
         if spec.id == "pytorch", let logo = PyTorchBrandIcon.image {
@@ -836,6 +864,13 @@ struct DriversView: View {
                 .frame(width: 36, height: 36)
                 .padding(.top, 2)
         } else if spec.id == "llama", let logo = LlamaBrandIcon.image {
+            Image(nsImage: logo)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 36, height: 36)
+                .padding(.top, 2)
+        } else if spec.id == "userland", let logo = NvidiaBrandIcon.image {
+            // CUDA 用户态底座（2026-12-14 用户定）：用库里的 NVIDIA 图标
             Image(nsImage: logo)
                 .resizable()
                 .interpolation(.high)
@@ -896,8 +931,11 @@ struct DriversView: View {
                 .disabled(state.isChecking)
                 Divider()
                 Button("卸载组件…", role: .destructive) {
-                    if spec.id == "pytorch" { showTorchUninstallConfirm = true }
-                    else { showLlamaUninstallConfirm = true }
+                    switch spec.id {
+                    case "pytorch":  showTorchUninstallConfirm = true
+                    case "userland": showUserlandUninstallConfirm = true
+                    default:         showLlamaUninstallConfirm = true
+                    }
                 }
             } label: {
                 Text("重新安装")
