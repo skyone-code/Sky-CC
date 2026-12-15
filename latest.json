@@ -1,12 +1,12 @@
 {
-    "tag": "3.3.3",
-    "version": "3.3.3",
-    "dmg_name": "Sky CC-3.3.3-LAPQC71x.dmg",
-    "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.3/Sky%20CC-3.3.3-LAPQC71x.dmg",
-    "pkg_name": "Sky CC-3.3.3-LAPQC71x.pkg",
-    "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.3/Sky%20CC-3.3.3-LAPQC71x.pkg",
-    "size": 9246255,
-    "sha256": "42d619e6f8e35abe4ed329d3dadee1276df2195f0221b4840b54d388af8f3dbd",
-    "published_at": "2026-12-12T02:17:40+08:00",
-    "notes": "3.3.3 · 2026-12-12\n\n新增\n- 体检中心新增「无线生态」卡：Wi-Fi 驱动与链路、蓝牙固件、AWDL、隔空投送、接力/连续互通前提一站检测，网卡型号由系统 PCI ID 自动解析\n- 驱动页合并为「驱动组件」：NVIDIA 驱动与网卡驱动状态卡移入体检中心，新增「组件」分组承载 Hackintosh-cuda-llama-ai 可选包\n- NVDEC 卡升级为真机实测：H.264/HEVC 编解码以真实码流往返验证，VP9 与 VP8 / MPEG2 / VC1 逐格式实测，不再只看解码插件在位\n- 检查更新缓存 1 分钟过期：超过 1 分钟再点检查即重新拉取，同版本资产补传或变更最多 1 分钟可见\n- 组件卡新增卸载：管理员授权删除整个组件目录，卸载后重新安装即可恢复\n\n修复\n- 体检卡片展开明细改为在当前格内展开，不再全部堆在卡片底部、其他格子居中错位\n- 组件更新只认 release 资产里的 Hackintosh-cuda 包：资产缺失时如实提示本次发版不含组件包，不再误报有更新\n- Gitee / GitHub 一侧资产信息缺失时自动从另一侧补齐（Gitee 附件索引偶尔延迟）\n\n更新\n- 驱动组件页 UI 视觉调整"
+  "tag": "3.3.4",
+  "version": "3.3.4",
+  "dmg_name": "Sky CC-3.3.4-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.4/Sky%20CC-3.3.4-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-3.3.4-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/3.3.4/Sky%20CC-3.3.4-LAPQC71x.pkg",
+  "size": 9320038,
+  "sha256": "c08ca14929299b63296c045da1bf22a2c9eb245f6751d3c64baf5c726f58d33c",
+  "published_at": "2026-12-16T04:07:10+08:00",
+  "notes": "3.3.4 · 2026-12-16\n\n新增\n- 玻璃皮肤：macOS 26 Liquid Glass 质感，底座真玻璃透桌面，侧边栏与卡片挂系统玻璃；与自定义背景可同时使用（背景图留底座，玻璃效果叠在图上）\n- CUDA 剥离为独立组件：新增 userland 组件卡，独立安装 / 卸载 / 更新，不再随 NVIDIA 驱动发版\n\n修复\n- 已安装的组件检测不到：新组件包版本号格式变更导致识别失败，历史三种格式均已兼容\n- 玻璃皮肤与自定义背景冲突：设置自定义背景后玻璃开关完全失效，现已解除互斥\n\n更新\n- CUDA 体检改为组件口径：未安装 CUDA 组件时直接提示并引导安装，已安装则附组件版本继续检测\n- 玻璃档位换为清晰玻璃（clear）：玻璃后的内容清晰可见、仅边缘带高光，不再是磨砂观感；文字可读性取决于背景图的清淡程度\n\n安装注意：玻璃皮肤相关特性仅在 macOS 26 及以上生效，旧系统外观保持不变"
 }
