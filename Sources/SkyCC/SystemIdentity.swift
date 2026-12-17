@@ -289,9 +289,6 @@ struct SystemIdentitySection: View {
             }
         }
         .padding(.vertical, 7)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
-        }
     }
 
     // MARK: 取值

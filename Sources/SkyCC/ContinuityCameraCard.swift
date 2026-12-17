@@ -54,7 +54,7 @@ struct ContinuityCameraSection: View {
                 }
                 Spacer(minLength: 4)
                 Toggle("", isOn: Binding(get: { ccOn }, set: { setMode($0) }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(SkyMSLookSwitchStyle())
                     .disabled(ccBusy || ccInfo["dylibPresent"] as? Bool == false)
             }
 

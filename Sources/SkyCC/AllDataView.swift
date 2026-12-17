@@ -184,7 +184,7 @@ struct AllDataView: View {
             }
             Divider().frame(height: 16)
             Toggle("原始 JSON", isOn: $showRawJSON)
-                .toggleStyle(.switch)
+                .toggleStyle(SkyMSLookSwitchStyle())
                 .controlSize(.small)
                 .font(.system(size: 11.5))
             Button {

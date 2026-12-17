@@ -200,7 +200,7 @@ struct MenuBarToggleRow: View {
             }
             Spacer(minLength: 6)
             Toggle("", isOn: $on)
-                .toggleStyle(.switch)
+                .toggleStyle(SkyMSLookSwitchStyle())
                 .labelsHidden()
                 .controlSize(.small)
                 .onChange(of: on) { _, _ in

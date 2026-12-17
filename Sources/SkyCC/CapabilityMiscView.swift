@@ -100,10 +100,15 @@ struct MiscView: View {
 
     private var aboutCard: some View {
         let os = BackendService.dict(store.overview, "os")
-        return Card(title: "版本") {
+        return Card(title: "版本", trailing: {
+            Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
+                updater.check(silent: false)
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(updater.checkingUpdate || updater.updatePhase != .idle)
+        }) {
             VStack(spacing: 0) {
-                // 头部：横版 lockup 在左（44，不撑高版本卡），
-                // 版本号 + 检查更新按钮上下摆右对齐（同一行）
+                // 头部：横版 lockup 在左（44），版本号右对齐；检查更新已挪到卡片标题栏右侧
                 HStack(spacing: 12) {
                     if let logo = Self.logoComboHorizontal {
                         Image(nsImage: logo)
@@ -113,21 +118,12 @@ struct MiscView: View {
                             .frame(height: 44)
                     }
                     Spacer(minLength: 8)
-                    VStack(alignment: .trailing, spacing: 7) {
-                        Text("版本 \(AppVersion.short) (Build \(AppVersion.build))")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.txt)
-                            .monospacedDigit()
-                        Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
-                            updater.check(silent: false)
-                        }
-                        .buttonStyle(SkyMSLookPrimaryButtonStyle())
-                        .tint(Theme.blue)
-                        .controlSize(.small)
-                        .disabled(updater.checkingUpdate || updater.updatePhase != .idle)
-                    }
+                    Text("版本 \(AppVersion.short) (Build \(AppVersion.build))")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                        .monospacedDigit()
                 }
-                .padding(.bottom, 12)
+                .padding(.bottom, 8)
                 KVRow(key: "硬件后端", value: "SkyCC/1.0 · \(AppVersion.backend)")
                 KVRow(key: "运行系统", value: "\(BackendService.string(os, "name") ?? "macOS") \(BackendService.string(os, "version") ?? "—") (\(BackendService.string(os, "build") ?? "—"))")
                 KVRow(key: "机型", value: RealModel.displayName(overview: store.overview))
@@ -260,7 +256,7 @@ private struct MenuBarIconStylePicker: View {
                     Toggle("玻璃效果", isOn: Binding(
                         get: { skin.glassOn },
                         set: { skin.setGlassEffect($0) }))
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .help("开启后窗口透出桌面模糊、卡片更透，染色跟随所选颜色；关闭后页面为所选颜色实心底。铺了自定义背景图时玻璃暂停生效。")
                 }
 
@@ -280,7 +276,7 @@ private struct MenuBarIconStylePicker: View {
                             get: { launchAtLogin },
                             set: { on in launchAtLogin = on; applyAutostart() }
                         ))
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .labelsHidden()
                     }
 

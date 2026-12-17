@@ -654,9 +654,6 @@ struct KVRow: View {
         }
         .frame(minHeight: 28)
         .padding(.vertical, 3)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
-        }
     }
 }
 

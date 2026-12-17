@@ -61,7 +61,7 @@ struct MiscToggleRow: View {
             Toggle("", isOn: Binding(
                 get: { on },
                 set: { v in on = v; action() }))
-            .toggleStyle(.switch)
+            .toggleStyle(SkyMSLookSwitchStyle())
             .tint(Theme.blue)
             .labelsHidden()
         }

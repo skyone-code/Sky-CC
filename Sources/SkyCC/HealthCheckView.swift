@@ -149,45 +149,35 @@ struct HealthCheckView: View {
     private var headerButtons: some View {
         HStack(spacing: 8) {
             Button {
+                exportReport()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("导出报告")
+                }
+            }
+            .buttonStyle(SkyMSLookSecondaryButtonStyle())
+            .disabled(engine.running || engine.cards.allSatisfy { $0.items.allSatisfy { $0.state == .pending } })
+            .help("导出纯文本报告（含机器标识与逐项结果），方便贴群求助")
+
+            Button {
                 expanded = []
                 engine.startRun()
             } label: {
                 HStack(spacing: 6) {
                     if engine.running {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(.small).tint(.white)
                     } else {
                         Image(systemName: "stethoscope")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     Text(engine.running ? "体检中…" : "开始体检")
-                        .font(.system(size: 12, weight: .medium))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .foregroundStyle(Theme.blue)
-                .background(Theme.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.blue.opacity(0.35), lineWidth: 0.8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .disabled(engine.running)
             .help("跑一轮三线体检（VT 探测 + NVDEC 会话 + CUDA 四层）")
-
-            Button {
-                exportReport()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text("导出报告").font(.system(size: 12))
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .foregroundStyle(Theme.dim)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 0.8))
-            }
-            .buttonStyle(.plain)
-            .disabled(engine.running || engine.cards.allSatisfy { $0.items.allSatisfy { $0.state == .pending } })
-            .help("导出纯文本报告（含机器标识与逐项结果），方便贴群求助")
         }
     }
 

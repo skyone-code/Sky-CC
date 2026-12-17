@@ -63,7 +63,7 @@ struct GpuRouteSection: View {
                 }
                 Spacer(minLength: 4)
                 Toggle("", isOn: Binding(get: { gpuOn }, set: { setGpuMode($0) }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(SkyMSLookSwitchStyle())
                     .disabled(gpuBusy || gpuInfo["dylibPresent"] as? Bool == false)
             }
 

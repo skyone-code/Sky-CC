@@ -658,7 +658,7 @@ struct MenuBarView: View {
                     Text("启用显卡路由").font(.system(size: 11.5))
                     Spacer(minLength: 4)
                     Toggle("", isOn: Binding(get: { gpuOn }, set: { setGpuMode($0) }))
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .controlSize(.mini)
                         .labelsHidden()
                         .disabled(gpuBusy || gpuUnavailable)
@@ -674,7 +674,7 @@ struct MenuBarView: View {
                     Text("基准模式").font(.system(size: 11.5))
                     Spacer(minLength: 4)
                     Toggle("", isOn: benchmarkBinding)
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .controlSize(.mini)
                         .labelsHidden()
                 }

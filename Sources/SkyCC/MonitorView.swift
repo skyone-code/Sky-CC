@@ -1196,8 +1196,8 @@ struct MonitorView: View {
                     // 2026-11-18（最小宽排查）：固定 190 是概览页挤爆的第二元凶 ——
                     // 改成 130–190 弹性宽，窗口窄时环跟着缩（batteryRing 内部本来
                     // 就按 min(宽,高) 取直径，无需改）。
-                    batteryRing(pct)
-                        .frame(minWidth: 130, maxWidth: 190)
+                    batteryVertical(pct)
+                        .frame(minWidth: 96, maxWidth: 126)
                     VStack(spacing: 0) {
                         TightRow(label: "电压", value: String(format: "%.2f V",
                                  Double(BackendService.int(store.battery, "voltage_mv") ?? 0) / 1000))
@@ -1223,35 +1223,56 @@ struct MonitorView: View {
         }
     }
 
-    /// 电池环：直径 = min(给定宽度, 行高)，所以右侧列表长多高、环就多高。
-    /// （2026-11-18 用户定案：电池环的尺寸是对的，作为风扇环的对齐基准，不动。）
-    private func batteryRing(_ pct: Double) -> some View {
-        GeometryReader { geo in
-            let side = max(72, min(geo.size.width, geo.size.height))
-            let scale = side / 110
+    /// 竖状电池：SkyMS 标准仪表，直观表达剩余电量。
+    private func batteryVertical(_ pct: Double) -> some View {
+        let ratio = min(max(pct, 0), 100) / 100
+        let color: Color = pct > 20 ? Theme.green : Theme.red
+        return VStack(spacing: 6) {
+            // 电池正极帽
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Color.primary.opacity(0.16))
+                .frame(width: 22, height: 6)
+            // 电池主体
             ZStack {
-                Circle().stroke(Theme.barBg, lineWidth: 9 * scale)
-                Circle()
-                    .trim(from: 0, to: CGFloat(min(max(pct, 0), 100) / 100))
-                    .stroke(pct > 20 ? Theme.green : Theme.red,
-                            style: StrokeStyle(lineWidth: 9 * scale, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.4), value: pct)
-                VStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1.2)
+                GeometryReader { geo in
+                    let avail = max(8, geo.size.height - 12)
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [color.opacity(0.98), color.opacity(0.62)],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                            )
+                            .frame(height: max(6, avail * ratio))
+                            .shadow(color: color.opacity(0.22), radius: 6, x: 0, y: 2)
+                    }
+                    .padding(6)
+                }
+                VStack(spacing: 1) {
                     Text("\(Int(pct))")
-                        .font(.system(size: 27 * scale, weight: .semibold, design: .rounded))
+                        .font(.system(size: 21, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.txt)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
                     Text("%")
-                        .font(.system(size: 9.5 * scale))
+                        .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.dim2)
                 }
             }
-            .frame(width: side, height: side)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: 68, height: 168)
+            .animation(.easeOut(duration: 0.35), value: pct)
+            Text("当前电量")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.dim2)
         }
+        .frame(maxWidth: .infinity)
+    
+
     }
 }
 

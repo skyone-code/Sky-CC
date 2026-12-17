@@ -117,3 +117,56 @@ struct SkyMSSectionLabel: View {
         }
     }
 }
+
+
+// MARK: - 统一开关（开：蓝紫渐变；关：中性轻底）
+
+struct SkyMSLookSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { configuration.isOn.toggle() }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn
+                              ? AnyShapeStyle(SkyCCMTheme.accentGradient)
+                              : AnyShapeStyle(Color.primary.opacity(0.11)))
+                    Capsule()
+                        .strokeBorder(configuration.isOn ? Color.white.opacity(0.26) : Color.primary.opacity(0.08), lineWidth: 0.8)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 16, height: 16)
+                        .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
+                        .padding(2)
+                }
+                .frame(width: 38, height: 20)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+struct SkyMSLookSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.10 : 0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}

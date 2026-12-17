@@ -233,7 +233,7 @@ struct ControlView: View {
                     }
                     Spacer(minLength: 4)
                     Toggle("", isOn: benchmarkBinding)
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .tint(Theme.amber)
                         .labelsHidden()
                 }
@@ -253,7 +253,7 @@ struct ControlView: View {
                     }
                     Spacer(minLength: 4)
                     Toggle("", isOn: passiveCoolingBinding)
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .tint(Theme.blue)
                         .labelsHidden()
                 }
@@ -310,12 +310,9 @@ struct ControlView: View {
                                         Image(systemName: "checkmark.circle.fill").font(.system(size: 12))
                                         Text("确定应用").font(.system(size: 12.5, weight: .semibold))
                                     }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 15).padding(.vertical, 7)
-                                    .background(Theme.blue, in: Capsule())
-                                    .opacity(levelDirty ? 1 : 0.55)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SkyMSLookPrimaryButtonStyle())
+                                .disabled(!levelDirty)
                                 Text(levelDirty ? "有未应用的档位修改" : "滑条只是草稿，点「确定应用」才写 EC")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(levelDirty ? Theme.amber : Theme.dim2)
@@ -486,9 +483,9 @@ struct ControlView: View {
             perfSegment("节能", 0x33, Theme.green)
         }
         .padding(4)
-        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .strokeBorder(Theme.line, lineWidth: 1))
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 
     private func perfSegment(_ title: String, _ code: Int, _ tint: Color) -> some View {
@@ -508,7 +505,7 @@ struct ControlView: View {
                 .frame(height: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(active ? tint : Color.clear)
+                        .fill(active ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.clear))
                 )
         }
         .buttonStyle(.plain)

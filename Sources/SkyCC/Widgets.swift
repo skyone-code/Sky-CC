@@ -35,23 +35,25 @@ struct LiveBadge: View {
     var updatedAt: Date?
     var ms: Int
 
+    private var dotColor: Color { connected ? Theme.green : Theme.red }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(connected ? Theme.green : Theme.red)
-                .frame(width: 7, height: 7)
+        HStack(spacing: 7) {
+            ZStack {
+                Circle().fill(dotColor.opacity(0.15)).frame(width: 16, height: 16)
+                Circle().fill(dotColor).frame(width: 6.5, height: 6.5)
+            }
             Text(connected ? "实时" : "未连接")
-                .font(.system(size: 11.5))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(connected ? Theme.dim : Theme.red)
             if ms > 0 {
+                Text("·").font(.system(size: 11)).foregroundStyle(Theme.dim2.opacity(0.7))
                 Text("\(ms) ms")
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.dim2)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Theme.barBg, in: Capsule())
             }
             if let updatedAt {
+                Text("·").font(.system(size: 11)).foregroundStyle(Theme.dim2.opacity(0.7))
                 Text(updatedAt, style: .time)
                     .font(.system(size: 10.5).monospacedDigit())
                     .foregroundStyle(Theme.dim2)
@@ -59,8 +61,8 @@ struct LiveBadge: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.58), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
+        .background(Color.primary.opacity(0.04), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 }
 

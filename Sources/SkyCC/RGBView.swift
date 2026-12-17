@@ -294,7 +294,7 @@ struct RGBView: View {
                 }
                 Spacer(minLength: 4)
                 Toggle("", isOn: kbOnBinding)
-                    .toggleStyle(.switch)
+                    .toggleStyle(SkyMSLookSwitchStyle())
                     .tint(Theme.blue)
                     .labelsHidden()
                     .disabled(!rgbAvailable)
@@ -927,7 +927,7 @@ struct RGBView: View {
                     }
                     Spacer(minLength: 4)
                     Toggle("", isOn: lbOnBinding)
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .tint(Theme.blue)
                         .labelsHidden()
                 }
@@ -956,7 +956,7 @@ struct RGBView: View {
                     }
                     Spacer(minLength: 4)
                     Toggle("", isOn: lbBreathingBinding)
-                        .toggleStyle(.switch)
+                        .toggleStyle(SkyMSLookSwitchStyle())
                         .tint(Theme.blue)
                         .labelsHidden()
                         .disabled(lbMode == "off")
@@ -1022,7 +1022,7 @@ struct RGBView: View {
                     Toggle("", isOn: Binding(
                         get: { apPresent },
                         set: { v in apPresent = v; Task { await setAPBeat(v) } }))
-                    .toggleStyle(.switch)
+                    .toggleStyle(SkyMSLookSwitchStyle())
                     .labelsHidden()
                     .tint(Theme.blue)
                     .disabled(!backend.kextLoaded)
