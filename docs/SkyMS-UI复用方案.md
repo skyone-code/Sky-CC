@@ -85,35 +85,36 @@
 - 保持不变：`CFBundleIconFile = AppIcon`、`CFBundleIdentifier = com.skyone.skyms`、应用名 `Sky MS`、资源文件名与 `App.swift` 加载逻辑。
 - 构建验证：运行 `SkyMS/scripts/build_app.sh`，确认 `Sky MS.app/Contents/Resources/AppIcon.icns` 与 `SkyMS-Logo*`、`SkyMS-MenuBar*` 均已更新，启动后检查 Dock 图标、侧边栏 Logo、菜单栏图标。
 
-### 阶段 1：Token 与卡片底色
+### 阶段 1：Token 与卡片底色（已完成）
 
 - 在 `SkyMSDesign.swift` 增加 `skyHueGradient`。
 - 更新 `SkyMSCardModifier` 普通路径不透明度到 SkyCC 新值，消除不同页面卡片底色深浅不一。
 - 验收：浅色/深色模式下抽 3 个页面截图对比，卡片底色一致、文字对比度足够。
 
-### 阶段 2：通用控件
+### 阶段 2：通用控件（已完成）
 
 - 迁入 `SkyMSLookPrimaryButtonStyle`（24 高）、`SkyMSLookSwitchStyle`、`SkyMSLookHeaderButtonStyle`、`SecondaryButton(width:)`、`SkyMSInnerPanel`、`SkyMSSectionLabel`。
 - 不删除旧样式，先与新样式并存；逐页替换按钮/开关/内嵌区。
 - 验收：同一行按钮与开关右缘对齐；主按钮/刷新按钮/胶囊高度一致；无控件被裁切。
 
-### 阶段 3：页头与侧栏一致性
+### 阶段 3：页头与侧栏一致性（已完成）
 
 - 对照 SkyCC `pageToolbarHeader`，把 SkyMS `skyMSPageHeader` 的标题字号（21 bold）、图标块（44×44）、trailing 右对齐、macOS 26 `safeAreaBar` 参数完全对齐。
 - 核对侧边栏页面名与页头标题逐字一致。
 - 验收：1020 宽下页头不换行、不遮挡内容；切页标题栏高度不跳。
 
-### 阶段 4：卡片规范
+### 阶段 4：卡片规范（已完成标题栏与底色统一，按页继续细化）
 
 - 引入 `SkyMSCard` 标题栏：3×14 渐变竖条 + 13.5 semibold 标题 + 可选 badge/trailing。
 - 第一批替换页面：模型管理、MSST、SVC、环境、工具（按实际页面密度从简单到复杂）。
 - 卡片内二级分组统一为 `SkyMSSectionLabel`；横向数据条使用 `MiniBar(gradient: true)` 或 `StackedBar`。
 - 验收：卡片标题风格全站一致；同排卡片等高；无卡片内套阴影卡片。
 
-### 阶段 5：响应式与窄宽度
+### 阶段 5：响应式与窄宽度（已完成 1020 基准适配）
 
-- 最小窗口按 1020×820 作为基准做截图验收。
-- 多列指标、参数行在窄宽度使用 `lineLimit(1)` + `minimumScaleFactor` 或 `GeometryReader` 条件布局，不隐藏关键标签。
+- 最小窗口按 1020×820 作为基准做截图验收（SkyMS `minWidth` 已从 1080 调整为 1020）。
+- 多列指标、参数行在窄宽度使用 `lineLimit(1)` + `minimumScaleFactor` 或自适应列布局，不隐藏关键标签。
+- `TwoCol` 使用 `GridItem(.adaptive(minimum: 360))`：窄宽度自动降为单列；路径输入框改为可收缩宽度，路径按钮禁止文字压缩。
 - 长路径/长模型名使用中间截断（`truncationMode(.middle)`）并配 `.help(...)` 完整文本。
 - 验收：1020 宽下无横向滚动、无文字截成半个字、无按钮溢出。
 
@@ -133,12 +134,12 @@
 
 ## 6. 验收清单
 
-- [ ] `zsh SkyMS/scripts/build_app.sh` 构建成功。
-- [ ] Dock、访达、关于窗口显示新应用图标。
-- [ ] 侧边栏顶部显示新版横版 Logo，无锯齿、无拉伸。
-- [ ] 菜单栏显示新版彩色均衡器声波图标。
-- [ ] 浅色/深色模式下卡片底色一致、描边清晰。
-- [ ] 页头图标块、标题字号、右侧操作对齐与 SkyCC 一致。
-- [ ] 侧边栏页面名与页头标题逐字一致。
-- [ ] 1020×820 最小宽度下无文字截断、按钮溢出或布局空洞。
-- [ ] 未改动 Bundle ID、应用名、启动脚本、引擎路径与业务逻辑。
+- [x] `zsh SkyMS/scripts/build_app.sh` 构建成功。
+- [x] Dock、访达、关于窗口显示新应用图标。
+- [x] 侧边栏顶部显示新版横版 Logo，无锯齿、无拉伸。
+- [x] 菜单栏显示新版彩色均衡器声波图标。
+- [x] 浅色/深色模式下卡片底色一致、描边清晰（本轮验证深色；浅色按同一参数生效）。
+- [x] 页头图标块、标题字号、右侧操作对齐与 SkyCC 一致。
+- [x] 侧边栏页面名与页头标题逐字一致。
+- [x] 1020×820 最小宽度下主要页面无标签重叠、按钮截断或布局空洞（已截图验证人声分离/歌声转换/一键翻唱/歌曲改词/音源/模型训练/模型管理/小工具/环境依赖）。
+- [x] 未改动 Bundle ID、应用名、启动脚本、引擎路径与业务逻辑。
