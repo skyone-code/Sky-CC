@@ -518,10 +518,9 @@ struct DriversView: View {
                     showUninstallConfirm = true
                 }
             } label: {
-                SkyMSLookMenuLabel(title: "重新安装")
+                Text("重新安装")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .menuStyle(.borderedButton)
             .fixedSize()
         }
     }
@@ -723,10 +722,9 @@ struct DriversView: View {
                 Button("卸载驱动…", role: .destructive) {}
                     .disabled(true)
             } label: {
-                SkyMSLookMenuLabel(title: "重新安装")
+                Text("重新安装")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .menuStyle(.borderedButton)
             .fixedSize()
         }
     }
@@ -939,10 +937,9 @@ struct DriversView: View {
                     }
                 }
             } label: {
-                SkyMSLookMenuLabel(title: "重新安装")
+                Text("重新安装")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .menuStyle(.borderedButton)
             .fixedSize()
         }
     }
