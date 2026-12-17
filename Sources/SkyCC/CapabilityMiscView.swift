@@ -196,7 +196,7 @@ private struct MenuBarIconStylePicker: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .skyMSInnerPanel(radius: 10)
     }
 
     // 2026-10-17：从「Sky CC开机启动.app」（AppleScript toggle + autostart.sh

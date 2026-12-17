@@ -379,7 +379,7 @@ struct DriversView: View {
                         .frame(width: 20, height: 18)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SkyMSLookHeaderButtonStyle())
                     .disabled(nvidiaState.isChecking || installPhase.isBusy)
                     .help("检查更新")
                 }
@@ -518,9 +518,10 @@ struct DriversView: View {
                     showUninstallConfirm = true
                 }
             } label: {
-                Text("重新安装")
+                SkyMSLookMenuLabel(title: "重新安装")
             }
-            .menuStyle(.borderedButton)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
         }
     }
@@ -562,7 +563,7 @@ struct DriversView: View {
                                 .frame(width: 20, height: 18)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(SkyMSLookHeaderButtonStyle())
                             .disabled(networkState.isChecking || networkPhase.isBusy)
                             .help("检查更新")
                         }
@@ -707,17 +708,26 @@ struct DriversView: View {
             .disabled(networkPhase.isBusy)
         }
 
-        // 重新安装：只有通过 App 装过一次（installedTag 有记录）才出现
+        // 重新安装 / 卸载：只有通过 App 装过一次（installedTag 有记录）才出现；
+        // 网卡二合一包不支持单独卸载，菜单项置灰保持与 NVIDIA/组件菜单一致
         if NetworkUpdate.installedTag != nil, !networkPhase.isBusy {
-            Button("重新安装") {
-                if let tag = networkState.latestVersion ?? networkRelease?.tag {
-                    runNetworkInstall(tag: tag)
-                } else {
-                    checkNetworkNow()
+            Menu {
+                Button("重新安装") {
+                    if let tag = networkState.latestVersion ?? networkRelease?.tag {
+                        runNetworkInstall(tag: tag)
+                    } else {
+                        checkNetworkNow()
+                    }
                 }
+                Divider()
+                Button("卸载驱动…", role: .destructive) {}
+                    .disabled(true)
+            } label: {
+                SkyMSLookMenuLabel(title: "重新安装")
             }
-            .buttonStyle(.bordered)
-            .disabled(networkPhase.isBusy)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
         }
     }
 
@@ -754,7 +764,7 @@ struct DriversView: View {
                                 .frame(width: 20, height: 18)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(SkyMSLookHeaderButtonStyle())
                             .disabled(state.isChecking || phase.isBusy)
                             .help("检查更新")
                         }
@@ -929,9 +939,10 @@ struct DriversView: View {
                     }
                 }
             } label: {
-                Text("重新安装")
+                SkyMSLookMenuLabel(title: "重新安装")
             }
-            .menuStyle(.borderedButton)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
         }
     }

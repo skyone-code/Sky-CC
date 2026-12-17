@@ -144,9 +144,7 @@ struct GpuRouteSection: View {
                     }
                 }
             }
-            .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Theme.line, lineWidth: 1))
+            .skyMSInnerPanel(radius: 9)
         }
         // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
         .task { await refreshGpu() }
@@ -236,10 +234,7 @@ struct GpuRouteSection: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(selectedInclude == nil ? Theme.dim2 : Theme.red)
                     .frame(width: 22, height: 20)
-                    .background(Theme.panel2,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Theme.line, lineWidth: 0.8))
+                    .skyMSInnerPanel(radius: 6)
             }
             .buttonStyle(.plain)
             .disabled(selectedInclude == nil)

@@ -329,10 +329,10 @@ struct RGBView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(Theme.dim)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 1))
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
 
@@ -428,15 +428,15 @@ struct RGBView: View {
                     effectDirty = true
                 } label: {
                     Text(eff.1)
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? .white : Theme.dim)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(active ? Theme.purple : Theme.panel2))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(active ? Theme.purple : Theme.line))
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(active ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.04))))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(active ? Color.white.opacity(0.24) : Color.primary.opacity(0.07), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
             }
@@ -449,16 +449,13 @@ struct RGBView: View {
         Button {
             Task { await applyEffectConfirmed() }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 12))
-                Text("应用").font(.system(size: 12.5, weight: .semibold))
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                Text("应用")
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .background(Theme.purple, in: Capsule())
-            .opacity(effectDirty ? 1 : 0.55)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SkyMSLookPrimaryButtonStyle())
+        .opacity(effectDirty ? 1 : 0.5)
     }
 
     /// 键盘灯总开关（2026-11-18 定案）：
@@ -564,11 +561,9 @@ struct RGBView: View {
                         ColorPicker("", selection: $palette[i], supportsOpacity: false)
                             .labelsHidden()
                             .onChange(of: palette[i]) { _, _ in effectDirty = true }
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 8)
                             .frame(maxWidth: .infinity)
-                            .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Theme.line, lineWidth: 1))
+                            .skyMSInnerPanel(radius: 9)
                     }
                 }
             }

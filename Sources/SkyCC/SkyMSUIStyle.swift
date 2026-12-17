@@ -31,27 +31,27 @@ struct SkyMSLookPrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(SkyCCMTheme.accentGradient)
                     .opacity(isEnabled ? 1 : 0.42)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.40), Color.white.opacity(0.05)],
+                            colors: [Color.white.opacity(0.34), Color.white.opacity(0.04)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
                         lineWidth: 0.7
                     )
             )
-            .shadow(color: SkyCCMTheme.accent.opacity(isEnabled ? 0.30 : 0), radius: 6, x: 0, y: 2)
+            .shadow(color: SkyCCMTheme.accent.opacity(isEnabled ? 0.22 : 0), radius: 4, x: 0, y: 1)
             .opacity(configuration.isPressed ? 0.82 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -155,18 +155,92 @@ struct SkyMSLookSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.10 : 0.055))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
             )
             .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+
+// MARK: - 紧凑次级/图标按钮（不抢主按钮，统一中性浅底）
+
+struct SkyMSLookCompactButtonStyle: ButtonStyle {
+    var active: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(active ? Color.white : Color.primary.opacity(0.86))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(active
+                          ? AnyShapeStyle(SkyCCMTheme.accentGradient)
+                          : AnyShapeStyle(Color.primary.opacity(configuration.isPressed ? 0.11 : 0.055)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(active ? Color.white.opacity(0.24) : Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+
+// MARK: - 卡片标题栏图标按钮（与 Chip 同高 20）
+
+struct SkyMSLookHeaderButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.primary.opacity(configuration.isPressed ? 0.95 : 0.72))
+            .frame(width: 22, height: 20)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.11 : 0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .opacity(isEnabled ? 1 : 0.4)
+    }
+}
+
+// MARK: - 菜单按钮（与主/次按钮同高 24）
+
+struct SkyMSLookMenuLabel: View {
+    var title: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
     }
 }

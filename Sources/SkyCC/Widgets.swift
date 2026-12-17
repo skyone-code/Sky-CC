@@ -19,10 +19,20 @@ struct Chip: View {
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(
-                Capsule().fill(filled ? color : color.opacity(0.14))
-            )
-            .overlay(Capsule().strokeBorder(color.opacity(filled ? 0 : 0.30), lineWidth: 0.8))
+            .background {
+                if filled {
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [color, color.opacity(0.66)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                } else {
+                    Capsule().fill(color.opacity(0.14))
+                }
+            }
+            .overlay(Capsule().strokeBorder(filled ? Color.white.opacity(0.26) : color.opacity(0.30), lineWidth: 0.8))
     }
 }
 

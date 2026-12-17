@@ -576,9 +576,7 @@ struct ControlView: View {
                                 chargeThreshold = Double(v)
                                 Task { await applyCharge() }
                             }
-                            .font(.system(size: 11.5, weight: Int(chargeThreshold) == v ? .semibold : .regular))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(SkyMSLookCompactButtonStyle(active: Int(chargeThreshold) == v))
                         }
                     }
                 }
