@@ -1218,32 +1218,85 @@ private struct DriverBusyDot: View {
 /// 本视图只在连接状态真实翻转时才重算。
 private struct SidebarFooter: View {
     @ObservedObject private var conn = ConnectionFlag.shared
+    @State private var powerHover = false
+
+    private var statusColor: Color { conn.connected ? Theme.green : Theme.red }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(conn.connected ? Theme.green : Theme.red)
-                .frame(width: 6, height: 6)
-            Text(conn.connected ? "helper 在线" : "helper 离线")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            // 状态指示灯：外圈柔光 + 实心圆点
+            ZStack {
+                Circle()
+                    .fill(statusColor.opacity(0.14))
+                    .frame(width: 26, height: 26)
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: statusColor.opacity(0.65), radius: 5, x: 0, y: 0)
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("核心服务")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.6)
+                Text(conn.connected ? "运行正常" : "连接中断")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(conn.connected ? Color.primary : statusColor)
+            }
+            .help(conn.connected ? "SkyCC 后台服务已连接" : "SkyCC 后台服务未连接")
+
             Spacer(minLength: 0)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 1, height: 24)
+                .padding(.vertical, 2)
+
             Button {
                 NSApp.terminate(nil)
             } label: {
                 Image(systemName: "power")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(powerHover ? Color.white : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(powerHover ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.055)))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(powerHover ? Color.white.opacity(0.25) : Color.primary.opacity(0.07), lineWidth: 0.7)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
+            .onHover { powerHover = $0 }
+            .animation(.easeOut(duration: 0.14), value: powerHover)
             .help("退出控制台")
+            .accessibilityLabel("退出 SkyCC 控制台")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.48))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+        )
+        .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
+        .padding(.horizontal, 10)
         .padding(.top, 4)
-        .padding(.bottom, 8)
-        // 2026-11-15：List 整体已铺 Theme.panel（侧边栏统一底），这里不再叠一层
-        // （叠两层同款半透明会把底部颜色加深，和卡片不一致）
+        .padding(.bottom, 10)
     }
 }
