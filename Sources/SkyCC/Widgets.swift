@@ -14,13 +14,15 @@ struct Chip: View {
     var body: some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
+            .monospacedDigit()
             .foregroundStyle(filled ? Color.white : color)
+            .lineLimit(1)
             .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
+            .padding(.vertical, 3)
             .background(
                 Capsule().fill(filled ? color : color.opacity(0.14))
             )
-            .overlay(Capsule().strokeBorder(color.opacity(filled ? 0 : 0.35), lineWidth: 0.8))
+            .overlay(Capsule().strokeBorder(color.opacity(filled ? 0 : 0.30), lineWidth: 0.8))
     }
 }
 
@@ -57,8 +59,8 @@ struct LiveBadge: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Theme.panel, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.58), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
     }
 }
 
@@ -136,35 +138,36 @@ struct KPICard: View {
     var icon: String
     var tint: Color
     var series: [Double] = []
-    /// 曲线的 Y 轴上下限。**百分比类指标必须传 0 / 100**：
-    /// 不传时 Sparkline 走自适应（按 [最小值, 最大值] 拉满），对温度是对的
-    /// （60→65℃ 的波动应该看得见），对使用率是灾难 —— dGPU 空闲时 GR 的真实值
-    /// 是 0.00~0.02（实测），自适应会把这 0.02 的噪声画成满幅锯齿，
-    /// 而旁边的大数字取整后是「0%」，同一个卡片里数字和曲线自相矛盾。
     var seriesMax: Double? = nil
     var seriesMin: Double? = nil
     var note: String? = nil
-    var percent: Double? = nil      // 0...1，给了就在底部画细条
-    /// 标题行右侧的附加控件（2.7.6：硬盘温度卡用它在卡片里选看哪块盘）
+    var percent: Double? = nil
     var accessory: AnyView? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(SkyCCMTheme.accentGradient)
+                    .frame(width: 3, height: 14)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 22, height: 22)
                 Text(label)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.dim)
-                    .tracking(0.6)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let accessory { accessory }
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 27, weight: .semibold, design: .rounded))
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Theme.txt)
                     .lineLimit(1)
@@ -189,31 +192,17 @@ struct KPICard: View {
                     Color.clear
                 }
             }
-            .frame(height: 22)
+            .frame(height: 26)
             if let note {
                 Text(note)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.dim2)
                     .lineLimit(1)
             }
         }
-        .padding(13)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Theme.line, lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .overlay(alignment: .topLeading) {
-            // 左侧一条 3pt 的强调色，替代整卡配色，深浅色都稳
-            RoundedRectangle(cornerRadius: 2)
-                .fill(tint)
-                .frame(width: 3)
-                .padding(.vertical, 12)
-                .padding(.leading, 0)
-                .allowsHitTesting(false)
-        }
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
     }
 }
 
@@ -263,19 +252,16 @@ struct GroupTitle: View {
     @Environment(\.hideCardSubs) private var hideCardSubs
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(styledLabel(text))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Theme.dim2)
-                .tracking(1.2)
-            // 原说明（注释保留，不删）：
-            //   「0x07C4 bit6」这类寄存器位说明，按用户要求默认不显示
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.dim)
             if let sub, !hideCardSubs {
-                Text(sub).font(.system(size: 10.5)).foregroundStyle(Theme.dim2.opacity(0.8))
+                Text(sub).font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
             }
             Spacer()
         }
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 }
 
@@ -295,7 +281,7 @@ struct FieldGrid: View {
                         .foregroundStyle(Theme.dim2)
                         .lineLimit(1)
                     Text(row.1)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.txt)
                         .lineLimit(1)
@@ -318,15 +304,16 @@ struct TightRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.dim).lineLimit(1)
+            Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.dim).lineLimit(1)
             Spacer(minLength: 6)
             Text(value)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 13, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(color)
                 .lineLimit(1)
         }
-        .padding(.vertical, 3)
+        .frame(minHeight: 26)
+        .padding(.vertical, 2)
     }
 }
 

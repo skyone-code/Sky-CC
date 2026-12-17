@@ -245,8 +245,8 @@ struct MonitorView: View {
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .padding(.vertical, 7)
+                                .skyMSInnerPanel(radius: 10)
                             }
                         }
                     }

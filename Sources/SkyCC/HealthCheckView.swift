@@ -367,9 +367,9 @@ struct HealthCheckView: View {
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(8)
+                        .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .skyMSInnerPanel(radius: 10)
                 }
             }
             .padding(.vertical, 2)
@@ -385,15 +385,15 @@ struct HealthCheckView: View {
         HStack(spacing: 7) {
             Circle().fill(tint).frame(width: 7, height: 7)
             Text(text)
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Theme.dim)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .skyMSInnerPanel(radius: 10)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(tint.opacity(0.25), lineWidth: 0.8))
     }
 
@@ -528,11 +528,11 @@ struct HealthCheckView: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(9)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(isExpanded ? Theme.blue.opacity(0.4) : .clear, lineWidth: 0.8))
+        .skyMSInnerPanel(radius: 10)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(isExpanded ? SkyCCMTheme.accent.opacity(0.45) : .clear, lineWidth: 0.8))
         .contentShape(Rectangle())
         .onTapGesture {
             guard hasDetail else { return }
@@ -597,23 +597,13 @@ struct HealthCheckView: View {
     private func gpuBadge(_ card: CheckCard) -> some View {
         let d = card.deviceInfo ?? ""
         if card.id == "wireless" {
-            if !d.isEmpty {
-                Text(d)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Theme.cyan)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Theme.cyan.opacity(0.14), in: Capsule())
-            }
+            if !d.isEmpty { Chip(text: d, color: Theme.cyan) }
         } else {
             let isIntel = card.id == "nativevt" || d.contains("Intel") || d.contains("UHD")
             let isNV = d.contains("NVIDIA") || d.contains("NVK") || d.contains("NVMTL")
             if isIntel || isNV {
                 let (text, tint) = isIntel ? ("Intel 核显", Theme.blue) : ("NVIDIA 独显", Theme.green)
-                Text(text)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(tint.opacity(0.14), in: Capsule())
+                Chip(text: text, color: tint)
             }
         }
     }
@@ -634,11 +624,7 @@ struct HealthCheckView: View {
             default: text = "—"; color = Theme.dim2
             }
         }
-        return Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(color.opacity(0.12), in: Capsule())
+        return Chip(text: text, color: color)
     }
 
     // MARK: 底栏

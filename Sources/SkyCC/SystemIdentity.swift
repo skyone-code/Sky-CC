@@ -89,10 +89,8 @@ struct MonitorHeroBar: View {
             heroRow(statsBelow: false)
             heroRow(statsBelow: true)
         }
-        .padding(12)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(Theme.line, lineWidth: 1))
+        .padding(16)
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
     }
 
     @ViewBuilder
@@ -119,18 +117,22 @@ struct MonitorHeroBar: View {
     private var heroIcon: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.accentGradient)
+                .fill(SkyCCMTheme.tileGradient)
+                .frame(width: 44, height: 44)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
                 .frame(width: 44, height: 44)
             Image(systemName: "laptopcomputer")
-                .font(.system(size: 19, weight: .light))
+                .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(.white)
         }
+        .shadow(color: SkyCCMTheme.accent.opacity(0.32), radius: 10, x: 0, y: 5)
     }
 
     private var nameColumn: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(machineName)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
             HStack(spacing: 5) {
@@ -156,18 +158,18 @@ struct MonitorHeroBar: View {
     }
 
     private var heroDivider: some View {
-        Rectangle().fill(Theme.line).frame(width: 1, height: 26).padding(.horizontal, 12)
+        Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1, height: 26).padding(.horizontal, 10)
     }
 
     private func heroStat(_ label: String, _ value: String, _ icon: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 9))
-                Text(label).font(.system(size: 9.5))
+                Image(systemName: icon).font(.system(size: 10))
+                Text(label).font(.system(size: 10.5))
             }
             .foregroundStyle(Theme.dim2)
             Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
@@ -271,12 +273,12 @@ struct SystemIdentitySection: View {
     // MARK: 行组件
 
     private func dashRow(_ key: String, _ value: String, _ sub: String?) -> some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .firstTextBaseline) {
             Text(key).font(.system(size: 12.5)).foregroundStyle(Theme.dim)
             Spacer(minLength: 20)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(value)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Theme.txt)
                     .multilineTextAlignment(.trailing)
@@ -286,9 +288,9 @@ struct SystemIdentitySection: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.line).frame(height: 0.5)
+            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
         }
     }
 

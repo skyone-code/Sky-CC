@@ -645,16 +645,17 @@ struct KVRow: View {
         HStack {
             // 2026-11-15 用户定案（第三轮）：键 = 标题颜色（Theme.txt，与侧边栏标题同灰），
             // 值比键浅一截（Theme.dim）。KVRow 全工程只有版本卡在用。
-            Text(key).font(.system(size: 12.5)).foregroundStyle(Theme.txt)
-            Spacer()
-            Text(value).font(.system(size: 12.5, weight: .medium))
+            Text(key).font(.system(size: 12.5)).foregroundStyle(Theme.dim)
+            Spacer(minLength: 12)
+            Text(value).font(.system(size: 13, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(valueColor)
             if let t = trailing { t.padding(.leading, 8) }
         }
-        .padding(.vertical, 5)
+        .frame(minHeight: 28)
+        .padding(.vertical, 3)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.line).frame(height: 0.5)
+            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
         }
     }
 }
@@ -683,16 +684,16 @@ struct SegmentedPicker<T: Equatable>: View {
                         .frame(height: 30)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selected ? Theme.blue : Color.clear)
+                                .fill(selected ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.clear))
                         )
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(4)
-        .background(Theme.panel2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .strokeBorder(Theme.line, lineWidth: 1))
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 }
 
@@ -709,16 +710,16 @@ struct SecondaryButton: View {
                 if let icon { Image(systemName: icon) }
                 Text(title)
             }
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(isActive ? Color.white : Theme.txt)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isActive ? tint : Theme.panel2)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isActive ? AnyShapeStyle(tint) : AnyShapeStyle(Color.primary.opacity(0.055)))
             )
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(isActive ? tint : Theme.line, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isActive ? Color.white.opacity(0.22) : Color.primary.opacity(0.08), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }

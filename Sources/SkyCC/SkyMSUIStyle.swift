@@ -78,3 +78,42 @@ struct SkyCCMPageHeaderIcon: View {
         .accessibilityHidden(true)
     }
 }
+
+
+// MARK: - 卡片内统一规范组件（第一批）
+
+/// 卡片内嵌面板：10 圆角 + 3.5% 轻底 + 6% 描边，无阴影（禁止卡片套阴影卡片）
+struct SkyMSInnerPanelModifier: ViewModifier {
+    var radius: CGFloat = 10
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(shape.fill(Color.primary.opacity(0.035)))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8))
+    }
+}
+
+extension View {
+    func skyMSInnerPanel(radius: CGFloat = 10) -> some View {
+        modifier(SkyMSInnerPanelModifier(radius: radius))
+    }
+}
+
+/// 卡片内二级分组标题：11pt 半粗弱化标签，不再用小号大写字母间距风格。
+struct SkyMSSectionLabel: View {
+    var text: String
+    var sub: String? = nil
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.dim)
+            if let sub {
+                Text(sub)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
