@@ -412,9 +412,6 @@ struct DriversView: View {
                                      version: nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—",
                                      color: nvidiaState.hasUpdate ? Theme.amber : Theme.txt)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
@@ -422,7 +419,7 @@ struct DriversView: View {
                     nvidiaButtons
                 }
 
-                identityLine("官方独显驱动", "NVRM / NVAccel / NVMTLDriver.bundle")
+                identityLine("NullMoth 第三方驱动 fork 修改版", "NVRM / NVAccel / NVMTLDriver.bundle")
 
                 if case .failed(_, let message) = nvidiaState, !uninstallDone {
                     Text("检查失败：\(message)。版本号取自本地，不影响驱动本身。")
@@ -597,9 +594,6 @@ struct DriversView: View {
                                      version: networkState.latestVersion ?? rel?.tag ?? "—",
                                      color: networkState.hasUpdate ? Theme.amber : Theme.txt)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
@@ -803,9 +797,6 @@ struct DriversView: View {
                                      version: latestDisplay,
                                      color: state.hasUpdate ? Theme.amber : Theme.txt)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
