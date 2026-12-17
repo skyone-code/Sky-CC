@@ -661,24 +661,23 @@ struct KVRow: View {
 struct SegmentedPicker<T: Equatable>: View {
     var options: [(T, String)]
     @Binding var selection: T
+    var compact: Bool = false
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: compact ? 2 : 4) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
                 let selected = opt.0 == selection
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) { selection = opt.0 }
                 } label: {
                     Text(opt.1)
-                        .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                        .font(.system(size: compact ? 11.5 : 12.5, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.white : Theme.dim)
                         // 长标签缩放而不是换行——否则该分段被撑高，三块大小不一致
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity)
-                        // 2026-11-07：高度钉成 30（原来是 padding(.vertical, 7) 撑出来的
-                        // ≈29pt）。控制页「系统功耗设置」那三个按钮也用 30，
-                        // 两组按钮才能严格等高。
-                        .frame(height: 30)
+                        // 2026-11-07：高度钉成 30（compact 时 24，适配设置页紧凑行）
+                        .frame(height: compact ? 24 : 30)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(selected ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.clear))
@@ -687,9 +686,9 @@ struct SegmentedPicker<T: Equatable>: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .padding(compact ? 3 : 4)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: compact ? 9 : 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 9 : 10, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 }

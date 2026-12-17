@@ -31,17 +31,17 @@ struct SkyMSLookPrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.callout.weight(.semibold))
+            .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(SkyCCMTheme.accentGradient)
                     .opacity(isEnabled ? 1 : 0.42)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [Color.white.opacity(0.40), Color.white.opacity(0.05)],
@@ -51,7 +51,7 @@ struct SkyMSLookPrimaryButtonStyle: ButtonStyle {
                         lineWidth: 0.7
                     )
             )
-            .shadow(color: SkyCCMTheme.accent.opacity(isEnabled ? 0.38 : 0), radius: 8, x: 0, y: 3)
+            .shadow(color: SkyCCMTheme.accent.opacity(isEnabled ? 0.30 : 0), radius: 6, x: 0, y: 2)
             .opacity(configuration.isPressed ? 0.82 : 1)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -133,9 +133,9 @@ struct SkyMSLookSwitchStyle: ToggleStyle {
                     Capsule()
                         .fill(configuration.isOn
                               ? AnyShapeStyle(SkyCCMTheme.accentGradient)
-                              : AnyShapeStyle(Color.primary.opacity(0.11)))
+                              : AnyShapeStyle(Color.primary.opacity(0.22)))
                     Capsule()
-                        .strokeBorder(configuration.isOn ? Color.white.opacity(0.26) : Color.primary.opacity(0.08), lineWidth: 0.8)
+                        .strokeBorder(configuration.isOn ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
                     Circle()
                         .fill(Color.white)
                         .frame(width: 16, height: 16)

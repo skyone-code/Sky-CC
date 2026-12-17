@@ -115,18 +115,21 @@ struct MonitorHeroBar: View {
     }
 
     private var heroIcon: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(SkyCCMTheme.tileGradient)
-                .frame(width: 44, height: 44)
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
-                .frame(width: 44, height: 44)
-            Image(systemName: "laptopcomputer")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.white)
+        Group {
+            if let computer = NSImage(named: NSImage.Name("NSComputer")) {
+                Image(nsImage: computer)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 58, height: 46)
+            } else {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(SkyCCMTheme.accent)
+                    .frame(width: 58, height: 46)
+            }
         }
-        .shadow(color: SkyCCMTheme.accent.opacity(0.32), radius: 10, x: 0, y: 5)
+        .accessibilityHidden(true)
     }
 
     private var nameColumn: some View {

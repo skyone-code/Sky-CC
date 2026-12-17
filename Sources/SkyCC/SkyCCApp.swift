@@ -1228,22 +1228,21 @@ private struct SidebarFooter: View {
             ZStack {
                 Circle()
                     .fill(statusColor.opacity(0.14))
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Circle()
                     .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: statusColor.opacity(0.65), radius: 5, x: 0, y: 0)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: statusColor.opacity(0.65), radius: 4, x: 0, y: 0)
             }
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text("核心服务")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .tracking(0.6)
                 Text(conn.connected ? "运行正常" : "连接中断")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(conn.connected ? Color.primary : statusColor)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(conn.connected ? Color.primary.opacity(0.86) : statusColor)
             }
             .help(conn.connected ? "SkyCC 后台服务已连接" : "SkyCC 后台服务未连接")
 
@@ -1277,14 +1276,14 @@ private struct SidebarFooter: View {
             .help("退出控制台")
             .accessibilityLabel("退出 SkyCC 控制台")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.48))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.42))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],

@@ -95,8 +95,9 @@ struct CollapsibleNotes: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            ReleaseNotesBlock(markdown: markdown)
-                .lineLimit(expanded ? nil : 2)
+            if expanded {
+                ReleaseNotesBlock(markdown: markdown)
+            }
         }
     }
 }

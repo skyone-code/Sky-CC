@@ -127,7 +127,6 @@ struct MiscView: View {
                 KVRow(key: "硬件后端", value: "SkyCC/1.0 · \(AppVersion.backend)")
                 KVRow(key: "运行系统", value: "\(BackendService.string(os, "name") ?? "macOS") \(BackendService.string(os, "version") ?? "—") (\(BackendService.string(os, "build") ?? "—"))")
                 KVRow(key: "机型", value: RealModel.displayName(overview: store.overview))
-                KVRow(key: "EC 内核扩展", value: FanControl.kextLoaded() ? "SkyCCEC.kext · 已加载" : "未加载")
             }
         }
     }
@@ -140,14 +139,11 @@ private struct MenuBarIconStylePicker: View {
     @AppStorage(UIControlPrefs.K.menubarIcon) private var style = "auto"
 
     var body: some View {
-        Picker("", selection: $style) {
-            Text("随系统").tag("auto")
-            Text("浅色").tag("white")   // 白色固定切图（用户指定命名「浅色」，键仍为 white）
-            Text("彩色").tag("color")
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
+        SegmentedPicker(options: [
+            ("auto", "随系统"),
+            ("white", "浅色"),   // 白色固定切图（用户指定命名「浅色」，键仍为 white）
+            ("color", "彩色")
+        ], selection: $style, compact: true)
         .frame(width: 168)
     }
 }
@@ -193,12 +189,10 @@ private struct MenuBarIconStylePicker: View {
             }
             Spacer(minLength: 10)
             Button("选择图片") { pick() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(SkyMSLookSecondaryButtonStyle())
             if hasImage {
                 Button("恢复默认") { clear() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(SkyMSLookSecondaryButtonStyle())
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -218,16 +212,14 @@ private struct MenuBarIconStylePicker: View {
                 HStack(spacing: 8) {
                     Text("外观").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
                     Spacer(minLength: 4)
-                    Picker("", selection: $appearance) {
-                        Text("随系统").tag(AppAppearance.system)
-                        Text("浅色").tag(AppAppearance.light)
-                        Text("深色").tag(AppAppearance.dark)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
+                    SegmentedPicker(options: [
+                        (AppAppearance.system, "随系统"),
+                        (AppAppearance.light, "浅色"),
+                        (AppAppearance.dark, "深色")
+                    ], selection: $appearance, compact: true)
                     .frame(width: 168)
                 }
+                .frame(minHeight: 30)
                 .onChange(of: appearance) { _, new in
                     new.apply()
                     UserDefaults.standard.set(new.rawValue, forKey: AppAppearance.defaultsKey)
@@ -239,8 +231,9 @@ private struct MenuBarIconStylePicker: View {
                 // 2026-12-14（用户要求）：配色行不再上下夹横线——本卡下半的
                 // 行间都没有分隔线，夹线反而像被切出来的孤段，整卡一个整体。
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Text("配色").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
+                    Spacer(minLength: 8)
                     ColorPicker("", selection: Binding(
                         get: { skin.pickerColor },
                         set: { skin.setColor($0) }), supportsOpacity: false)
@@ -248,18 +241,22 @@ private struct MenuBarIconStylePicker: View {
                         .help("页面底色（浅色/深色外观各记一色）")
                     // 2026-11-18（用户要求）：色板一键回默认（浅/深两档都恢复，玻璃开关不动）
                     Button("恢复默认") { skin.resetColor() }
-                        .controlSize(.small)
+                        .buttonStyle(SkyMSLookSecondaryButtonStyle())
                         .help("把浅色/深色两档底色都恢复为默认值")
-                    Spacer(minLength: 0)
-                    // 玻璃效果开关：只切材质（窗口透明 + 磨砂透桌面），与颜色无关
-                    // 2026-12-14（用户要求）：去掉 small——与「开机自动启动」的常规开关同号
-                    Toggle("玻璃效果", isOn: Binding(
+                }
+                .frame(minHeight: 30)
+
+                HStack(spacing: 8) {
+                    Text("玻璃效果").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
                         get: { skin.glassOn },
                         set: { skin.setGlassEffect($0) }))
                         .toggleStyle(SkyMSLookSwitchStyle())
+                        .labelsHidden()
                         .help("开启后窗口透出桌面模糊、卡片更透，染色跟随所选颜色；关闭后页面为所选颜色实心底。铺了自定义背景图时玻璃暂停生效。")
                 }
-
+                .frame(minHeight: 30)
                 if #available(macOS 13.0, *) {
                     // 2026-11-14（用户要求）：开关右对齐，不再跟在文字后面
                     HStack(alignment: .top, spacing: 8) {
@@ -279,6 +276,7 @@ private struct MenuBarIconStylePicker: View {
                         .toggleStyle(SkyMSLookSwitchStyle())
                         .labelsHidden()
                     }
+                    .frame(minHeight: 30)
 
                     if let note = launchNote {
                         Text(note).font(.system(size: 10.5)).foregroundStyle(Theme.amber)
@@ -305,6 +303,7 @@ private struct MenuBarIconStylePicker: View {
                     Spacer(minLength: 4)
                     MenuBarIconStylePicker()
                 }
+                .frame(minHeight: 30)
 
                 // 2026-11-14（用户要求）：显卡路由段从本卡迁入「系统调整」卡尾部。
             }

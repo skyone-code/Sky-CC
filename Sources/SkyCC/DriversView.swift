@@ -384,17 +384,16 @@ struct DriversView: View {
                     .help("检查更新")
                 }
             }) {
-            VStack(alignment: .leading, spacing: 12) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中（2026-12-12 用户改版）
-                HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
+                HStack(alignment: .center, spacing: 14) {
                     // NVIDIA 绿眼 logo（用户要求，原页面没有图标）
                     if let logo = NvidiaBrandIcon.image {
                         Image(nsImage: logo)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
-                            .frame(width: 46, height: 46)
-                            .padding(.top, 2)
+                            .frame(width: 32, height: 32)
                     }
                     versionBlock(title: "已安装",
                                  version: uninstallDone ? "已卸载"
@@ -406,7 +405,6 @@ struct DriversView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.dim2)
-                        .padding(.top, 14)
 
                     versionBlock(                                 title: "最新",
                                  version: nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—",
@@ -429,7 +427,6 @@ struct DriversView: View {
                 // 2026-12-13 三独立 release 后不再拆块——驱动 release 的 body 本来
                 // 就是驱动一块，全文直显
                 if let notes = nvidiaRelease?.notes, !notes.isEmpty {
-                    Divider().opacity(0.5)
                     CollapsibleNotes(title: "更新说明", markdown: notes)
                 }
 
@@ -570,14 +567,13 @@ struct DriversView: View {
                             .help("检查更新")
                         }
                     }) {
-            VStack(alignment: .leading, spacing: 12) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中（2026-12-12 用户改版）
-                HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
+                HStack(alignment: .center, spacing: 14) {
                     Image(systemName: "wifi")
-                        .font(.system(size: 30, weight: .medium))
+                        .font(.system(size: 22, weight: .medium))
                         .foregroundStyle(Theme.cyan)
-                        .frame(width: 46, height: 46)
-                        .padding(.top, 2)
+                        .frame(width: 32, height: 32)
 
                     versionBlock(title: "已装包版本",
                                  version: networkState.installedVersion ?? NetworkUpdate.installedTag ?? "—",
@@ -586,7 +582,6 @@ struct DriversView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.dim2)
-                        .padding(.top, 14)
 
                     versionBlock(                                 title: "最新",
                                  version: networkState.latestVersion ?? rel?.tag ?? "—",
@@ -607,7 +602,6 @@ struct DriversView: View {
 
                 // 更新说明（release body 全文直接显示；老 release 没 body 不显示）
                 if let notes = rel?.notes, !notes.isEmpty {
-                    Divider().opacity(0.5)
                     CollapsibleNotes(title: "更新说明", markdown: notes)
                 }
 
@@ -765,9 +759,9 @@ struct DriversView: View {
                             .help("检查更新")
                         }
                     }) {
-            VStack(alignment: .leading, spacing: 12) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中（2026-12-12 用户改版）
-                HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
+                HStack(alignment: .center, spacing: 14) {
                     componentIcon(for: spec)
 
                     versionBlock(title: "已装版本",
@@ -778,7 +772,6 @@ struct DriversView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.dim2)
-                        .padding(.top, 14)
 
                     versionBlock(                                 title: "最新",
                                  version: latestDisplay,
@@ -790,20 +783,22 @@ struct DriversView: View {
                     componentButtons(for: spec, state: state, phase: phase, hasAsset: hasAsset)
                 }
 
-                // 组件条目身份（卡片可容纳多个条目）
-                VStack(alignment: .leading, spacing: 2) {
+                // 组件条目身份：收成一行辅助说明，避免把卡片撑高
+                HStack(spacing: 6) {
                     Text(spec.entryName)
-                        .font(.system(size: 12, weight: .medium).monospaced())
+                        .font(.system(size: 10.5, weight: .medium).monospaced())
+                        .foregroundStyle(Theme.dim)
                         .textSelection(.enabled)
+                    Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2)
                     Text(spec.entrySub)
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
                 }
 
                 // 更新说明（2026-12-13 三独立 release：组件 release 的 body 全文直显，
                 // 不再拆块；没查过 = 不显示）
                 if let notes = compRel?.notes, !notes.isEmpty {
-                    Divider().opacity(0.5)
                     CollapsibleNotes(title: "更新说明", markdown: notes)
                 }
 
@@ -861,27 +856,23 @@ struct DriversView: View {
             Image(nsImage: logo)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 36, height: 36)
-                .padding(.top, 2)
+                .frame(width: 32, height: 32)
         } else if spec.id == "llama", let logo = LlamaBrandIcon.image {
             Image(nsImage: logo)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 36, height: 36)
-                .padding(.top, 2)
+                .frame(width: 32, height: 32)
         } else if spec.id == "userland", let logo = NvidiaBrandIcon.image {
             // CUDA 用户态底座（2026-12-14 用户定）：用库里的 NVIDIA 图标
             Image(nsImage: logo)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 36, height: 36)
-                .padding(.top, 2)
+                .frame(width: 32, height: 32)
         } else {
             Image(systemName: "puzzlepiece.extension")
-                .font(.system(size: 30, weight: .medium))
+                .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(Theme.purple)
-                .frame(width: 46, height: 46)
-                .padding(.top, 2)
+                .frame(width: 32, height: 32)
         }
     }
 
@@ -952,16 +943,16 @@ struct DriversView: View {
 
     private func versionBlock(title: String, version: String, sub: String = "",
                               color: Color = Theme.txt) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 10.5))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Theme.dim2)
             Text(version)
-                .font(.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(color)
                 .textSelection(.enabled)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.75)
             if !sub.isEmpty {
                 Text(sub)
                     .font(.system(size: 9.5))
@@ -969,6 +960,6 @@ struct DriversView: View {
                     .lineLimit(1)
             }
         }
-        .frame(minWidth: 112, alignment: .leading)
+        .frame(minWidth: 88, alignment: .leading)
     }
 }
