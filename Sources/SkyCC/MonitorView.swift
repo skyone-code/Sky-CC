@@ -287,37 +287,41 @@ struct MonitorView: View {
     private var dGPUBlock: some View {
         let vramText = store.dgpuVramText.map { "显存 \($0)" } ?? "显存 —"
         let vramPct = store.dgpuVramPct
-        // 条恒给：没有数据时画空条（0），不隐藏 —— 摘要条的位置不能忽有忽无。
-        // 条与文字紧贴，中间不加 Spacer，免得 8 GB 只为 33 MB 时中间空出一大段。
-        return HStack(spacing: 7) {
-            Text("dGPU")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Theme.amber)
-                .tracking(1.0)
-            Text(dgpuShortName)
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            MiniBar(value: (vramPct ?? 0) / 100, color: Theme.amber, height: 6)
-                .frame(width: 64)
-                .help(vramPct.map { String(format: "显存占用 %.1f%%（条的比例）", $0) }
-                      ?? "显存占用未知 —— 驱动这一拍没发布 VRAM 键")
-            // 2026-11-08（用户要求补回）：条旁的百分比数字 —— 上一版按「看条就行」
-            // 撤掉过，但光靠这么短一条看不准，还是把数字放回来。
-            Text(vramPct.map { String(format: "%.1f%%", $0) } ?? "—")
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(vramPct == nil ? Theme.dim2 : Theme.txt)
-                .fixedSize()
-                .help("显存占用百分比（= 条的比例，口径：heap − free）")
-            Text(vramText)
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.leading, 3)
-                .help("显存占用（驱动遥测 v3，FB_GET_INFO_V2 口径：heap − free）")
+        // 窄卡（1020 窗口）先牺牲型号名，保住显存数字不被截断。
+        return GeometryReader { geo in
+            HStack(spacing: 7) {
+                Text("dGPU")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                    .tracking(1.0)
+                    .fixedSize()
+                if geo.size.width >= 400 {
+                    Text(dgpuShortName)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                MiniBar(value: (vramPct ?? 0) / 100, color: Theme.amber, height: 6)
+                    .frame(width: 64)
+                    .help(vramPct.map { String(format: "显存占用 %.1f%%（条的比例）", $0) }
+                          ?? "显存占用未知 —— 驱动这一拍没发布 VRAM 键")
+                Text(vramPct.map { String(format: "%.1f%%", $0) } ?? "—")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(vramPct == nil ? Theme.dim2 : Theme.txt)
+                    .fixedSize()
+                    .help("显存占用百分比（= 条的比例，口径：heap − free）")
+                Text(vramText)
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.leading, 3)
+                    .help("显存占用（驱动遥测 v3，FB_GET_INFO_V2 口径：heap − free）")
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
         }
+        .frame(height: 18)
     }
 
     /// 核显摘要：**显存占用**一条（2026-11-08 用户要求，与 dGPU 那条改成同款）。
@@ -352,38 +356,42 @@ struct MonitorView: View {
             return min(100, u / Double(capBytes) * 100)
         }()
 
-        // 结构与 dGPUBlock 逐字一致：名称在左 → Spacer → 条 → 显存单行贴右。
-        return HStack(spacing: 7) {
-            Text("iGPU")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Theme.cyan)
-                .tracking(1.0)
-            Text(name)
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            MiniBar(value: (vramPct ?? 0) / 100, color: Theme.cyan, height: 6)
-                .frame(width: 64)
-
-                .help(vramPct.map { String(format: "显存占用 %.1f%%（条的比例）", $0) }
-                      ?? "显存占用未知 —— 缺少「VRAM (Dynamic, Max)」或当前占用")
-            // 2026-11-08（用户要求补回）：与 dGPU 那条同款 —— 条旁给百分比数字。
-            Text(vramPct.map { String(format: "%.1f%%", $0) } ?? "—")
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(vramPct == nil ? Theme.dim2 : Theme.txt)
-                .fixedSize()
-                .help("显存占用百分比（= 条的比例；分母是 VRAM 动态上限）")
-            // 显存贴最右且不允许被截断 —— 型号名可以缩，这个数字不能
-            Text(vramText)
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.leading, 3)
-                .help("核显显存 = 系统内存动态分配（上限来自 VRAM (Dynamic, Max)），"
-                      + "不是独立显存")
+        // 结构同 dGPUBlock：窄卡隐藏型号名，保证显存百分比/容量不被截断。
+        return GeometryReader { geo in
+            HStack(spacing: 7) {
+                Text("iGPU")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.cyan)
+                    .tracking(1.0)
+                    .fixedSize()
+                if geo.size.width >= 400 {
+                    Text(name)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                MiniBar(value: (vramPct ?? 0) / 100, color: Theme.cyan, height: 6)
+                    .frame(width: 64)
+                    .help(vramPct.map { String(format: "显存占用 %.1f%%（条的比例）", $0) }
+                          ?? "显存占用未知 —— 缺少「VRAM (Dynamic, Max)」或当前占用")
+                Text(vramPct.map { String(format: "%.1f%%", $0) } ?? "—")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(vramPct == nil ? Theme.dim2 : Theme.txt)
+                    .fixedSize()
+                    .help("显存占用百分比（= 条的比例；分母是 VRAM 动态上限）")
+                Text(vramText)
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.leading, 3)
+                    .help("核显显存 = 系统内存动态分配（上限来自 VRAM (Dynamic, Max)），"
+                          + "不是独立显存")
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
         }
+        .frame(height: 18)
     }
 
     /// CPU 卡标题行上的「iGPU 利用率」小标（2026-11-08 用户要求）。
@@ -701,8 +709,8 @@ struct MonitorView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     GroupTitle(text: "驱动遥测", sub: "NVAccel PerformanceStatistics")
                     VStack(alignment: .leading, spacing: 4) {
-                        // 2026-11-08（用户要求）：6 项一行，不分行。
-                        FieldGrid(rows: telemetryRows, columns: 6)
+                        // 6 项一行，不分行；窄窗口自动缩字，不截断标签。
+                        telemetryGrid
                         // 链路错误只在计数非零时出现（异常状态）。值是一串
                         // 「行编码 3 · CRC 1 · NAK 2」，塞进 1/6 宽的格子会被截断，
                         // 所以让它自占一行。
@@ -780,6 +788,29 @@ struct MonitorView: View {
     ///
     /// 链路错误**不进网格**：它的值是一串「行编码 3 · CRC 1 · NAK 2」，塞进 1/6 宽的
     /// 格子会被截断；而且它只在计数非零时才该出现，放网格外单独一行更合适（见视图）。
+    /// 驱动遥测 6 列一行：比 LazyVGrid 更耐窄卡（列间距固定 6，标签可微缩不截断）。
+    private var telemetryGrid: some View {
+        let rows = telemetryRows
+        return HStack(alignment: .top, spacing: 6) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.0)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text(row.1)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
     private var telemetryRows: [(String, String)] {
         [
             ("核心频率", store.dgpuCoreMHz.map { "\(Int($0)) MHz" } ?? "—"),
@@ -1231,7 +1262,7 @@ struct MonitorView: View {
             // 电池正极帽
             RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                 .fill(Color.primary.opacity(0.16))
-                .frame(width: 30, height: 6)
+                .frame(width: 36, height: 6)
             // 电池主体（加宽，观感更稳）
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1251,17 +1282,17 @@ struct MonitorView: View {
                     }
                     .padding(6)
                 }
-                VStack(spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text("\(Int(pct))")
                         .font(.system(size: 21, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.txt)
                     Text("%")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.txt)
                 }
             }
-            .frame(width: 86, height: 168)
+            .frame(width: 96, height: 168)
             .animation(.easeOut(duration: 0.35), value: pct)
             Text("当前电量")
                 .font(.system(size: 10, weight: .medium))

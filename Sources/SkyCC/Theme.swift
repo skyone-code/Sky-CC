@@ -533,8 +533,8 @@ struct GlassCardSurface<S: Shape>: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.70 : 0.84),
-                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.46 : 0.68)
+                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.90 : 0.94),
+                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.82 : 0.88)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom

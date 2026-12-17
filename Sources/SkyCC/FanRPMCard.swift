@@ -21,10 +21,10 @@ struct FanRPMCard: View {
                 }
             } else {
                 HStack(alignment: .top, spacing: 12) {
-                    fanPanel(name: "CPU", subtitle: "处理器风扇",
+                    fanPanel(name: "CPU",
                              rpm: BackendService.int(store.live, "rpm_cpu") ?? 0,
                              temp: BackendService.int(store.live, "temp_cpu") ?? 0)
-                    fanPanel(name: "dGPU", subtitle: "独显风扇",
+                    fanPanel(name: "dGPU",
                              rpm: BackendService.int(store.live, "rpm_gpu") ?? 0,
                              temp: BackendService.int(store.live, "temp_gpu") ?? 0)
                 }
@@ -50,7 +50,8 @@ struct FanRPMCard: View {
     }
 
     /// 单风扇信息面板：标题 + 温度胶囊 / 进度环 + 大转速 / 渐变负载条 + 占空/满速行。
-    private func fanPanel(name: String, subtitle: String, rpm: Int, temp: Int) -> some View {
+    /// 宽度不足时自动切紧凑版（小环 + 两行转速单位），避免最窄窗口出现换行/截字。
+    private func fanPanel(name: String, rpm: Int, temp: Int) -> some View {
         let progress = min(1.0, max(0.0, Double(rpm) / 6000.0))
         let accent = fanAccent(rpm)
         let tempColor = store.tempColor(Double(temp))
@@ -59,63 +60,28 @@ struct FanRPMCard: View {
                 Image(systemName: "fanblades.fill")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accent)
-                Text(name)
+                    .fixedSize()
+                Text("\(name) 风扇")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.txt)
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.dim2)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 2)
                 Text("\(temp)℃")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(tempColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background(Capsule().fill(tempColor.opacity(0.13)))
             }
 
-            HStack(alignment: .center, spacing: 10) {
-                // 小进度环：中心显示负载百分比，圆环按 12 点方向逆时针扫（沿用旧口径）
-                ZStack {
-                    Circle().stroke(Self.fanRingBase, lineWidth: 6)
-                    if progress > 0.004 {
-                        Circle()
-                            .trim(from: 0, to: progress)
-                            .stroke(accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .scaleEffect(x: -1)
-                            .animation(.easeInOut(duration: 0.5), value: rpm / 20)
-                    }
-                    VStack(spacing: -1) {
-                        Text("\(Int((progress * 100).rounded()))%")
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.txt)
-                        Text("负载")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                    }
-                }
-                .frame(width: 78, height: 78)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("转速")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.dim2)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(rpm)")
-                            .font(.system(size: 27, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.txt)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                        Text("RPM")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                    }
-                }
-                Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                fanBody(progress: progress, accent: accent, rpm: rpm,
+                        ring: 78, rpmSize: 27, unitInline: true)
+                fanBody(progress: progress, accent: accent, rpm: rpm,
+                        ring: 64, rpmSize: 21, unitInline: false)
             }
 
             Spacer(minLength: 0)
@@ -126,15 +92,84 @@ struct FanRPMCard: View {
                 Text("占空 \(Int((progress * 100).rounded()))%")
                     .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.dim)
+                    .lineLimit(1)
                 Spacer(minLength: 2)
                 Text("满速 6000 RPM")
                     .font(.system(size: 9.5).monospacedDigit())
                     .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
             }
         }
         .padding(11)
         .frame(maxWidth: .infinity, minHeight: 198, alignment: .topLeading)
         .skyMSInnerPanel(radius: 12)
+    }
+
+    /// 面板主体：宽版（环 + 右侧大转速 + 行内 RPM）/ 紧凑版（小环 + 转速与 RPM 两行）。
+    private func fanBody(progress: Double, accent: Color, rpm: Int,
+                         ring: CGFloat, rpmSize: CGFloat, unitInline: Bool) -> some View {
+        let scale = ring / 78
+        return HStack(alignment: .center, spacing: ring > 70 ? 10 : 7) {
+            ZStack {
+                Circle().stroke(Self.fanRingBase, lineWidth: ring > 70 ? 6 : 5.5)
+                if progress > 0.004 {
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(accent, style: StrokeStyle(lineWidth: ring > 70 ? 6 : 5.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .scaleEffect(x: -1)
+                        .animation(.easeInOut(duration: 0.5), value: rpm / 20)
+                }
+                VStack(spacing: -1) {
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 16 * scale, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    Text("负载")
+                        .font(.system(size: 8 * scale, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: ring, height: ring)
+
+            VStack(alignment: .leading, spacing: unitInline ? 1 : -1) {
+                Text("转速")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+                if unitInline {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(rpm)")
+                            .font(.system(size: rpmSize, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.txt)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                        Text("RPM")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                } else {
+                    Text("\(rpm)")
+                        .font(.system(size: rpmSize, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text("RPM")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                        .tracking(0.6)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     private var fanModeText: String {

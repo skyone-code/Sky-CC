@@ -202,7 +202,7 @@ struct SystemTweakSection: View {
                               action: {
                     Task { await applySystem("win_lock", winLock, "Win 键锁定") }
                 },
-                              note: "拨动本开关会触发睡眠，唤醒的时候点键盘就能打断睡眠。")
+                              note: "会触发睡眠，目前有BUG")
                 .kextGated(kextOK)
 
                 // 2026-11-18（用户定稿文案）：警告内联在标题后方，措辞去掉「属于 EC 副作用」。

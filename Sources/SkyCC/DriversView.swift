@@ -395,26 +395,34 @@ struct DriversView: View {
                             .scaledToFit()
                             .frame(width: 32, height: 32)
                     }
-                    versionBlock(title: "已安装",
-                                 version: uninstallDone ? "已卸载"
-                                          : (nvidiaState.installedVersion ?? "—"),
-                                 sub: uninstallDone ? "重启后生效"
-                                      : (nvidiaState.installedVersion == nil ? "未检测到驱动" : ""),
-                                 color: uninstallDone ? Theme.amber : Theme.txt)
+                    HStack(alignment: .center, spacing: 10) {
+                        versionBlock(title: "已安装",
+                                     version: uninstallDone ? "已卸载"
+                                              : (nvidiaState.installedVersion ?? "—"),
+                                     sub: uninstallDone ? "重启后生效"
+                                          : (nvidiaState.installedVersion == nil ? "未检测到驱动" : ""),
+                                     color: uninstallDone ? Theme.amber : Theme.txt)
 
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim2)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .frame(width: 16)
 
-                    versionBlock(                                 title: "最新",
-                                 version: nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—",
-                                 color: nvidiaState.hasUpdate ? Theme.amber : Theme.txt)
+                        versionBlock(title: "最新",
+                                     version: nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—",
+                                     color: nvidiaState.hasUpdate ? Theme.amber : Theme.txt)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
                     // 操作按钮组：右对齐（2026-12-12 用户改版）
                     nvidiaButtons
                 }
+
+                identityLine("官方独显驱动", "NVRM / NVAccel / NVMTLDriver.bundle")
 
                 if case .failed(_, let message) = nvidiaState, !uninstallDone {
                     Text("检查失败：\(message)。版本号取自本地，不影响驱动本身。")
@@ -575,23 +583,31 @@ struct DriversView: View {
                         .foregroundStyle(Theme.cyan)
                         .frame(width: 32, height: 32)
 
-                    versionBlock(title: "已装包版本",
-                                 version: networkState.installedVersion ?? NetworkUpdate.installedTag ?? "—",
-                                 sub: NetworkUpdate.installedTag == nil ? "未通过 App 安装过（未记录）" : "")
+                    HStack(alignment: .center, spacing: 10) {
+                        versionBlock(title: "已装包版本",
+                                     version: networkState.installedVersion ?? NetworkUpdate.installedTag ?? "—",
+                                     sub: NetworkUpdate.installedTag == nil ? "未通过 App 安装过（未记录）" : "")
 
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim2)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .frame(width: 16)
 
-                    versionBlock(                                 title: "最新",
-                                 version: networkState.latestVersion ?? rel?.tag ?? "—",
-                                 color: networkState.hasUpdate ? Theme.amber : Theme.txt)
+                        versionBlock(title: "最新",
+                                     version: networkState.latestVersion ?? rel?.tag ?? "—",
+                                     color: networkState.hasUpdate ? Theme.amber : Theme.txt)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
                     // 操作按钮组：右对齐（2026-12-12 用户改版）
                     networkButtons
                 }
+
+                identityLine("Wi-Fi + 蓝牙二合一驱动包", "AirportItlwm + BlueToolFixup")
 
                 if case .failed(_, let message) = networkState {
                     Text("检查失败：\(message)。")
@@ -772,18 +788,24 @@ struct DriversView: View {
                 HStack(alignment: .center, spacing: 14) {
                     componentIcon(for: spec)
 
-                    versionBlock(title: "已装版本",
-                                 version: state.installedVersion ?? ComponentUpdate.installedVersion(spec) ?? "—",
-                                 sub: ComponentUpdate.installedVersion(spec) == nil
-                                      ? "未安装（/Library/SkyOneCode 下未检测到）" : "")
+                    HStack(alignment: .center, spacing: 10) {
+                        versionBlock(title: "已装版本",
+                                     version: state.installedVersion ?? ComponentUpdate.installedVersion(spec) ?? "—",
+                                     sub: ComponentUpdate.installedVersion(spec) == nil
+                                          ? "未安装（/Library/SkyOneCode 下未检测到）" : "")
 
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim2)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .frame(width: 16)
 
-                    versionBlock(                                 title: "最新",
-                                 version: latestDisplay,
-                                 color: state.hasUpdate ? Theme.amber : Theme.txt)
+                        versionBlock(title: "最新",
+                                     version: latestDisplay,
+                                     color: state.hasUpdate ? Theme.amber : Theme.txt)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .skyMSInnerPanel(radius: 10)
 
                     Spacer(minLength: 12)
 
@@ -953,10 +975,11 @@ struct DriversView: View {
                               color: Color = Theme.txt) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
             Text(version)
-                .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(color)
                 .textSelection(.enabled)
                 .lineLimit(1)
@@ -968,6 +991,21 @@ struct DriversView: View {
                     .lineLimit(1)
             }
         }
-        .frame(minWidth: 88, alignment: .leading)
+        .frame(alignment: .leading)
+    }
+
+    /// 驱动卡第二行身份说明（和组件卡的「条目名 · 说明」同节奏，填补空旷感）。
+    private func identityLine(_ primary: String, _ secondary: String) -> some View {
+        HStack(spacing: 6) {
+            Text(primary)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.dim)
+                .lineLimit(1)
+            Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2)
+            Text(secondary)
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
+        }
     }
 }
