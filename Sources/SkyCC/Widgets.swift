@@ -112,22 +112,23 @@ struct SkyRingGauge: View {
 
     var body: some View {
         let p = min(max(progress, 0), 1)
+        let strokeW = max(3.4, size * 0.095)
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.075), lineWidth: size * 0.062)
+                .stroke(Color.primary.opacity(0.075), lineWidth: strokeW)
             Circle()
                 .trim(from: 0, to: p)
-                .stroke(color, style: StrokeStyle(lineWidth: size * 0.062, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 1) {
                 Text(value)
-                    .font(.system(size: size * 0.26, weight: .semibold, design: .rounded))
+                    .font(.system(size: size * 0.235, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Theme.txt)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 Text(unit)
-                    .font(.system(size: max(7.5, size * 0.10), weight: .medium))
+                    .font(.system(size: max(6.5, size * 0.095), weight: .medium))
                     .foregroundStyle(Theme.dim2)
             }
         }

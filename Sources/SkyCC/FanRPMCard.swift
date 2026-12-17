@@ -23,9 +23,11 @@ struct FanRPMCard: View {
             } else {
                 VStack(spacing: 8) {
                     fanRow(name: "CPU",
-                           rpm: BackendService.int(store.live, "rpm_cpu") ?? 0)
+                           rpm: BackendService.int(store.live, "rpm_cpu") ?? 0,
+                           temp: BackendService.double(store.live, "temp_cpu") ?? 0)
                     fanRow(name: "dGPU",
-                           rpm: BackendService.int(store.live, "rpm_gpu") ?? 0)
+                           rpm: BackendService.int(store.live, "rpm_gpu") ?? 0,
+                           temp: BackendService.double(store.live, "temp_gpu") ?? 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -42,14 +44,14 @@ struct FanRPMCard: View {
         }
     }
 
-    private func fanRow(name: String, rpm: Int) -> some View {
+    private func fanRow(name: String, rpm: Int, temp: Double) -> some View {
         let progress = min(1.0, max(0.0, Double(rpm) / 6000.0))
         let accent = fanAccent(rpm)
         let duty = Int((progress * 100).rounded())
         return HStack(alignment: .center, spacing: 10) {
             SkyRingGauge(progress: progress, color: accent,
-                         value: "\(rpm)", unit: "RPM", size: 60)
-                .frame(width: 60, height: 60)
+                         value: "\(rpm)", unit: "RPM", size: 54)
+                .frame(width: 54, height: 54)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(name) 风扇")
@@ -78,8 +80,13 @@ struct FanRPMCard: View {
                 .fill(Color.primary.opacity(0.075))
                 .frame(width: 1, height: 36)
 
-            fanMetric(label: "占空比", value: "\(duty)%", color: accent)
-                .fixedSize()
+            HStack(spacing: 12) {
+                fanMetric(label: "温度",
+                          value: temp > 0 ? "\(Int(temp))℃" : "—",
+                          color: temp > 0 ? store.tempColor(temp) : Theme.dim2)
+                fanMetric(label: "占空比", value: "\(duty)%", color: accent)
+            }
+            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)

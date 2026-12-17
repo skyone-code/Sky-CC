@@ -197,6 +197,14 @@
 
 **涉及文件**：`Theme.swift`、`SkyCCApp.swift`、`SystemIdentity.swift`、`MonitorView.swift`、`FanRPMCard.swift`、`SkyMSUIStyle.swift`、`docs/SkyCC-UI设计规范.md`、`docs/SkyCC-UI改版记录.md`。
 
+### 2.13 窄宽度自适应、风扇温度与卡片同侧栏透明（2026-12-18）
+
+**修改**：
+- `SystemIdentity.swift`：hero 电脑图标无底板放大到 68×54。
+- `MonitorView.swift`：CPU 主行去掉频率胶囊，数值/百分号/标签加 `fixedSize` 防换行；核心温度胶囊用 `ViewThatFits` 自适应（放不下 `C0` 标签时只显示温度值）；GPU 引擎百分比 `fixedSize` 防跳到第二行、键名最小缩到 0.55；`sparkBox` 给标签预留顶部 13pt，曲线不再压住“内存占用 / 上下行 · 60 秒”。
+- `FanRPMCard.swift` / `Widgets.swift`：圆环 60→54pt、描边加粗到 `size*0.095`、环内文字缩小；右侧改为“温度 + 占空比”，温度取 `store.live.temp_cpu/temp_gpu` 并按温度着色。
+- `Theme.swift`：`GlassCardSurface` 普通路径改用 `skin.bgColor.opacity(0.22/0.26)` + 轻描边，与侧边栏同一套透明逻辑；默认不需要玻璃模式，玻璃开关保持原样。
+
 ## 3. 验证记录
 
 - 每批修改后执行 `zsh build-swift.sh`，构建成功。

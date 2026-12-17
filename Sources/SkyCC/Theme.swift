@@ -529,16 +529,18 @@ struct GlassCardSurface<S: Shape>: ViewModifier {
             // 去掉多层渐变叠加与大面积阴影——每秒刷新时重绘成本明显降低，
             // 且恢复原本对页面背景图/底色的半透明透视。
             let isDark = colorScheme == .dark
+            // 与侧边栏同一套透明逻辑（2026-12-18）：不再用接近实色的
+            // controlBackgroundColor，只用很轻的 skin.bgColor 覆盖在页面底层上，
+            // 自定义背景图/默认模糊半透底都能像侧栏一样透出来。
             content
                 .background(
                     shape.fill(
-                        Color(nsColor: .controlBackgroundColor)
-                            .opacity(isDark ? 0.84 : 0.90)
+                        skin.bgColor.opacity(isDark ? 0.22 : 0.26)
                     )
                 )
                 .overlay(
                     shape.stroke(
-                        Color.white.opacity(isDark ? 0.16 : 0.72),
+                        Color.white.opacity(isDark ? 0.14 : 0.66),
                         lineWidth: 0.8
                     )
                     .allowsHitTesting(false)

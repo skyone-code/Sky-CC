@@ -153,13 +153,16 @@ struct MonitorView: View {
                         .font(.system(size: 32, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(SkyCCMTheme.heroTextGradient)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text("%")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("CPU 使用率")
                             .font(.system(size: 10))
                             .foregroundStyle(Theme.dim2)
+                            .fixedSize(horizontal: true, vertical: false)
                         Text("实时 · 负载 \(loadText(load))")
                             .font(.system(size: 9.5).monospacedDigit())
                             .foregroundStyle(Theme.dim2)
@@ -170,8 +173,6 @@ struct MonitorView: View {
                     .padding(.leading, 3)
                     Spacer(minLength: 6)
                     HStack(spacing: 5) {
-                        metricPill(icon: "waveform.path.ecg", text: freqNote,
-                                   color: Theme.blue, help: freqHelp)
                         if store.cpuTemp > 0 {
                             metricPill(icon: "thermometer.medium",
                                        text: "\(Fmt.celsius(store.cpuTemp))℃",
@@ -224,21 +225,29 @@ struct MonitorView: View {
                         ForEach(Array(coreTemps.enumerated()), id: \.offset) { i, c in
                             let t = BackendService.double(c, "celsius") ?? 0
                             let tc = store.tempColor(t)
-                            HStack(alignment: .center, spacing: 2) {
-                                Text("C\(i)")
-                                    .font(.system(size: 8.5, weight: .medium))
-                                    .foregroundStyle(Theme.dim2)
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                Spacer(minLength: 1)
-                                Text(String(format: "%.0f℃", t))
+                            let tempText = String(format: "%.0f℃", t)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .center, spacing: 3) {
+                                    Text("C\(i)")
+                                        .font(.system(size: 8.5, weight: .medium))
+                                        .foregroundStyle(Theme.dim2)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                    Spacer(minLength: 1)
+                                    Text(tempText)
+                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(tc)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                Text(tempText)
                                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(tc)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.65)
-                                    .layoutPriority(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 6)
                             .background(tc.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -424,16 +433,18 @@ struct MonitorView: View {
 
     private func engineCell(_ key: String, _ v: Double, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(key)
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(Theme.dim)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Spacer(minLength: 2)
+                    .minimumScaleFactor(0.55)
+                Spacer(minLength: 1)
                 Text(String(format: "%.1f%%", v))
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Theme.txt)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             MiniBar(value: v / 100, color: color, height: 5, gradient: true)
         }
@@ -774,13 +785,16 @@ struct MonitorView: View {
                                      startPoint: .top, endPoint: .bottom))
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7)
+            // 曲线从标签下方开始画，避免线条穿过「XX · 60 秒」文字。
             content()
+                .padding(.top, 13)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Text(label)
                 .font(.system(size: 8, weight: .medium))
                 .foregroundStyle(Theme.dim2)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.top, 3)
+                .padding(.bottom, 0)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }

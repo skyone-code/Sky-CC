@@ -101,12 +101,12 @@ struct MonitorHeroBar: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 50, height: 40)
+                    .frame(width: 68, height: 54)
             } else {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: 38, weight: .semibold))
                     .foregroundStyle(SkyCCMTheme.accent)
-                    .frame(width: 50, height: 40)
+                    .frame(width: 68, height: 54)
             }
         }
         .fixedSize()
