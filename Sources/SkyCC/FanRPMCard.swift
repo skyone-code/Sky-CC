@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 风扇卡片：两路全宽风扇行（圆环 + 最高转速 / 占空比），右侧大号数据右对齐。
+/// 风扇卡片：两路全宽风扇行（圆环 + 实时转速 / 占空比），右侧大号数据右对齐。
 struct FanRPMCard: View {
     @EnvironmentObject var store: MonitorStore
 
@@ -48,8 +48,8 @@ struct FanRPMCard: View {
         let duty = Int((progress * 100).rounded())
         return HStack(alignment: .center, spacing: 10) {
             SkyRingGauge(progress: progress, color: accent,
-                         value: "\(rpm)", unit: "RPM", size: 74)
-                .frame(width: 74, height: 74)
+                         value: "\(rpm)", unit: "RPM", size: 60)
+                .frame(width: 60, height: 60)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(name) 风扇")
@@ -76,13 +76,10 @@ struct FanRPMCard: View {
 
             Rectangle()
                 .fill(Color.primary.opacity(0.075))
-                .frame(width: 1, height: 42)
+                .frame(width: 1, height: 36)
 
-            HStack(spacing: 12) {
-                fanMetric(label: "最高", value: "\(rpm) RPM", color: Theme.txt)
-                fanMetric(label: "占空比", value: "\(duty)%", color: accent)
-            }
-            .fixedSize()
+            fanMetric(label: "占空比", value: "\(duty)%", color: accent)
+                .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
@@ -90,7 +87,6 @@ struct FanRPMCard: View {
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7))
-        .animation(.easeInOut(duration: 0.45), value: rpm / 20)
     }
 
     private func fanMetric(label: String, value: String, color: Color) -> some View {

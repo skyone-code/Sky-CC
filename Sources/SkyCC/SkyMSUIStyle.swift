@@ -96,31 +96,14 @@ struct SkyMSInnerPanelModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let isDark = colorScheme == .dark
+        // 性能优化：内嵌面板数量多且每秒刷新，改用单色淡底 + 单色描边，
+        // 避免大量渐变层反复合成。
         content
             .background(
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            Color.primary.opacity(isDark ? 0.055 : 0.040),
-                            Color.primary.opacity(isDark ? 0.028 : 0.022)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                shape.fill(Color.primary.opacity(isDark ? 0.048 : 0.032))
             )
             .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isDark ? 0.10 : 0.75),
-                            Color.primary.opacity(isDark ? 0.07 : 0.08)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
-                )
+                shape.strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.07), lineWidth: 0.8)
             )
     }
 }

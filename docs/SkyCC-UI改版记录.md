@@ -179,6 +179,24 @@
 
 **涉及文件**：`Theme.swift`、`Widgets.swift`、`OverviewView.swift`、`SystemIdentity.swift`、`MonitorView.swift`、`FanRPMCard.swift`、`docs/SkyCC-UI设计规范.md`、`docs/SkyCC-UI改版记录.md`。
 
+### 2.12 卡片细节修正、侧栏透底与性能优化（2026-12-18）
+
+**问题**：
+- 卡片改为实色渐变后失去原本半透明透视；所有卡片底部比固定内边距多出一截。
+- 线程条 / GPU 引擎条 7pt 偏粗；风扇圆环上下贴边，且“最高”实际就是实时转速。
+- 概览 hero 条在最小宽度折成两行，图标带底板。
+- macOS 26 系统给侧栏自动套 Liquid Glass 外壳与背板，挡住自定义背景图且耗性能；实时页较卡。
+
+**修改**：
+- `Theme.swift`：`GlassCardSurface` 普通路径改为单层半透明控制底（dark 0.84 / light 0.90）+ 0.8pt 轻描边，去掉多层渐变与阴影；`Card` 去掉尾部 `Spacer`，消除 VStack spacing 多出的 13pt 底边距；新增 `SidebarSystemChromeClearer` 隐藏 `NSBlurryAlleywayView` 并把系统侧栏 `NSContainerConcentricGlassEffectView` 设为 `.clear` + 清 tint。
+- `SkyCCApp.swift`：侧边栏挂 `.sidebarClearSystemChrome()`；应用自己的玻璃模式仍走 `sidebarGlassPanel()`。
+- `SystemIdentity.swift`：`MonitorHeroBar` 改为始终单行；图标去底板放大为 50×40，名称 16pt 可缩放，Chip 紧凑 9.5pt，统计块最小宽 60 且整体不压缩。
+- `MonitorView.swift`：线程条与 GPU 引擎占用条由 7pt 改为 5pt；移除电池液柱与百分比阴影。
+- `FanRPMCard.swift`：圆环 74→60pt 并在自身框内居中；去掉重复的“最高”列只保留占空比；移除每秒隐式动画。
+- `SkyMSUIStyle.swift`：`skyMSInnerPanel` 改为单色淡底 + 单色描边，去掉渐变叠层。
+
+**涉及文件**：`Theme.swift`、`SkyCCApp.swift`、`SystemIdentity.swift`、`MonitorView.swift`、`FanRPMCard.swift`、`SkyMSUIStyle.swift`、`docs/SkyCC-UI设计规范.md`、`docs/SkyCC-UI改版记录.md`。
+
 ## 3. 验证记录
 
 - 每批修改后执行 `zsh build-swift.sh`，构建成功。
@@ -196,6 +214,10 @@
   - 概览页顶部与存储卡底部：`/tmp/skycc_ov_top_new.png`、`/tmp/skycc_ov_bottom_new.png`（双列身份卡、6 卷存储条、两块 NVMe SMART 并排正常）
   - 性能页顶部与底部：`/tmp/skycc_perf_new_top.png`、`/tmp/skycc_perf_new_bottom.png`（核心温度 C0–C5 胶囊完整、风扇 `CPU 风扇 / dGPU 风扇` 与 27pt RPM 无省略、网络主接口 en2 选出 IPv4）
   - 网络接口弹窗：`/tmp/skycc_perf_popover.png`、`/tmp/skycc_perf_popover_full.png`（13 个接口可滚动，不改变卡片高度）
+
+- 2026-12-18 第二轮构建（`zsh build-swift.sh` 退出码 0，DMG 校验通过）复核：
+  - 概览 hero 在 1100 宽保持单行、图标无底板放大；侧栏与详情共享自定义背景图（无系统蒙层）；卡片恢复半透明透视。
+  - 性能页线程条 / GPU 引擎条收细到 5pt、卡片底部统一内边距、电池阴影已去除。
 
 ## 4. 注意事项
 

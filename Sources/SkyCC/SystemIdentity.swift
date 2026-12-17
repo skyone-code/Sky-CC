@@ -80,96 +80,83 @@ struct MonitorHeroBar: View {
     @EnvironmentObject var store: MonitorStore
 
     var body: some View {
-        // 2026-11-18（最小宽排查）：原布局「图标 + 机型名/3 芯片 + 右侧 4 统计」
-        // 固有宽 ~780，是概览页在窗口最小宽 + 侧边栏（详情列 ~788）下被裁切的
-        // 元凶 —— 芯片不换行、统计一行 4 格 + 3 分隔线，谁也压不动。
-        // 用 ViewThatFits 提供宽窄两版：放得下用单行（现状），放不下统计
-        // 整排换到第二行，芯片/名称行照旧 —— 内容不减，只是折行。
-        ViewThatFits(in: .horizontal) {
-            heroRow(statsBelow: false)
-            heroRow(statsBelow: true)
+        // 2026-12-18：hero 条始终单行（用户要求最窄宽度也不折成两行）。
+        // 图标去掉底板、直接用原图放大；统计块压缩为紧凑 4 格；名称列可弹性收缩，
+        // 保证最小窗口宽度下仍保持一行。
+        HStack(alignment: .center, spacing: 11) {
+            heroIcon
+            nameColumn
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            statsRow
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
         .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
-    }
-
-    @ViewBuilder
-    private func heroRow(statsBelow: Bool) -> some View {
-        if statsBelow {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 14) {
-                    heroIcon
-                    nameColumn
-                    Spacer(minLength: 12)
-                }
-                statsRow
-            }
-        } else {
-            HStack(alignment: .center, spacing: 14) {
-                heroIcon
-                nameColumn
-                Spacer(minLength: 12)
-                statsRow
-            }
-        }
     }
 
     private var heroIcon: some View {
         Group {
-            ZStack {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                SkyCCMTheme.accent.opacity(0.18),
-                                SkyCCMTheme.accentAlt.opacity(0.10)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
-                if let computer = NSImage(named: NSImage.Name("NSComputer")) {
-                    Image(nsImage: computer)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: 44, height: 36)
-                } else {
-                    Image(systemName: "laptopcomputer")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(SkyCCMTheme.accent)
-                }
+            if let computer = NSImage(named: NSImage.Name("NSComputer")) {
+                Image(nsImage: computer)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 50, height: 40)
+            } else {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(SkyCCMTheme.accent)
+                    .frame(width: 50, height: 40)
             }
-            .frame(width: 64, height: 54)
         }
+        .fixedSize()
         .accessibilityHidden(true)
     }
 
     private var nameColumn: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(machineName)
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
+                .minimumScaleFactor(0.72)
             HStack(spacing: 5) {
-                Chip(text: macOSFull, color: Theme.blue)
-                Chip(text: modelID, color: Theme.dim)
-                Chip(text: store.connected ? "后台服务在线" : "后台服务离线",
-                     color: store.connected ? Theme.green : Theme.red,
-                     filled: !store.connected)
+                heroChip(macOSFull, color: Theme.blue)
+                heroChip(modelID, color: Theme.dim)
+                heroChip(store.connected ? "后台服务在线" : "后台服务离线",
+                         color: store.connected ? Theme.green : Theme.red,
+                         filled: !store.connected)
             }
         }
     }
 
+    private func heroChip(_ text: String, color: Color, filled: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(filled ? Color.white : color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background {
+                if filled {
+                    Capsule().fill(color.skyHueGradient(startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    Capsule().fill(color.opacity(0.14))
+                }
+            }
+            .overlay(Capsule().strokeBorder(filled ? Color.white.opacity(0.26) : color.opacity(0.30), lineWidth: 0.8))
+    }
+
     private var statsRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             heroStat("运行时间", compactUptime(BackendService.double(store.overview, "uptime") ?? 0), "clock")
             heroStat("进程", "\(BackendService.int(store.overview, "process_count") ?? 0)", "list.bullet")
             heroStat("热压", thermalText, "thermometer.medium")
             heroStat("电源", powerModeText, "bolt")
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func heroStat(_ label: String, _ value: String, _ icon: String) -> some View {
@@ -182,24 +169,25 @@ struct MonitorHeroBar: View {
             default: return Theme.dim2
             }
         }()
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(tint)
-                Text(label).font(.system(size: 10))
+                Text(label).font(.system(size: 9))
                     .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(minWidth: 78, alignment: .leading)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(minWidth: 60, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7))
     }
 

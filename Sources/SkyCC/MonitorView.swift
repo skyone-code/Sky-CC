@@ -261,7 +261,7 @@ struct MonitorView: View {
                 .font(.system(size: 8.5).monospacedDigit())
                 .foregroundStyle(Theme.dim2)
                 .frame(width: 21, alignment: .leading)
-            MiniBar(value: v / 100, color: Theme.blue, height: 7, gradient: true)
+            MiniBar(value: v / 100, color: Theme.blue, height: 5, gradient: true)
                 .frame(maxWidth: .infinity)
             Text(String(format: "%.0f%%", v))
                 .font(.system(size: 8.5, weight: .medium).monospacedDigit())
@@ -435,7 +435,7 @@ struct MonitorView: View {
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Theme.txt)
             }
-            MiniBar(value: v / 100, color: color, height: 7, gradient: true)
+            MiniBar(value: v / 100, color: color, height: 5, gradient: true)
         }
     }
 
@@ -1149,8 +1149,6 @@ struct MonitorView: View {
                                     .fill((pct > 20 ? Theme.green : Theme.red)
                                         .skyHueGradient(startPoint: .top, endPoint: .bottom))
                                     .frame(height: max(6, inner * min(max(pct, 0), 100) / 100))
-                                    .shadow(color: (pct > 20 ? Theme.green : Theme.red).opacity(0.25),
-                                            radius: 8, y: 2)
                             }
                             .padding(4)
                         }
@@ -1160,7 +1158,6 @@ struct MonitorView: View {
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(Color.white)
-                            .shadow(color: Color.black.opacity(0.25), radius: 2, y: 1)
                     }
                     .frame(width: 86)
                     .frame(maxHeight: .infinity)

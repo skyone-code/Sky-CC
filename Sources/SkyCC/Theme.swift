@@ -525,59 +525,24 @@ struct GlassCardSurface<S: Shape>: ViewModifier {
         if #available(macOS 26.0, *), skin.isGlassActive {
             content.glassEffect(.clear, in: shape)
         } else {
-            // Soft Glass 卡片：稍带品牌色的深色/浅色渐变底 + 左上角色晕 +
-            // 顶部柔光 + 上亮下暗描边 + 柔和投影。
+            // 半透明卡片底（2026-12-18 性能优化）：保留单层半透底 + 轻描边，
+            // 去掉多层渐变叠加与大面积阴影——每秒刷新时重绘成本明显降低，
+            // 且恢复原本对页面背景图/底色的半透明透视。
             let isDark = colorScheme == .dark
             content
                 .background(
-                    ZStack {
-                        shape.fill(
-                            LinearGradient(
-                                colors: isDark
-                                    ? [Color(red: 0.145, green: 0.165, blue: 0.215), Color(red: 0.095, green: 0.108, blue: 0.145)]
-                                    : [Color.white, Color(red: 0.965, green: 0.972, blue: 0.988)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        shape.fill(
-                            RadialGradient(
-                                colors: [
-                                    tint.opacity(isDark ? 0.20 : 0.075),
-                                    Color.clear
-                                ],
-                                center: .topLeading,
-                                startRadius: 0,
-                                endRadius: 280
-                            )
-                        )
-                        shape.fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isDark ? 0.075 : 0.50),
-                                    Color.white.opacity(0.0)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .center
-                            )
-                        )
-                    }
+                    shape.fill(
+                        Color(nsColor: .controlBackgroundColor)
+                            .opacity(isDark ? 0.84 : 0.90)
+                    )
                 )
                 .overlay(
                     shape.stroke(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.24 : 0.95),
-                                Color.white.opacity(isDark ? 0.05 : 0.42)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.0
+                        Color.white.opacity(isDark ? 0.16 : 0.72),
+                        lineWidth: 0.8
                     )
                     .allowsHitTesting(false)
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.28 : 0.10), radius: 16, x: 0, y: 8)
         }
     }
 }
@@ -595,6 +560,67 @@ struct SidebarGlassPanelModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// macOS 26 上 NavigationSplitView 会给侧边栏自动套一层系统 Liquid Glass 容器
+/// （NSContainerConcentricGlassEffectView）和 NSBlurryAlleywayView 背板，既挡住
+/// 页面背景图又很吃 GPU。这里只清掉**系统壳**，不影响应用自己的玻璃皮肤开关：
+///   · 隐藏 NSBlurryAlleywayView（系统背板）
+///   · 把系统侧栏玻璃容器改成 .clear 且取消染色
+struct SidebarSystemChromeClearer: NSViewRepresentable {
+    func makeNSView(context: Context) -> ProbeView {
+        let v = ProbeView()
+        return v
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.scheduleApply()
+    }
+
+    final class ProbeView: NSView {
+        private var applyWork: DispatchWorkItem?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleApply()
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            scheduleApply()
+        }
+
+        func scheduleApply() {
+            applyWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.applyNow() }
+            applyWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        }
+
+        private func applyNow() {
+            guard let root = window?.contentView else { return }
+            func walk(_ v: NSView) {
+                let name = String(describing: type(of: v))
+                if name == "NSBlurryAlleywayView" {
+                    v.isHidden = true
+                }
+                if #available(macOS 26.0, *), name == "NSContainerConcentricGlassEffectView",
+                   let g = v as? NSGlassEffectView {
+                    g.style = .clear
+                    g.tintColor = .clear
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(root)
+        }
+    }
+}
+
+extension View {
+    /// 去掉 macOS 26 系统自动加在侧栏上的附加玻璃/背板（不触碰应用自己的玻璃模式）。
+    func sidebarClearSystemChrome() -> some View {
+        background(SidebarSystemChromeClearer().allowsHitTesting(false))
     }
 }
 
@@ -740,11 +766,10 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
                 }
             }
             content
-            // 2.10：撑满所在网格单元的高度，同行的卡片才会一样高
-            // （Spacer(minLength: 0) 在没有额外空间时不占一点高度）
-            Spacer(minLength: 0)
         }
         // 四边统一内边距（默认 18），标题与正文间距 13；圆角 18 更贴近新版 macOS 卡片观感。
+        // 不再在末尾放 Spacer：VStack(spacing:) 会在它前面额外叠加 13pt 间距，
+        // 导致所有卡片底部比设定内边距多出一截（固定底边距由 contentPadding 决定）。
         .padding(contentPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), tint: cardTint))

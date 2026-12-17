@@ -1006,6 +1006,8 @@ struct RootView: View {
         // 选了侧边栏专属图时 sidebarBackground() 铺那张图遮住公共层，没选就直达公共层。
         // 2026-12-14：挂 VStack 上（logo 挪出 List 后，专属图要盖住整列含 logo 区）。
         .sidebarBackground()
+        // 2026-12-18：清掉 macOS 26 系统自动附加的侧栏玻璃/背板，透出底部背景。
+        .sidebarClearSystemChrome()
         // 2026-12-14 定稿（C35 原型）：macOS 26 上侧边栏上探进标题栏区域——
         // 红绿灯落在侧边栏里（原生 Finder 同形态）。<26 有系统真标题栏占位，不需要。
         .sidebarTopExtend()
