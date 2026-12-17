@@ -22,6 +22,13 @@ enum SkyCCMTheme {
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
+
+    /// 大号主数值的轻微纵向明暗渐变（浅/深色自动跟随系统 primary 色）
+    static let heroTextGradient = LinearGradient(
+        colors: [Color.primary, Color.primary.opacity(0.72)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 }
 
 // MARK: - 主按钮（SkyMS SkyMSPrimaryButtonStyle）
@@ -85,11 +92,36 @@ struct SkyCCMPageHeaderIcon: View {
 /// 卡片内嵌面板：10 圆角 + 3.5% 轻底 + 6% 描边，无阴影（禁止卡片套阴影卡片）
 struct SkyMSInnerPanelModifier: ViewModifier {
     var radius: CGFloat = 10
+    @Environment(\.colorScheme) private var colorScheme
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let isDark = colorScheme == .dark
         content
-            .background(shape.fill(Color.primary.opacity(0.035)))
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8))
+            .background(
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color.primary.opacity(isDark ? 0.055 : 0.040),
+                            Color.primary.opacity(isDark ? 0.028 : 0.022)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isDark ? 0.10 : 0.75),
+                            Color.primary.opacity(isDark ? 0.07 : 0.08)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            )
     }
 }
 

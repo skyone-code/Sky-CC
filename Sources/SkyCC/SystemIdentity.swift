@@ -116,18 +116,33 @@ struct MonitorHeroBar: View {
 
     private var heroIcon: some View {
         Group {
-            if let computer = NSImage(named: NSImage.Name("NSComputer")) {
-                Image(nsImage: computer)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 74, height: 58)
-            } else {
-                Image(systemName: "laptopcomputer")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(SkyCCMTheme.accent)
-                    .frame(width: 74, height: 58)
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                SkyCCMTheme.accent.opacity(0.18),
+                                SkyCCMTheme.accentAlt.opacity(0.10)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                if let computer = NSImage(named: NSImage.Name("NSComputer")) {
+                    Image(nsImage: computer)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 44, height: 36)
+                } else {
+                    Image(systemName: "laptopcomputer")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(SkyCCMTheme.accent)
+                }
             }
+            .frame(width: 64, height: 54)
         }
         .accessibilityHidden(true)
     }
@@ -135,7 +150,7 @@ struct MonitorHeroBar: View {
     private var nameColumn: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(machineName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
             HStack(spacing: 5) {
@@ -149,34 +164,43 @@ struct MonitorHeroBar: View {
     }
 
     private var statsRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 8) {
             heroStat("运行时间", compactUptime(BackendService.double(store.overview, "uptime") ?? 0), "clock")
-            heroDivider
             heroStat("进程", "\(BackendService.int(store.overview, "process_count") ?? 0)", "list.bullet")
-            heroDivider
             heroStat("热压", thermalText, "thermometer.medium")
-            heroDivider
             heroStat("电源", powerModeText, "bolt")
         }
     }
 
-    private var heroDivider: some View {
-        Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1, height: 26).padding(.horizontal, 10)
-    }
-
     private func heroStat(_ label: String, _ value: String, _ icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 10))
-                Text(label).font(.system(size: 10.5))
+        let tint: Color = {
+            switch icon {
+            case "clock": return Theme.blue
+            case "list.bullet": return Theme.cyan
+            case "thermometer.medium": return thermalText == "正常" ? Theme.green : Theme.amber
+            case "bolt": return Theme.amber
+            default: return Theme.dim2
             }
-            .foregroundStyle(Theme.dim2)
+        }()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(label).font(.system(size: 10))
+                    .foregroundStyle(Theme.dim2)
+            }
             Text(value)
-                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 13, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Theme.txt)
                 .lineLimit(1)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minWidth: 78, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7))
     }
 
     // MARK: 取值（与原概览页同源）
@@ -236,12 +260,10 @@ struct SystemIdentitySection: View {
 
     var body: some View {
         Grid(horizontalSpacing: 14, verticalSpacing: 14) {
-            // 2026-11-16（用户反馈）：设备卡 5 行、本机卡 7 行，高度不同；
-            // GridRow 默认垂直居中会把矮的那张顶下去，两卡顶边错开。
-            // 显式 .top 对齐，与下方风扇/电池行（HStack alignment: .top）一致。
+            // 设备 / 系统双列身份卡：扁平 5 行，每行图标 + 标签 + 右对齐数值。
             GridRow(alignment: .top) {
                 deviceCard.gridEqual()
-                machineCard.gridEqual()
+                systemCard.gridEqual()
             }
         }
         .task { await probe() }
@@ -250,48 +272,99 @@ struct SystemIdentitySection: View {
     private var deviceCard: some View {
         Card(title: "设备") {
             VStack(spacing: 0) {
-                dashRow("处理器", cpuBrandClean, coreNote)
-                dashRow("内存", memLine, dimmSub)
-                dashRow("图形", gpuNames, gpuSub)
-                dashRow("启动卷", diskText, diskSub)
-                dashRow("显示器", displayText, displaySub)
+                SkyInfoRow(icon: "cpu", tint: Theme.blue,
+                           label: "处理器", value: cpuBrandClean, sub: coreNote)
+                SkyCardDivider()
+                SkyInfoRow(icon: "display", tint: Theme.amber,
+                           label: "图形", value: gpuShort, sub: gpuSub)
+                SkyCardDivider()
+                SkyInfoRow(icon: "memorychip", tint: Theme.purple,
+                           label: "内存", value: memLine, sub: dimmSub)
+                SkyCardDivider()
+                SkyInfoRow(icon: "internaldrive.fill", tint: Theme.blue,
+                           label: "启动卷", value: diskText, sub: diskSub)
+                SkyCardDivider()
+                SkyInfoRow(icon: "display", tint: Theme.cyan,
+                           label: "显示器", value: displayText, sub: displaySub)
             }
         }
     }
 
-    private var machineCard: some View {
-        Card(title: "本机") {
+    private var systemCard: some View {
+        let os = BackendService.dict(store.overview, "os")
+        let build = BackendService.string(os, "build") ?? "—"
+        let osrel = BackendService.string(os, "osrelease")
+        let uptime = BackendService.double(store.overview, "uptime") ?? 0
+        let status = thermalText
+        return Card(title: "系统") {
             VStack(spacing: 0) {
-                dashRow("机型标识符", modelID, nil)
-                dashRow("序列号", serial ?? "读取中…", nil)
-                dashRow("处理器", cpuBrandClean, coreNote)
-                dashRow("内存", memLine, dimmSub)
-                dashRow("系统", macOSFull, nil)
-                dashRow("构建版本", BackendService.string(BackendService.dict(store.overview, "os"), "build") ?? "—", nil)
-                dashRow("启动时间", compactUptime(BackendService.double(store.overview, "uptime") ?? 0), nil)
+                SkyInfoRow(icon: "apple.logo", tint: Theme.blue,
+                           label: "系统版本", value: macOSFull,
+                           sub: osrel.map { "Darwin \($0)" })
+                SkyCardDivider()
+                SkyInfoRow(icon: "hammer.fill", tint: Theme.purple,
+                           label: "构建版本", value: build,
+                           sub: macOSFull)
+                SkyCardDivider()
+                SkyInfoRow(icon: "number", tint: Theme.cyan,
+                           label: "序列号", value: serial ?? "读取中…",
+                           sub: "设备 \(modelID)")
+                SkyCardDivider()
+                SkyInfoRow(icon: "clock.fill", tint: Theme.green,
+                           label: "启动时间", value: compactUptime(uptime),
+                           sub: bootDateText(uptime))
+                SkyCardDivider()
+                SkyInfoRow(icon: "checkmark.circle.fill",
+                           tint: status == "正常" ? Theme.green : Theme.amber,
+                           label: "系统状态", value: status,
+                           sub: "热压 \(thermalText) · 电源 \(powerModeText)",
+                           valueColor: status == "正常" ? Theme.green : Theme.amber)
             }
         }
     }
 
-    // MARK: 行组件
-
-    private func dashRow(_ key: String, _ value: String, _ sub: String?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(key).font(.system(size: 12.5)).foregroundStyle(Theme.dim)
-            Spacer(minLength: 20)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 13, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.txt)
-                    .multilineTextAlignment(.trailing)
-                if let sub, !sub.isEmpty {
-                    Text(sub).font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                        .multilineTextAlignment(.trailing)
-                }
-            }
+    private var thermalText: String {
+        switch BackendService.string(store.overview, "thermal_state") ?? "" {
+        case "nominal": return "正常"
+        case "fair": return "偏高"
+        case "serious": return "严重"
+        case "critical": return "临界"
+        default: return "—"
         }
-        .padding(.vertical, 7)
+    }
+
+    private var powerModeText: String {
+        BackendService.bool(store.overview, "low_power_mode") == true ? "低电量模式" : "常规"
+    }
+
+    private func bootDateText(_ uptime: Double) -> String {
+        guard uptime > 0 else { return "" }
+        let d = Date().addingTimeInterval(-uptime)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return "自 \(f.string(from: d))"
+    }
+
+    /// 概览身份卡里用的短型号：UHD 630 / RTX 2070 Super Max-Q
+    private var gpuShort: String {
+        let raw = gpuNames
+        guard raw != "—" else { return raw }
+        return raw.components(separatedBy: " + ").map { part -> String in
+            var t = part.trimmingCharacters(in: .whitespaces)
+            for drop in ["NVIDIA ", "Intel ", "GeForce ", "AMD ", "Radeon Graphics "] {
+                t = t.replacingOccurrences(of: drop, with: "")
+            }
+            t = t.replacingOccurrences(of: " with ", with: " ")
+            t = t.replacingOccurrences(of: "Max-Q Design", with: "Max-Q")
+            t = t.replacingOccurrences(of: "Graphics ", with: "")
+            let known: [String: String] = [
+                "UHD 630": "UHD 630",
+                "Iris Plus 655": "Iris Plus 655",
+            ]
+            if let hit = known[t] { return hit }
+            return t
+        }.joined(separator: " + ")
     }
 
     // MARK: 取值

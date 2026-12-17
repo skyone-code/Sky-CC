@@ -157,6 +157,28 @@
 
 **涉及文件**：`DriversView.swift`、`FanRPMCard.swift`。
 
+### 2.11 概览页 / 性能监测页卡片重构定稿（2026-12-18）
+
+**问题**：
+- 旧卡片沿用早期内嵌面板 / 2×2 小块结构，概览身份卡视觉与 hero 条不搭配，本机卡重复显示 `MacBookPro16,1`。
+- 存储卡把容量卷当网速展示下载/上传速度；SMART 两盘竖排占空间。
+- 性能页卡片信息拥挤且底部边距不一致；GPU 引擎/遥测各占一大块、核显与独显摘要分散；风扇卡空、电池图形背面有多余面板框；网络多接口撑高卡片。
+
+**修改**：
+- `Theme.Card` 增加 `contentPadding`（默认 18，性能页统一 16）并让根视图 `maxHeight: .infinity`，配合 `gridEqual()` 撑满 Grid 行高；`SkyInfoRow` 调整为 28pt 图标块 + 右对齐主/副值。
+- **概览页**：hero 统计改四个独立淡底描边块；设备 / 系统双列身份卡改为扁平 5 行（设备：处理器/图形短型号/内存/启动卷/显示器；系统：系统版本/构建版本/序列号/启动时间/系统状态）；存储卡去掉下载/上传速度，卷行改挂载点 + 设备/文件系统胶囊 + 6pt 渐变容量条，SMART 区最多两块盘并排一行、单盘占满。
+- **性能监测页**：
+  - CPU：标题 badge 为型号 + 实时频率，右侧 `6 核 / 12 线程`；主行加频率/温度/功耗胶囊；线程改 4×3、7pt 条、内边距 10；核心温度去掉标题与条形，改 `C0–C5` 六个着色胶囊。
+  - GPU：标题 badge 为完整独显型号 + 降频徽标，右侧 `第三方驱动`；中部去掉两个小标题，左侧 2×2 引擎（7pt 条）与右侧 3×2 遥测（8.5/11pt）等高；底部两行摘要（RTX 仅显存；Intel 核显利用率 + 显存，等宽两列 + 4pt 满宽薄条）。
+  - 内存：曲线 + 10pt 分段条 + 四色图例/压力状态 + 底部 4 项等宽并排面板。
+  - 网络：速率面板 + 双曲线 + 单行主接口；`全部 N 个接口 ›` 胶囊按钮用 popover 展开全部非回环接口，不改变卡片高度。
+  - 风扇：`SkyRingGauge` 74pt 圆环居中 + 中间 27pt RPM（`minimumScaleFactor(0.55)` 防止窄宽截断）+ 右侧分隔线后两列右对齐 15pt 统计（最高 / 占空比）；去掉温度、最低、静音与下方条。
+  - 电池：去掉背板框，电池图形直接放在卡片底色上（86pt 宽 + 内部白色百分比）；右侧 2×2 指标面板 + 三行详情面板（满充容量按电压换算 Wh，缺失回退 mAh）。
+- 新增 `SkyRingGauge`（`Widgets.swift`）；性能页曲线统一 `sparkBox` 作为弹性区吸收行高差，底部内容距卡片边沿统一 16+1pt。
+- 文档同步：`SkyCC-UI设计规范.md` 补充概览页 / 性能页卡片定稿规范与反模式清单。
+
+**涉及文件**：`Theme.swift`、`Widgets.swift`、`OverviewView.swift`、`SystemIdentity.swift`、`MonitorView.swift`、`FanRPMCard.swift`、`docs/SkyCC-UI设计规范.md`、`docs/SkyCC-UI改版记录.md`。
+
 ## 3. 验证记录
 
 - 每批修改后执行 `zsh build-swift.sh`，构建成功。
@@ -170,6 +192,10 @@
   - 自定义调色板：`/tmp/skycc_r5_palette2.png`
   - 最终 1100 宽性能/驱动页：`/tmp/r17_perf.png`、`/tmp/r17_drivers.png`
   - 最窄 1020 宽适配：`/tmp/r16_perf_narrow_top.png`、`/tmp/r16_perf_narrow_bottom.png`、`/tmp/r16_narrow_bottom.png`、`/tmp/r16_light.png`、`/tmp/r16_drivers.png`
+- 2026-12-18 卡片定稿构建复核（`zsh build-swift.sh` 退出码 0，DMG 校验通过）：
+  - 概览页顶部与存储卡底部：`/tmp/skycc_ov_top_new.png`、`/tmp/skycc_ov_bottom_new.png`（双列身份卡、6 卷存储条、两块 NVMe SMART 并排正常）
+  - 性能页顶部与底部：`/tmp/skycc_perf_new_top.png`、`/tmp/skycc_perf_new_bottom.png`（核心温度 C0–C5 胶囊完整、风扇 `CPU 风扇 / dGPU 风扇` 与 27pt RPM 无省略、网络主接口 en2 选出 IPv4）
+  - 网络接口弹窗：`/tmp/skycc_perf_popover.png`、`/tmp/skycc_perf_popover_full.png`（13 个接口可滚动，不改变卡片高度）
 
 ## 4. 注意事项
 

@@ -6,6 +6,149 @@ import SwiftUI
 // 每张指标卡自带 90 秒迷你曲线 —— 视觉密度接近 Stats，但信息量按本机
 // 实际能采到的字段铺满（不再只有几个指标）。
 
+/// 统一的小图标方块：渐变色底 + 细描边 + 着色图标，卡片头和内容行共用。
+struct SkyIconTile: View {
+    var icon: String
+    var tint: Color
+    var size: CGFloat = 28
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.26), tint.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), tint.opacity(0.18)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            Image(systemName: icon)
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// 指标胶囊：图标 + 数值，用于温度 / 功耗 / 帧率这类次级主指标。
+struct SkyMetricPill: View {
+    var icon: String
+    var text: String
+    var tint: Color
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(text)
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.12)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 0.7)
+        )
+    }
+}
+
+/// 概览身份卡的一行：图标 + 标签 + 右对齐主值/副值。
+struct SkyInfoRow: View {
+    var icon: String
+    var tint: Color
+    var label: String
+    var value: String
+    var sub: String? = nil
+    var valueColor: Color = Theme.txt
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 11) {
+            SkyIconTile(icon: icon, tint: tint, size: 28)
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.dim)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(valueColor)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let sub, !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 10)
+    }
+}
+
+/// 圆形仪表：风扇转速 / 占比等（SkyMS 风格，中心显示主值与单位）。
+struct SkyRingGauge: View {
+    var progress: Double
+    var color: Color
+    var value: String
+    var unit: String = "RPM"
+    var size: CGFloat = 74
+
+    var body: some View {
+        let p = min(max(progress, 0), 1)
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.075), lineWidth: size * 0.062)
+            Circle()
+                .trim(from: 0, to: p)
+                .stroke(color, style: StrokeStyle(lineWidth: size * 0.062, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 1) {
+                Text(value)
+                    .font(.system(size: size * 0.26, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.txt)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(unit)
+                    .font(.system(size: max(7.5, size * 0.10), weight: .medium))
+                    .foregroundStyle(Theme.dim2)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// 曲线区域的内嵌面板：让 90 秒曲线有明确的视觉容器，不再悬空。
+struct SkySparkPanelModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .skyMSInnerPanel(radius: 12)
+    }
+}
+
+extension View {
+    func skySparkPanel() -> some View { modifier(SkySparkPanelModifier()) }
+}
+
 /// 胶囊标签（照 Vela-X Pill：填充 12% + 描边 40% 的双层胶囊）
 struct Chip: View {
     var text: String
@@ -258,6 +401,23 @@ struct StackedBar: View {
             }
         }
         .frame(height: height)
+    }
+}
+
+/// 卡片内的轻分隔线：中间实、两端渐隐，替代生硬的系统 Divider。
+struct SkyCardDivider: View {
+    var body: some View {
+        LinearGradient(
+            colors: [
+                Color.primary.opacity(0.02),
+                Color.primary.opacity(0.12),
+                Color.primary.opacity(0.02)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        .frame(height: 1)
+        .allowsHitTesting(false)
     }
 }
 

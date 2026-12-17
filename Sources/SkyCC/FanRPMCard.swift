@@ -1,17 +1,18 @@
 import SwiftUI
 
-/// 风扇卡片：CPU / dGPU 双风扇信息面板 + 当前散热模式胶囊。
-///
-/// 3.0.4.5（2026-11-14 用户要求）：从「控制」页挪到「概览」页。
-/// 2026-12-18（用户反馈）：原双大圆环对比电池卡显得太空，改为两块信息密度
-/// 更高的内嵌面板（小进度环 + 大转速 + 温度胶囊 + 渐变负载条 + 占空/满速行），
-/// 高度与电池卡对齐，不再留大片空白。
+/// 风扇卡片：两路全宽风扇行（圆环 + 最高转速 / 占空比），右侧大号数据右对齐。
 struct FanRPMCard: View {
     @EnvironmentObject var store: MonitorStore
 
     var body: some View {
         let avail = BackendService.bool(store.fan, "available") ?? false
         return Card(title: "风扇 · SkyCCEC",
+                    contentPadding: 16,
+                    badge: {
+                        Text("EC 风扇控制")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.dim2)
+                    },
                     trailing: { Chip(text: fanModeText, color: Theme.blue) }) {
             if !avail {
                 HStack(spacing: 8) {
@@ -20,19 +21,18 @@ struct FanRPMCard: View {
                         .font(.system(size: 12.5)).foregroundStyle(Theme.dim)
                 }
             } else {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     fanRow(name: "CPU",
-                           rpm: BackendService.int(store.live, "rpm_cpu") ?? 0,
-                           temp: BackendService.int(store.live, "temp_cpu") ?? 0)
+                           rpm: BackendService.int(store.live, "rpm_cpu") ?? 0)
                     fanRow(name: "dGPU",
-                           rpm: BackendService.int(store.live, "rpm_gpu") ?? 0,
-                           temp: BackendService.int(store.live, "temp_gpu") ?? 0)
+                           rpm: BackendService.int(store.live, "rpm_gpu") ?? 0)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
-    /// 环色/进度条色随绝对转速分档：<2500 绿、2500–3500 蓝、3500–4500 橙、4500+ 红。
+    /// 环色随绝对转速分档：<2500 绿、2500–3500 蓝、3500–4500 橙、4500+ 红。
     private func fanAccent(_ rpm: Int) -> Color {
         switch Double(rpm) {
         case ..<2500: return Theme.green
@@ -42,72 +42,80 @@ struct FanRPMCard: View {
         }
     }
 
-    /// 单路风扇横条面板：名称 + 温度胶囊 / 大号转速 / 渐变负载条 / 占空与满速说明。
-    /// 两路上下堆叠，内容自然撑满，无固定高度与中间空洞；窄宽度下只缩 RPM，不断行。
-    private func fanRow(name: String, rpm: Int, temp: Int) -> some View {
+    private func fanRow(name: String, rpm: Int) -> some View {
         let progress = min(1.0, max(0.0, Double(rpm) / 6000.0))
         let accent = fanAccent(rpm)
-        let tempColor = store.tempColor(Double(temp))
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 7) {
-                Image(systemName: "fanblades.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .fixedSize()
+        let duty = Int((progress * 100).rounded())
+        return HStack(alignment: .center, spacing: 10) {
+            SkyRingGauge(progress: progress, color: accent,
+                         value: "\(rpm)", unit: "RPM", size: 74)
+                .frame(width: 74, height: 74)
+
+            VStack(alignment: .leading, spacing: 5) {
                 Text("\(name) 风扇")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Theme.txt)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                Text("\(temp)℃")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(tempColor)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(tempColor.opacity(0.13)))
-                Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: -2) {
-                    Text("转速")
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("\(rpm)")
+                        .font(.system(size: 27, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                        .layoutPriority(1)
+                    Text("RPM")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(rpm)")
-                            .font(.system(size: 27, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.txt)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                        Text("RPM")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
+                        .tracking(0.4)
+                        .fixedSize()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            MiniBar(value: progress, color: accent, height: 5, gradient: true)
-                .animation(.easeInOut(duration: 0.5), value: rpm / 20)
+            Rectangle()
+                .fill(Color.primary.opacity(0.075))
+                .frame(width: 1, height: 42)
 
-            HStack(spacing: 4) {
-                Text("占空 \(Int((progress * 100).rounded()))%")
-                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.dim)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Text("满速 6000 RPM")
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(Theme.dim2)
-                    .lineLimit(1)
+            HStack(spacing: 12) {
+                fanMetric(label: "最高", value: "\(rpm) RPM", color: Theme.txt)
+                fanMetric(label: "占空比", value: "\(duty)%", color: accent)
             }
+            .fixedSize()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .skyMSInnerPanel(radius: 12)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7))
+        .animation(.easeInOut(duration: 0.45), value: rpm / 20)
+    }
+
+    private func fanMetric(label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(label)
+                .font(.system(size: 9.5))
+                .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+    }
+
+    private var fanRowMode: String {
+        switch BackendService.string(store.fan, "actual") ?? "" {
+        case "normal": return "自动模式"
+        case "boost": return "基准模式"
+        case "custom": return "手动模式"
+        case "curve": return "曲线模式"
+        default: return "自动模式"
+        }
     }
 
     private var fanModeText: String {

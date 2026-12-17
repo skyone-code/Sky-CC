@@ -517,6 +517,7 @@ func styledLabel(_ t: String) -> String {
 /// 胶囊徽标仍走 panel 半透底，玻璃不叠玻璃。
 struct GlassCardSurface<S: Shape>: ViewModifier {
     var shape: S
+    var tint: Color = SkyCCMTheme.accent
     @ObservedObject private var skin = SkinCenter.shared
     @Environment(\.colorScheme) private var colorScheme
 
@@ -524,26 +525,36 @@ struct GlassCardSurface<S: Shape>: ViewModifier {
         if #available(macOS 26.0, *), skin.isGlassActive {
             content.glassEffect(.clear, in: shape)
         } else {
-            // SkyMS 标准卡片：16 圆角（调用方传入）+ 上下渐变的半透控制底 + 左上高光 +
-            // 白到透明的 0.8pt 渐变描边 + 柔和投影。
+            // Soft Glass 卡片：稍带品牌色的深色/浅色渐变底 + 左上角色晕 +
+            // 顶部柔光 + 上亮下暗描边 + 柔和投影。
             let isDark = colorScheme == .dark
             content
                 .background(
                     ZStack {
                         shape.fill(
                             LinearGradient(
+                                colors: isDark
+                                    ? [Color(red: 0.145, green: 0.165, blue: 0.215), Color(red: 0.095, green: 0.108, blue: 0.145)]
+                                    : [Color.white, Color(red: 0.965, green: 0.972, blue: 0.988)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        shape.fill(
+                            RadialGradient(
                                 colors: [
-                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.90 : 0.94),
-                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.82 : 0.88)
+                                    tint.opacity(isDark ? 0.20 : 0.075),
+                                    Color.clear
                                 ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                                center: .topLeading,
+                                startRadius: 0,
+                                endRadius: 280
                             )
                         )
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(isDark ? 0.045 : 0.30),
+                                    Color.white.opacity(isDark ? 0.075 : 0.50),
                                     Color.white.opacity(0.0)
                                 ],
                                 startPoint: .topLeading,
@@ -556,17 +567,17 @@ struct GlassCardSurface<S: Shape>: ViewModifier {
                     shape.stroke(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isDark ? 0.17 : 0.90),
-                                Color.white.opacity(isDark ? 0.04 : 0.30)
+                                Color.white.opacity(isDark ? 0.24 : 0.95),
+                                Color.white.opacity(isDark ? 0.05 : 0.42)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.8
+                        lineWidth: 1.0
                     )
                     .allowsHitTesting(false)
                 )
-                .shadow(color: Color.black.opacity(isDark ? 0.20 : 0.07), radius: 10, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(isDark ? 0.28 : 0.10), radius: 16, x: 0, y: 8)
         }
     }
 }
@@ -587,6 +598,33 @@ struct SidebarGlassPanelModifier: ViewModifier {
     }
 }
 
+/// 卡片标题左侧的小图标（自动按标题关键词匹配；未识别的标题只保留渐变竖条）。
+enum SkyCardGlyph {
+    static func spec(for title: String) -> (symbol: String, tint: Color)? {
+        let t = title.lowercased()
+        if t.contains("cpu") || t.contains("处理器") { return ("cpu", Theme.blue) }
+        if t.contains("gpu") || t.contains("显卡") || t.contains("图形") { return ("display", Theme.amber) }
+        if t.contains("内存") || t.contains("memory") { return ("memorychip", Theme.purple) }
+        if t.contains("网络") || t.contains("网速") { return ("network", Theme.cyan) }
+        if t.contains("电池") { return ("battery.75", Theme.green) }
+        if t.contains("风扇") { return ("fanblades.fill", Theme.cyan) }
+        if t.contains("存储") { return ("internaldrive.fill", Theme.blue) }
+        if t.contains("本机") { return ("laptopcomputer", SkyCCMTheme.accentAlt) }
+        if t.contains("设备") { return ("desktopcomputer", Theme.blue) }
+        if t.contains("驱动") { return ("shippingbox.fill", Theme.blue) }
+        if t.contains("灯") { return ("keyboard.fill", Theme.purple) }
+        if t.contains("状态栏") || t.contains("预览") { return ("menubar.rectangle", Theme.cyan) }
+        if t.contains("版本") { return ("tag.fill", Theme.blue) }
+        if t.contains("外观") || t.contains("通用") { return ("paintbrush.fill", Theme.purple) }
+        if t.contains("背景") { return ("photo.fill", Theme.blue) }
+        if t.contains("系统") || t.contains("启动参数") { return ("gearshape.fill", Theme.dim) }
+        if t.contains("相机") { return ("video.fill", Theme.cyan) }
+        if t.contains("健康") || t.contains("体检") { return ("heart.text.square.fill", Theme.green) }
+        if t.contains("服务") { return ("bolt.horizontal.circle.fill", Theme.green) }
+        return nil
+    }
+}
+
 /// 圆角卡片容器。
 ///
 /// 2026-11-18（极限优化）：badge / trailing 由 `(() -> AnyView)?` 改为泛型
@@ -595,17 +633,28 @@ struct SidebarGlassPanelModifier: ViewModifier {
 /// 调用点只需去掉 AnyView(...) 包装，不传 badge/trailing 的调用完全不变。
 struct Card<Badge: View, Trailing: View, Content: View>: View {
     var title: String? = nil
+    /// 可选标题图标；不传时按标题关键词自动匹配（SkyCardGlyph）。
+    var icon: String? = nil
+    var tint: Color = SkyCCMTheme.accent
     /// 标题文字**紧跟其后**的一个小徽标（2026-11-08 新增，给 GPU 卡的降频提示用）。
     /// 与 `trailing` 的区别：badge 贴着标题排、跟着标题走；trailing 靠右对齐。
     var badge: Badge
     var trailing: Trailing
+    /// 卡片四边内边距（默认 18；性能页按设计稿用 16）
+    var contentPadding: CGFloat = 18
     @ViewBuilder var content: Content
 
     init(title: String? = nil,
+         icon: String? = nil,
+         tint: Color = SkyCCMTheme.accent,
+         contentPadding: CGFloat = 18,
          @ViewBuilder badge: () -> Badge = { EmptyView() },
          @ViewBuilder trailing: () -> Trailing = { EmptyView() },
          @ViewBuilder content: () -> Content) {
         self.title = title
+        self.icon = icon
+        self.tint = tint
+        self.contentPadding = contentPadding
         self.badge = badge()
         self.trailing = trailing()
         self.content = content()
@@ -623,6 +672,11 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
         return head.trimmingCharacters(in: .whitespaces)
     }
 
+    private func cardGlyph(_ title: String) -> (symbol: String, tint: Color)? {
+        if let icon { return (icon, tint) }
+        return SkyCardGlyph.spec(for: title)
+    }
+
     /// 标题样式化。原本一律 `uppercased()`，但 dGPU / iGPU 这类标识符有语义大小写，
     /// 转成全大写就成了 DGPU，读起来像缩写而不是「d + GPU」。
     /// 规则见文件级 `styledLabel`。
@@ -636,30 +690,64 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
     @ObservedObject private var skin = SkinCenter.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let cardTint = cardGlyph(displayTitle ?? "")?.tint ?? SkyCCMTheme.accent
+        VStack(alignment: .leading, spacing: 13) {
             if let t = displayTitle {
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(SkyCCMTheme.accentGradient)
-                        .frame(width: 3, height: 14)
+                let glyph = cardGlyph(t)
+                HStack(spacing: 9) {
+                    if let g = glyph {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            g.tint.opacity(0.28),
+                                            g.tint.opacity(0.11)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.28),
+                                            g.tint.opacity(0.18)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.8
+                                )
+                            Image(systemName: g.symbol)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(g.tint)
+                        }
+                        .frame(width: 28, height: 28)
+                    } else {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(SkyCCMTheme.accentGradient)
+                            .frame(width: 3, height: 16)
+                    }
                     Text(styledLabel(t))
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
                     badge
-                    Spacer()
+                    Spacer(minLength: 4)
                     trailing
                 }
             }
             content
-            // 2026-10-19：撑满所在网格单元的高度，同行的卡片才会一样高
+            // 2.10：撑满所在网格单元的高度，同行的卡片才会一样高
             // （Spacer(minLength: 0) 在没有额外空间时不占一点高度）
             Spacer(minLength: 0)
         }
-        // 四边统一 16。注意尾部那个 `Spacer` 前面还有本 VStack 的 12pt 段间距，
-        // 所以内容最后一行到卡片下沿的实际观感是 28pt（2026-11-08 实测）。
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        // 四边统一内边距（默认 18），标题与正文间距 13；圆角 18 更贴近新版 macOS 卡片观感。
+        .padding(contentPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), tint: cardTint))
     }
 }
 
