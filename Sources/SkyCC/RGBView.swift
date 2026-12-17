@@ -231,7 +231,7 @@ struct RGBView: View {
             }
         }
         .pageToolbarHeader(title: "灯效",
-                           sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B") {
+                           sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B", icon: "keyboard") {
             HStack(spacing: 10) {
                 badge(on: rgbAvailable, onText: "键盘在线", offText: "键盘离线")
                 badge(on: lightbarAvailable, onText: "海岸灯可用", offText: "海岸灯离线")

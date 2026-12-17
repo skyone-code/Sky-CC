@@ -139,7 +139,7 @@ struct DriversView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新")
+        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver")
         .onAppear(perform: refresh)
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in
@@ -503,7 +503,7 @@ struct DriversView: View {
                            ? "下载并安装 \(nvidiaState.latestVersion ?? "")"
                            : (nvidiaState.latestVersion.map { "安装驱动 \($0)" } ?? "安装驱动"))))
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .tint(Theme.amber)
             .disabled(installPhase.isBusy)
         }
@@ -708,7 +708,7 @@ struct DriversView: View {
                            ? "下载并安装 \(networkState.latestVersion ?? "")"
                            : (networkState.latestVersion.map { "安装驱动 \($0)" } ?? "安装驱动"))))
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .tint(Theme.amber)
             .disabled(networkPhase.isBusy)
         }
@@ -913,7 +913,7 @@ struct DriversView: View {
                            ? "下载并安装 \(state.latestVersion ?? "")"
                            : "立即安装")))
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .tint(Theme.amber)
             .disabled(phase.isBusy)
         }

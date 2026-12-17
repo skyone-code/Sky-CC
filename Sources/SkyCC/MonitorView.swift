@@ -96,7 +96,7 @@ struct MonitorView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "性能", sub: "每 1 秒刷新 · 一次快照取全") {
+        .pageToolbarHeader(title: "性能", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
             LiveBadge(connected: store.connected,
                       updatedAt: store.updatedAt,
                       ms: store.snapshotMs)

@@ -969,6 +969,7 @@ struct RootView: View {
         // 2026-11-15 用户定案（第三轮）：公共背景层提到整窗（侧边栏 + 详情共用一张图/一个底色），
         // 各页不再单独铺背景
         .pageBackground()
+        .tint(SkyCCMTheme.accent)
         // 2026-11-15（用户要求）：App 自更新 UI 挂根视图 —— 启动期静默检查发现更新时
         // 设置页可能根本没打开，sheet/alert 必须任何页面都能弹（拆进独立 ViewModifier，
         // 避免 body 太大触发编译器 type-check 超时）
@@ -1010,27 +1011,29 @@ struct RootView: View {
         .sidebarTopExtend()
     }
 
-    /// 侧边栏导航列表（logo 已挪出，见 sidebar 注释；2026-12-14）
+    /// 侧边栏导航列表（SkyMS 标准：毛玻璃 + 自定义分组按钮 + 渐变图标选中态）
     private var sidebarNavList: some View {
-        List(selection: $page) {
-            ForEach(Page.groups, id: \.self) { g in
-                Section {
-                    ForEach(Page.inGroup(g)) { p in
-                        navRow(p)
-                            .tag(p)
-                            .listRowSeparator(.hidden)
+        ScrollView {
+            VStack(spacing: 2) {
+                ForEach(Page.groups, id: \.self) { g in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(g)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+                        ForEach(Page.inGroup(g)) { p in
+                            navRow(p)
+                        }
                     }
-                } header: {
-                    Text(g)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .tracking(1.0)
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
         }
-        .scrollContentBackground(.hidden)
-        // 侧边栏左下角：连接状态 + 退出控制台
-        // （2026-11-17：抽成独立视图，只为它自己订阅 MonitorStore —— 见 SidebarFooter）
+        .scrollIndicators(.hidden)
+        // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
         .safeAreaInset(edge: .bottom) { SidebarFooter() }
     }
 
@@ -1079,57 +1082,55 @@ struct RootView: View {
         }
     }
 
-    /// 侧边栏一项：彩色圆角图标 + 标题 + 副标题
+    /// 侧边栏一项（SkyMS 标准：26×26 渐变图标块 + 单行标题 + 选中渐变胶囊底）
     private func navRow(_ p: Page) -> some View {
-        HStack(spacing: 10) {
-            // NVIDIA 品牌 logo 沿用在「驱动组件」合并页（2026-12-11 两驱动页合并）
-            if p == .drivers, let logo = NvidiaBrandIcon.image {
-                Image(nsImage: logo)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 24, height: 24)
-                    .padding(0)
-                    .background(Theme.green.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            } else {
-                Image(systemName: p.icon)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(p.tint)
-                    .frame(width: 24, height: 24)
-                    .background(p.tint.opacity(0.15),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                // 2026-11-15 用户反馈：浅色下侧边栏黑字（默认 primary）太扎眼 → 主文字灰；
-                // 选中项在蓝色高亮底上必须反白（浅色下深灰字看不清）
-                Text(p.title).font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(p == page ? Color.white : Theme.txt)
-                Text(p.subtitle)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(p == page ? Color.white.opacity(0.75) : Theme.dim2)
+        let selected = p == page
+        return Button {
+            page = p
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(selected ? AnyShapeStyle(SkyCCMTheme.tileGradient) : AnyShapeStyle(Color.primary.opacity(0.055)))
+                    Image(systemName: p.icon)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(selected ? Color.white : Color.secondary)
+                }
+                .frame(width: 26, height: 26)
+                .shadow(color: selected ? SkyCCMTheme.accent.opacity(0.30) : .clear, radius: 5, x: 0, y: 2)
+                .accessibilityHidden(true)
+
+                Text(p.title)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.82))
                     .lineLimit(1)
+                Spacer(minLength: 0)
+                if let kind = UpdateBadgeKind(p) {
+                    SidebarUpdateBadge(kind: kind, selected: selected)
+                }
+                if p == .drivers {
+                    DriverBusyDot(kinds: [.nvidia, .network, .userland, .llama, .pytorch])
+                }
             }
-            Spacer(minLength: 0)
-            // 2026-12-06（用户要求）：「有更新」胶囊 —— NVIDIA 驱动 / 网卡驱动 /
-            // 设置三个标签，当前不是最新版本时显示；三个更新源每天自动静默检查
-            // 一次（UpdateBadgeCenter）。胶囊是独立视图自己订阅，不拖累本视图。
-            if let kind = UpdateBadgeKind(p) {
-                SidebarUpdateBadge(kind: kind, selected: p == page)
-            }
-            // 驱动页在别的页面后台跑安装/下载时，这一行给个转圈
-            // （2026-11-22 用户报 bug：切页后看不出还在跑，以为断掉了；
-            //   2026-12-11 两驱动页合并，任一安装位忙就转）
-            if p == .drivers {
-                DriverBusyDot(kinds: [.nvidia, .network, .userland, .llama, .pytorch])
-            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.24) : Color.clear, lineWidth: 0.7)
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
-        // 2026-12-14（用户反馈）：浅色下选中「灰字 ↔ 白字」瞬间反色太生硬 ——
-        // 主/副标题、更新徽标的黑白翻转跟一次 0.15s 的颜色过渡，
-        // 选中高亮切换时文字是渐变过去而不是跳变。系统那层蓝色高亮底由
-        // List 自绘，动不了；能压软的就是这层文字/徽标的反转。
-        .animation(.easeInOut(duration: 0.15), value: p == page)
+        .buttonStyle(.plain)
+        .help(p.subtitle)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(p.title))
+        .accessibilityHint(Text(p.subtitle))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .animation(.easeInOut(duration: 0.15), value: selected)
     }
 
     /// 侧边栏顶部：横版 lockup（2026-11-18 定稿：再放大 + 去掉版本号）

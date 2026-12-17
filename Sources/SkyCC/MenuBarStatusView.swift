@@ -36,7 +36,7 @@ struct MenuBarStatusView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "状态栏显示", sub: "状态栏监控项 · 逐项开关 · 按盘显示")
+        .pageToolbarHeader(title: "状态栏显示", sub: "状态栏监控项 · 逐项开关 · 按盘显示", icon: "menubar.dock.rectangle")
     }
 
     /// CPU 监控卡。note = 采样来源（2026-11-18 用户要求：填上中间空档，

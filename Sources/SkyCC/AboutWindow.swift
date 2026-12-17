@@ -62,7 +62,7 @@ struct AboutView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .frame(width: 150, height: 24)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .tint(Theme.blue)
             .controlSize(.small)
             .disabled(updater.checkingUpdate || updater.updatePhase != .idle)

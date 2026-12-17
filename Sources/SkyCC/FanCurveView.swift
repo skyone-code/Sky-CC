@@ -359,7 +359,7 @@ struct FanCurveView: View {
                     Text(dirty ? "应用曲线" : "已同步")
                         .font(.system(size: 12, weight: .semibold))
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SkyMSLookPrimaryButtonStyle())
                 .tint(Theme.blue)
                 .disabled(!dirty)
             }

@@ -47,7 +47,7 @@ struct MiscView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数")
+        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数", icon: "gearshape")
 
         .toastOverlay()
         // 检查/下载/安装的 sheet 与两个 alert 都挂在根视图（SkyCCApp），
@@ -121,7 +121,7 @@ struct MiscView: View {
                         Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
                             updater.check(silent: false)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SkyMSLookPrimaryButtonStyle())
                         .tint(Theme.blue)
                         .controlSize(.small)
                         .disabled(updater.checkingUpdate || updater.updatePhase != .idle)

@@ -89,6 +89,15 @@ struct PageBackgroundModifier: ViewModifier {
                 // 用户自选预设色 / 自定义图片时不走这分支，仍是原样。
                 GlassVibrancyView().ignoresSafeArea()
                 Theme.mistTint.opacity(0.35).ignoresSafeArea()
+                // SkyMS 标准：两团很轻的静态光晕，让毛玻璃底下有一点层次（不使用动态模糊）
+                RadialGradient(
+                    colors: [Color(red: 0.28, green: 0.56, blue: 1.0).opacity(colorScheme == .dark ? 0.16 : 0.10), Color.clear],
+                    center: .topTrailing, startRadius: 0, endRadius: 620
+                ).ignoresSafeArea()
+                RadialGradient(
+                    colors: [Color(red: 0.55, green: 0.36, blue: 1.0).opacity(colorScheme == .dark ? 0.11 : 0.07), Color.clear],
+                    center: .bottomLeading, startRadius: 0, endRadius: 560
+                ).ignoresSafeArea()
             } else {
                 skin.bgColor.ignoresSafeArea()
             }
@@ -392,8 +401,8 @@ enum Theme {
     static let purple = Theme.dyn(light: 0x7355d6, dark: 0x9b82e8)
 
     static let accentGradient = LinearGradient(
-        colors: [Theme.blue, Theme.cyan],
-        startPoint: .leading, endPoint: .trailing)
+        colors: [SkyCCMTheme.accent, SkyCCMTheme.accentAlt],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
 
     /// 动态色：按当前 appearance 在浅/深两套之间切换。
     /// 用 NSColor dynamicProvider 而不是 Asset Catalog——本工程 swiftc 直编，
@@ -480,15 +489,55 @@ func styledLabel(_ t: String) -> String {
 struct GlassCardSurface<S: Shape>: ViewModifier {
     var shape: S
     @ObservedObject private var skin = SkinCenter.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        // 2026-12-16 用户定案（C41 原型对比）：走 .clear 清晰档——.regular 自带
-        // 散射模糊，身后是自定义背景图时观感=毛玻璃；clear 几乎不糊身后内容，
-        // 才是用户要的「玻璃样式」。文字可读性依赖背景图清淡程度（系统规范同源约束）。
         if #available(macOS 26.0, *), skin.isGlassActive {
             content.glassEffect(.clear, in: shape)
         } else {
-            content.background(shape.fill(Theme.panel))
+            // SkyMS 标准卡片：16 圆角（调用方传入）+ 上下渐变的半透控制底 + 左上高光 +
+            // 白到透明的 0.8pt 渐变描边 + 柔和投影。
+            let isDark = colorScheme == .dark
+            content
+                .background(
+                    ZStack {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.70 : 0.84),
+                                    Color(nsColor: .controlBackgroundColor).opacity(isDark ? 0.46 : 0.68)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isDark ? 0.045 : 0.30),
+                                    Color.white.opacity(0.0)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .center
+                            )
+                        )
+                    }
+                )
+                .overlay(
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isDark ? 0.17 : 0.90),
+                                Color.white.opacity(isDark ? 0.04 : 0.30)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                    .allowsHitTesting(false)
+                )
+                .shadow(color: Color.black.opacity(isDark ? 0.20 : 0.07), radius: 10, x: 0, y: 4)
         }
     }
 }
@@ -560,11 +609,13 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let t = displayTitle {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(SkyCCMTheme.accentGradient)
+                        .frame(width: 3, height: 14)
                     Text(styledLabel(t))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Theme.dim2)
-                        .tracking(1.1)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                     badge
                     Spacer()
                     trailing
@@ -579,17 +630,7 @@ struct Card<Badge: View, Trailing: View, Content: View>: View {
         // 所以内容最后一行到卡片下沿的实际观感是 28pt（2026-11-08 实测）。
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 13, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
-            .strokeBorder(Theme.line, lineWidth: 1))
-        // 2026-11-08（性能）：去掉卡片投影。
-        // 卡片底色本来就比页面底亮一档，深色下这层 5% 黑影肉眼几乎看不出，
-        // 但每张卡每秒都要重新做一次离屏阴影合成（一页 6~8 张），
-        // 拖动窗口时尤其拖后腿。用一条 1px 描边代替分隔感，成本降到零。
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Theme.line.opacity(0.55), lineWidth: 0.8)
-        )
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
     }
 }
 
@@ -735,46 +776,40 @@ extension View {
     /// 页头：参数与旧 PageHeader 一致（title / sub / trailing），
     /// 各页在 ScrollView 上挂一个，8 个页面调用点零改动。
     @ViewBuilder
-    func pageToolbarHeader<Trailing: View>(title: String, sub: String,
+    func pageToolbarHeader<Trailing: View>(title: String, sub: String, icon: String = "sparkles",
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
         let trailingView = trailing()
-        // sharedBackgroundVisibility / ToolbarSpacer / safeAreaBar 是 macOS 26 专属 API，
-        // 而部署目标是 15.0（见 build-swift.sh minos 注释）——必须走可用性分支。
-        // 标题栈两个分支共用（字号定稿：20pt semibold / 11pt，间距 2，前距 18）。
-        let titleStack = VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Theme.txt)
-                .lineLimit(1)
-            Text(sub)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
+        // SkyMS 标准页头：44×44 渐变图标块 + 22pt bold 标题 + 11.5pt 副标题。
+        let titleStack = HStack(alignment: .center, spacing: 13) {
+            SkyCCMPageHeaderIcon(icon: icon)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(sub)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
-        .padding(.leading, 18)
         if #available(macOS 26.0, *) {
-            // 2026-12-14 定稿（C35 原型）：26 上 NSToolbar 退场，页头改 safeAreaBar
-            // 自绘条——滚动边缘效果作用于自定义条，红绿灯落进侧边栏、标题贴窗口顶。
-            // 两个 modifier 的顺序是实测定死的：ignoresSafeArea 必须套在 safeAreaBar
-            // **外层**（内层时只把滚动内容顶上去，页头条自己不动、还在下探）。
-            // fixedSize 保留：防 trailing 被压缩截断（开始体检→开始…）。
             let trailingStyled = trailingView
                 .fixedSize(horizontal: true, vertical: false)
-                // trailing 36（2026-12-14 用户定稿）
-                .padding(.trailing, 36)
-            let bar = HStack(alignment: .top, spacing: 12) {
+            let bar = HStack(alignment: .center, spacing: 12) {
                 titleStack
-                Spacer()
+                Spacer(minLength: 12)
                 trailingStyled
             }
-            .padding(.top, 22)      // 页头顶距 22（C35 定稿，0 嫌顶 22 合适）
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: .top)
+            .padding(.leading, 22)
+            .padding(.trailing, 30)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .center)
             self
                 .safeAreaBar(edge: .top) { bar }
                 .ignoresSafeArea(.container, edges: .top)
         } else {
-            // <26：NSToolbar 老路（safeAreaBar 不可用；top 8 是工具栏内定位基准）
             let trailingStyled = trailingView
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.trailing, 30)
@@ -787,8 +822,8 @@ extension View {
 
     /// 无 trailing 控件的便捷版（驱动组件 / 状态栏显示 / 设置）。
     /// EmptyView 占位：保证窗口始终挂着 NSToolbar（切页时标题栏高度不跳变）。
-    func pageToolbarHeader(title: String, sub: String) -> some View {
-        pageToolbarHeader(title: title, sub: sub) { EmptyView() }
+    func pageToolbarHeader(title: String, sub: String, icon: String = "sparkles") -> some View {
+        pageToolbarHeader(title: title, sub: sub, icon: icon) { EmptyView() }
     }
 }
 

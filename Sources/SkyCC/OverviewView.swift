@@ -35,7 +35,7 @@ struct OverviewView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "概览", sub: "设备 · 存储") {
+        .pageToolbarHeader(title: "概览", sub: "设备 · 存储", icon: "gauge") {
             LiveBadge(connected: store.connected,
                       updatedAt: store.updatedAt,
                       ms: store.snapshotMs)

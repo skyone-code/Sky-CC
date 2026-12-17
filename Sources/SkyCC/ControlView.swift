@@ -86,7 +86,7 @@ struct ControlView: View {
             .padding(22)
         }
         .pageToolbarHeader(title: "控制",
-                           sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准") {
+                           sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准", icon: "slider.horizontal.3") {
             HStack(spacing: 10) {
                 if !synced {
                     Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
