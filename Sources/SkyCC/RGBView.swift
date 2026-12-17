@@ -230,7 +230,7 @@ struct RGBView: View {
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
         }
-        .pageToolbarHeader(title: "灯效",
+        .pageToolbarHeader(title: "灯光矩阵",
                            sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B", icon: "keyboard") {
             HStack(spacing: 10) {
                 badge(on: rgbAvailable, onText: "键盘在线", offText: "键盘离线")
@@ -558,8 +558,7 @@ struct RGBView: View {
                                          count: max(1, min(7, paletteSize))), spacing: 8) {
                     ForEach(0..<min(7, paletteSize), id: \.self) { i in
                         // 2026-11-15（用户反馈）：「槽 1…7」提示小字删除，只留色块
-                        ColorPicker("", selection: $palette[i], supportsOpacity: false)
-                            .labelsHidden()
+                        SkyPalettePicker(color: $palette[i], swatchWidth: 40, swatchHeight: 22)
                             .onChange(of: palette[i]) { _, _ in effectDirty = true }
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity)
@@ -613,8 +612,8 @@ struct RGBView: View {
             // 笔刷色 + 快捷填充
             HStack(spacing: 8) {
                 Text("颜色").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
-                ColorPicker("", selection: $brush, supportsOpacity: false)
-                    .labelsHidden().frame(width: 40, height: 24)
+                SkyPalettePicker(color: $brush, swatchWidth: 38, swatchHeight: 22)
+                    .frame(width: 40, height: 24)
                 Text(brush.toHex().uppercased())
                     .font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.dim2)
                 Divider().frame(height: 16)
@@ -931,8 +930,8 @@ struct RGBView: View {
                                 selection: lbModeBinding)
                 if lbMode == "static" {
                     HStack(spacing: 10) {
-                        ColorPicker("", selection: lbColorBinding, supportsOpacity: false)
-                            .labelsHidden().frame(width: 44, height: 28)
+                        SkyPalettePicker(color: lbColorBinding, swatchWidth: 42, swatchHeight: 24)
+                            .frame(width: 44, height: 28)
                         Text("颜色").font(.system(size: 12)).foregroundStyle(Theme.dim)
                         Spacer(minLength: 4)
                         Text(lbColor.toHex().uppercased())

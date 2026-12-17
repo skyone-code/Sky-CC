@@ -145,13 +145,11 @@ struct SystemTweakSection: View {
                     }
                     Spacer(minLength: 4)
                     SecondaryButton(title: efiMounting ? "挂载中…" : "挂载",
-                                    icon: "externaldrive", tint: Theme.cyan) {
+                                    icon: "externaldrive", tint: Theme.cyan,
+                                    width: 104) {
                         mountEFI()
                     }
                     .disabled(efiMounting)
-                    // 2026-12-14（用户要求）：与下方关屏按钮同宽——图标宽度不同
-                    // 导致两按钮自适应宽不一致；统一固定宽（104 能装下「挂载中…」）
-                    .frame(width: 104)
                 }
 
                 Divider().overlay(Theme.line)
@@ -168,10 +166,10 @@ struct SystemTweakSection: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    SecondaryButton(title: "关屏", icon: "moon.zzz", tint: Theme.purple) {
+                    SecondaryButton(title: "关屏", icon: "moon.zzz", tint: Theme.purple,
+                                    width: 104) {
                         Task { await displaySleep() }
                     }
-                    .frame(width: 104)   // 与挂载按钮同宽（2026-12-14 用户要求）
                 }
 
                 Divider().overlay(Theme.line)

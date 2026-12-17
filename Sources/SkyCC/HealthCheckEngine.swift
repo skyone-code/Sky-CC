@@ -271,6 +271,54 @@ enum HealthChecks {
         return raw
     }
 
+    /// 展示用 N 卡名称：去掉 NVK 后缀；带 Max-Q 的型号截到「Max-Q」为止
+    /// （"NVIDIA GeForce RTX 2070 Super with Max-Q Design (NVK TU104-A)" →
+    ///  "NVIDIA GeForce RTX 2070 Super with Max-Q"）。
+    static func normalizedGPUName(_ raw: String) -> String {
+        var s = cleanGPUName(raw)
+        if let r = s.range(of: "(NVK", options: [.caseInsensitive]) {
+            s = String(s[..<r.lowerBound])
+        }
+        if let r = s.range(of: "Max-Q", options: [.caseInsensitive]) {
+            s = String(s[..<r.upperBound])
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 从系统报告（system_profiler SPDisplaysDataType -json）取 NVIDIA 显卡真实名称；
+    /// 取不到再回退到 Metal 设备名。系统报告里的名字不带 NVK 后缀。
+    static func systemReportNvidiaName() -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        p.arguments = ["SPDisplaysDataType", "-json"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = Pipe()
+        do { try p.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["SPDisplaysDataType"] as? [[String: Any]] else { return nil }
+        for item in list {
+            let name = (item["_name"] as? String) ?? (item["sppci_model"] as? String) ?? ""
+            let model = (item["sppci_model"] as? String) ?? ""
+            let vendor = (item["spdisplays_vendor"] as? String) ?? ""
+            let probe = "\(name) \(model) \(vendor)".lowercased()
+            guard probe.contains("nvidia") else { continue }
+            let clean = normalizedGPUName(model.isEmpty ? name : model)
+            if !clean.isEmpty { return clean }
+        }
+        return nil
+    }
+
+    /// 统一对外：优先系统报告名称，回退 Metal 名称，再做 NVK/ Max-Q 规范化。
+    static func nvidiaDisplayName(fallback: String) -> String {
+        let clean = normalizedGPUName(fallback)
+        if let sys = systemReportNvidiaName(), !sys.isEmpty { return sys }
+        return clean
+    }
+
     /// NV 编解码探针结果（KEY=VALUE 行解析；探针实现在 NVProbeMain.swift，
     /// 口径 = 《N卡编解码测试流程》文档 + 2026-12-11 真机复测定稿）。
     /// 历史口径演变（勿回退）：
@@ -521,7 +569,7 @@ enum HealthChecks {
                              items: items, deviceInfo: nil, ranAt: Date())
         }
         items[gi].state = .pass
-        deviceInfo = HealthChecks.cleanGPUName(gpu.name)
+        deviceInfo = HealthChecks.nvidiaDisplayName(fallback: gpu.name)
 
         // 插件清单并入 GPU 前提 detail（不计分）
         do {
@@ -529,7 +577,7 @@ enum HealthChecks {
             let fm = FileManager.default
             let own = ["libnvdec_h264.dylib", "libnvdec_hevc.dylib", "libnvencvt.dylib"]
             let present = own.filter { fm.fileExists(atPath: mac + "/" + $0) }
-            items[gi].detail = "\(gpu.name)\n驱动编解码组件在位：\(present.isEmpty ? "无" : present.joined(separator: " · "))"
+            items[gi].detail = "\(HealthChecks.nvidiaDisplayName(fallback: gpu.name))\n驱动编解码组件在位：\(present.isEmpty ? "无" : present.joined(separator: " · "))"
         }
 
         // 子进程探针（--nvprobe → NVProbeMain.run）：注册/往返/会话探针一次跑完，
@@ -774,7 +822,8 @@ enum HealthChecks {
             } else if r.code == 0, let gpuLine, let ccLine {
                 items[i].state = .pass
                 // 用户摘要：只取设备身份关键信息（内核态日志不给用户看）
-                let gpu = String(gpuLine.dropFirst("GPU: ".count))
+                let gpu = HealthChecks.nvidiaDisplayName(
+                    fallback: String(gpuLine.dropFirst("GPU: ".count)))
                 // "Device-local memory: 8448 MiB; maximum threads per block: 1024" → 只留显存数
                 let mem = memLine.map { l -> String in
                     let v = l.split(separator: ":", maxSplits: 1).last?

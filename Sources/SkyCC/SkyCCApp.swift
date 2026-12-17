@@ -849,7 +849,7 @@ struct RootView: View {
             // 2026-11-17（用户要求）：侧边栏项由「设备监测」改为「性能监测」
             case .performance: return "性能监测"
             case .health: return "体检中心"
-            case .menubar: return "状态栏显示"
+            case .menubar: return "状态栏"
             case .control: return "设备控制"
             case .lighting: return "灯光矩阵"
             case .drivers: return "驱动组件"

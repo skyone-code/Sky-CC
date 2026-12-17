@@ -22,11 +22,7 @@ struct Chip: View {
             .background {
                 if filled {
                     Capsule().fill(
-                        LinearGradient(
-                            colors: [color, color.opacity(0.66)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                        color.skyHueGradient(startPoint: .topLeading, endPoint: .bottomTrailing)
                     )
                 } else {
                     Capsule().fill(color.opacity(0.14))
@@ -223,13 +219,22 @@ struct MiniBar: View {
     var value: Double
     var color: Color = Theme.blue
     var height: CGFloat = 6
+    /// 填充是否使用色系渐变（亮 → 柔）；存储卷容量条等需要更有层次的地方打开。
+    var gradient: Bool = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: height / 2).fill(Theme.barBg)
-                RoundedRectangle(cornerRadius: height / 2).fill(color)
-                    .frame(width: geo.size.width * min(max(value, 0), 1))
+                Group {
+                    if gradient {
+                        RoundedRectangle(cornerRadius: height / 2)
+                            .fill(color.skyHueGradient(startPoint: .leading, endPoint: .trailing))
+                    } else {
+                        RoundedRectangle(cornerRadius: height / 2).fill(color)
+                    }
+                }
+                .frame(width: geo.size.width * min(max(value, 0), 1))
             }
         }
         .frame(height: height)
@@ -247,7 +252,7 @@ struct StackedBar: View {
             HStack(spacing: 1.5) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(seg.2)
+                        .fill(seg.2.skyHueGradient(startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(1, geo.size.width * CGFloat(seg.1 / total) - 1.5))
                 }
             }

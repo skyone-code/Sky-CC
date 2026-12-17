@@ -121,12 +121,12 @@ struct MonitorHeroBar: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(width: 58, height: 46)
+                    .frame(width: 74, height: 58)
             } else {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(SkyCCMTheme.accent)
-                    .frame(width: 58, height: 46)
+                    .frame(width: 74, height: 58)
             }
         }
         .accessibilityHidden(true)

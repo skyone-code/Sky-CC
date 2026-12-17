@@ -424,6 +424,35 @@ extension Color {
                   blue: Double(hex & 0xFF) / 255,
                   opacity: alpha)
     }
+
+    /// 同色系渐变：保持色相不变，只沿明度/饱和度变化（亮一档 → 浓郁一档），
+    /// 不靠透明度衰减到背景灰。状态色条、Chip 填充、电池液柱都用这一套。
+    func skyHueGradient(startPoint: UnitPoint = .leading,
+                        endPoint: UnitPoint = .trailing) -> LinearGradient {
+        guard let ns = NSColor(self).usingColorSpace(.sRGB) else {
+            return LinearGradient(colors: [self, self.opacity(0.72)],
+                                  startPoint: startPoint, endPoint: endPoint)
+        }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if s < 0.06 {
+            // 中性色（白/灰/黑）：保持无彩色，只做明暗层次
+            let light = Color(nsColor: NSColor(hue: h, saturation: 0,
+                                               brightness: min(1, b * 1.08 + 0.06), alpha: 1))
+            let deep = Color(nsColor: NSColor(hue: h, saturation: 0,
+                                              brightness: max(0.22, b * 0.82), alpha: 1))
+            return LinearGradient(colors: [light, deep], startPoint: startPoint, endPoint: endPoint)
+        }
+        let light = Color(nsColor: NSColor(hue: h,
+                                           saturation: min(1, max(0.18, s * 0.78)),
+                                           brightness: min(1, b * 1.06 + 0.08),
+                                           alpha: 1))
+        let deep = Color(nsColor: NSColor(hue: h,
+                                          saturation: min(1, s * 1.06 + 0.04),
+                                          brightness: max(0.32, b * 0.86),
+                                          alpha: 1))
+        return LinearGradient(colors: [light, deep], startPoint: startPoint, endPoint: endPoint)
+    }
 }
 
 extension NSColor {
@@ -699,6 +728,8 @@ struct SecondaryButton: View {
     var icon: String? = nil
     var tint: Color = Theme.blue
     var isActive = false
+    /// 可选固定宽度：宽度加在背景之前，保证按钮底色/描边随宽度撑满、视觉右对齐。
+    var width: CGFloat? = nil
     var action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -710,6 +741,7 @@ struct SecondaryButton: View {
             .foregroundStyle(isActive ? Color.white : Theme.txt)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+            .frame(width: width)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isActive ? AnyShapeStyle(tint) : AnyShapeStyle(Color.primary.opacity(0.055)))

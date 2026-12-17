@@ -35,7 +35,7 @@ struct OverviewView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "概览", sub: "设备 · 存储", icon: "gauge") {
+        .pageToolbarHeader(title: "设备概览", sub: "设备 · 存储", icon: "gauge") {
             LiveBadge(connected: store.connected,
                       updatedAt: store.updatedAt,
                       ms: store.snapshotMs)
@@ -146,7 +146,8 @@ struct OverviewView: View {
             }
             MiniBar(value: pct / 100,
                     color: pct > 85 ? Theme.red : (pct > 65 ? Theme.amber : Theme.cyan),
-                    height: 5)
+                    height: 5,
+                    gradient: true)
             HStack(spacing: 10) {
                 Text("↓ \(Fmt.rate(rk))").font(.system(size: 9.5).monospacedDigit()).foregroundStyle(Theme.dim2)
                 Text("↑ \(Fmt.rate(wk))").font(.system(size: 9.5).monospacedDigit()).foregroundStyle(Theme.dim2)

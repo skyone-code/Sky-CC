@@ -96,7 +96,7 @@ struct MonitorView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "性能", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
+        .pageToolbarHeader(title: "性能监测", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
             LiveBadge(connected: store.connected,
                       updatedAt: store.updatedAt,
                       ms: store.snapshotMs)
@@ -1229,25 +1229,22 @@ struct MonitorView: View {
         let color: Color = pct > 20 ? Theme.green : Theme.red
         return VStack(spacing: 6) {
             // 电池正极帽
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
+            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                 .fill(Color.primary.opacity(0.16))
-                .frame(width: 22, height: 6)
-            // 电池主体
+                .frame(width: 30, height: 6)
+            // 电池主体（加宽，观感更稳）
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color.primary.opacity(0.04))
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.11), lineWidth: 1.2)
                 GeometryReader { geo in
                     let avail = max(8, geo.size.height - 12)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(
-                                LinearGradient(
-                                    colors: [color.opacity(0.98), color.opacity(0.62)],
-                                    startPoint: .top, endPoint: .bottom
-                                )
+                                color.skyHueGradient(startPoint: .top, endPoint: .bottom)
                             )
                             .frame(height: max(6, avail * ratio))
                             .shadow(color: color.opacity(0.22), radius: 6, x: 0, y: 2)
@@ -1260,11 +1257,11 @@ struct MonitorView: View {
                         .monospacedDigit()
                         .foregroundStyle(Theme.txt)
                     Text("%")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(Theme.dim2)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.txt)
                 }
             }
-            .frame(width: 68, height: 168)
+            .frame(width: 86, height: 168)
             .animation(.easeOut(duration: 0.35), value: pct)
             Text("当前电量")
                 .font(.system(size: 10, weight: .medium))

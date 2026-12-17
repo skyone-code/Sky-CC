@@ -202,8 +202,32 @@ private struct MenuBarIconStylePicker: View {
     // 2026-10-17：从「Sky CC开机启动.app」（AppleScript toggle + autostart.sh
     // 的 LaunchAgent）迁移到 app 内设置。SMAppService 注册的登录项与
     // 系统设置 → 通用 → 登录项 是同一份数据，只是管理入口挪到了 app 里。
+    /// 玻璃效果：按钮收进标题栏右侧（纯图标、无文字），开启态用品牌渐变。
+    private var glassHeaderButton: some View {
+        Button { skin.setGlassEffect(!skin.glassOn) } label: {
+            Image(systemName: skin.glassOn ? "sparkles" : "sparkles")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(skin.glassOn ? Color.white : Color.primary.opacity(0.72))
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(skin.glassOn
+                              ? AnyShapeStyle(SkyCCMTheme.accentGradient)
+                              : AnyShapeStyle(Color.primary.opacity(0.055)))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(skin.glassOn
+                                      ? Color.white.opacity(0.28)
+                                      : Color.primary.opacity(0.08), lineWidth: 0.8)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(skin.glassOn ? "玻璃效果已开启 · 点击关闭" : "玻璃效果已关闭 · 点击开启")
+    }
+
     private var generalCard: some View {
-        Card(title: "外观与通用") {
+        Card(title: "外观与通用", trailing: { glassHeaderButton }) {
             VStack(alignment: .leading, spacing: 12) {
                 // 外观（2.7.5 从独立卡并入）。2026-11-14（用户要求）：
                 // 顺序改为 随系统/浅色/深色；再改：按钮缩到与「状态栏主图标」
@@ -234,11 +258,10 @@ private struct MenuBarIconStylePicker: View {
                 HStack(spacing: 8) {
                     Text("配色").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
                     Spacer(minLength: 8)
-                    ColorPicker("", selection: Binding(
+                    SkyPalettePicker(color: Binding(
                         get: { skin.pickerColor },
-                        set: { skin.setColor($0) }), supportsOpacity: false)
-                        .labelsHidden()
-                        .help("页面底色（浅色/深色外观各记一色）")
+                        set: { skin.setColor($0) }),
+                        helpText: "页面底色（浅色/深色外观各记一色）")
                     // 2026-11-18（用户要求）：色板一键回默认（浅/深两档都恢复，玻璃开关不动）
                     Button("恢复默认") { skin.resetColor() }
                         .buttonStyle(SkyMSLookSecondaryButtonStyle())
@@ -246,17 +269,6 @@ private struct MenuBarIconStylePicker: View {
                 }
                 .frame(minHeight: 30)
 
-                HStack(spacing: 8) {
-                    Text("玻璃效果").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
-                    Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(
-                        get: { skin.glassOn },
-                        set: { skin.setGlassEffect($0) }))
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .labelsHidden()
-                        .help("开启后窗口透出桌面模糊、卡片更透，染色跟随所选颜色；关闭后页面为所选颜色实心底。铺了自定义背景图时玻璃暂停生效。")
-                }
-                .frame(minHeight: 30)
                 if #available(macOS 13.0, *) {
                     // 2026-11-14（用户要求）：开关右对齐，不再跟在文字后面
                     HStack(alignment: .top, spacing: 8) {
@@ -292,18 +304,6 @@ private struct MenuBarIconStylePicker: View {
                     Text("开机自动启动需要 macOS 13 或更高版本。")
                         .font(.system(size: 11)).foregroundStyle(Theme.dim)
                 }
-
-                // 2026-11-14（用户要求）：状态栏主图标风格，放本卡（外观与通用）。
-                // auto = 黑色模板图随菜单栏深浅色反色；white/color 为固定风格切图。
-                // @AppStorage 直连 UserDefaults，菜单栏图标（MenuBarLabel）立即跟随。
-                HStack(spacing: 8) {
-                    // 2026-11-14（用户要求）：文字颜色与「开机自动启动」一致（主色，不再置灰）
-                    Text("状态栏主图标").font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.txt)
-                    Spacer(minLength: 4)
-                    MenuBarIconStylePicker()
-                }
-                .frame(minHeight: 30)
 
                 // 2026-11-14（用户要求）：显卡路由段从本卡迁入「系统调整」卡尾部。
             }

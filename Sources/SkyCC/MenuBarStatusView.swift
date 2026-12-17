@@ -36,15 +36,14 @@ struct MenuBarStatusView: View {
             }
             .padding(22)
         }
-        .pageToolbarHeader(title: "状态栏显示", sub: "状态栏监控项 · 逐项开关 · 按盘显示", icon: "menubar.dock.rectangle")
+        .pageToolbarHeader(title: "状态栏", sub: "状态栏监控项 · 逐项开关 · 按盘显示", icon: "menubar.dock.rectangle")
     }
 
     /// CPU 监控卡。note = 采样来源（2026-11-18 用户要求：填上中间空档，
     // 也让每项到底从哪里读的一目了然）
     private var cpuCard: some View {
-        Card {
+        Card(title: "CPU 监控") {
             VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("CPU 监控")
                 ForEach(MenuBarMonitors.segments(in: .cpu)) { seg in
                     MenuBarToggleRow(icon: seg.symbol,
                                      title: seg.title,
@@ -58,9 +57,8 @@ struct MenuBarStatusView: View {
 
     /// GPU 监控卡（无卡标题，小节标题样式）
     private var gpuCard: some View {
-        Card {
+        Card(title: "GPU 监控") {
             VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("GPU 监控")
                 ForEach(MenuBarMonitors.segments(in: .gpu)) { seg in
                     MenuBarToggleRow(icon: seg.symbol,
                                      title: seg.title,
@@ -74,8 +72,7 @@ struct MenuBarStatusView: View {
 
     /// 内存与硬盘卡（2026-11-18 用户定案：两项同卡不拆开；无卡标题，只留内部小节标题）
     private var memDiskCard: some View {
-        // 无卡标题（2026-11-18 用户定案）：内部「内存 / 硬盘」小节标题即可
-        Card {
+        Card(title: "内存与硬盘") {
             VStack(alignment: .leading, spacing: 8) {
                 // 内存
                 groupHeader(SegmentGroup.mem)
@@ -108,9 +105,8 @@ struct MenuBarStatusView: View {
 
     /// 网速卡（无卡标题，小节标题样式）
     private var netCard: some View {
-        Card {
+        Card(title: "网速") {
             VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("网速")
                 ForEach(MenuBarMonitors.segments(in: .net)) { seg in
                     MenuBarToggleRow(icon: seg.symbol,
                                      title: seg.title,
@@ -130,12 +126,11 @@ struct MenuBarStatusView: View {
         sectionLabel(g.title)
     }
 
-    /// 小节标题（2026-11-18 用户定案：全部卡都用这种小标题，不再用卡大标题）
+    /// 卡内分组小标题（仅「内存与硬盘」卡内部使用；卡标题统一走全局 Card）
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(Theme.dim)
-            .tracking(1.2)
             .padding(.vertical, 1)
     }
 
