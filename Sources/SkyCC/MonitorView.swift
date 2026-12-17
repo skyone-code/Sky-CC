@@ -305,19 +305,19 @@ struct MonitorView: View {
             return min(100, u / Double(capB) * 100)
         }()
         let iVramText: String = {
-            guard let u = iUsed, let cap = iCap else { return "—" }
-            return "\(Fmt.bytes(u)) / \(cap)"
+            guard let u = iUsed, let cap = iCap, let capB = Self.parseSize(cap) else { return "—" }
+            return Self.compactVram(u, Double(capB))
         }()
         let iUtil = BackendService.double(store.overview, "gpu_usage")
         return Card(title: "GPU",
                     contentPadding: 16,
                     badge: {
                         HStack(spacing: 6) {
-                            Text(dgpuFullName)
+                            Text(dgpuShortName)
                                 .font(.system(size: 10))
                                 .foregroundStyle(Theme.dim2)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.65)
+                                .minimumScaleFactor(0.8)
                             throttleBadge
                         }
                     },
@@ -405,11 +405,12 @@ struct MonitorView: View {
                 VStack(spacing: 0) {
                     gpuFooterRow(name: dgpuShortName, tint: Theme.purple,
                                  icon: "memorychip",
-                                 metrics: [("显存", store.dgpuVramText ?? "—",
+                                 metrics: [("显存",
+                                            Self.compactVram(store.dgpuVramUsed, store.dgpuVramSize),
                                             (store.dgpuVramPct ?? 0) / 100, Theme.purple)],
                                  hasLeadingGap: true)
                     SkyCardDivider()
-                    gpuFooterRow(name: igpuName, tint: Theme.cyan,
+                    gpuFooterRow(name: igpuDisplayName, tint: Theme.cyan,
                                  icon: "display",
                                  metrics: [("利用率", iUtil.map { "\(Fmt.tridiagonal($0))%" } ?? "—",
                                             (iUtil ?? 0) / 100, Theme.cyan),
@@ -467,39 +468,56 @@ struct MonitorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 窄宽可读：显存用紧凑格式（0.3 / 8.0 GB），避免在 1020 最窄宽度被截断。
+    private static func compactVram(_ used: Double?, _ total: Double?) -> String {
+        guard let u = used, let t = total, t > 0, u >= 0 else { return "—" }
+        let gb = 1_073_741_824.0
+        if t >= gb {
+            return String(format: "%.1f / %.1f GB", u / gb, t / gb)
+        }
+        let mb = 1_048_576.0
+        return String(format: "%.0f / %.0f MB", u / mb, t / mb)
+    }
+
+    private var igpuDisplayName: String {
+        let n = igpuName
+        return n.hasPrefix("Intel ") ? String(n.dropFirst(6)) : n
+    }
+
     private func gpuFooterRow(name: String, tint: Color, icon: String,
                               metrics: [(String, String, Double, Color)],
                               hasLeadingGap: Bool) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            HStack(spacing: 6) {
-                SkyIconTile(icon: icon, tint: tint, size: 20)
-                Text(name)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Theme.dim)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-            }
-            .frame(width: 138, alignment: .leading)
-            if hasLeadingGap {
-                Color.clear.frame(maxWidth: .infinity)
-            }
-            ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(m.0)
-                            .font(.system(size: 8.8))
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
-                        Text(m.1)
-                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Theme.txt)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                        Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 5) {
+                    SkyIconTile(icon: icon, tint: tint, size: 20)
+                    Text(name)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 10) {
+                    ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(m.0)
+                                .font(.system(size: 8.8))
+                                .foregroundStyle(Theme.dim2)
+                                .lineLimit(1)
+                            Text(m.1)
+                                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Theme.txt)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
                     MiniBar(value: m.2, color: m.3, height: 4, gradient: true)
                 }
-                .frame(maxWidth: .infinity)
             }
         }
         .padding(.vertical, 7)

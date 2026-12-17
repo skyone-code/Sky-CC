@@ -205,6 +205,14 @@
 - `FanRPMCard.swift` / `Widgets.swift`：圆环 60→54pt、描边加粗到 `size*0.095`、环内文字缩小；右侧改为“温度 + 占空比”，温度取 `store.live.temp_cpu/temp_gpu` 并按温度着色。
 - `Theme.swift`：`GlassCardSurface` 普通路径改用 `skin.bgColor.opacity(0.22/0.26)` + 轻描边，与侧边栏同一套透明逻辑；默认不需要玻璃模式，玻璃开关保持原样。
 
+### 2.14 默认无 Liquid Glass：系统玻璃侧栏样式复刻 + 低模糊半透（2026-12-18）
+
+- `SkyCCApp.swift`：移除默认 `NavigationSplitView`（macOS 26 会自动给侧栏套 `NSContainerConcentricGlassEffectView`），改为 `HStack` 自绘侧栏（232pt）+ 详情区；保留侧栏折叠按钮与收起态。
+- 侧栏面板按系统玻璃参考截图复刻：圆角 22pt 内嵌圆角面板（左 9 / 右 3 / 上下 8）、导航与底部状态条左右 18pt 内距；默认路径为淡本色 + 白色柔光 + 细描边，**不使用 `glassEffect` / `NSGlassEffectView`**。应用自有「玻璃模式」开关与 `.sidebarGlassPanel()` / `GlassCardSurface` 玻璃分支保持原样。
+- `Theme.swift`：新增 `BackdropBlur.lowBlur`（Core Image 预计算一次，运行期零额外滤镜）；自定义背景图在默认模式下改为 4pt 低强度模糊，侧栏与卡片共用透出，解决之前 `ultraThinMaterial` 模糊过重且吃性能的问题。卡片非玻璃路径恢复淡本色半透底（深 0.22 / 浅 0.26）+ 0.8pt 细描边。
+- `MonitorView.swift`：GPU 卡片窄宽修复——标题旁型号改用简短名；底部两张 GPU 行改成「左型号 + 右指标」同一行、进度条独立一行，显存改用紧凑格式（`0.3 / 8.0 GB`），核显名省略 `Intel ` 前缀；1020 最窄宽度下无省略号、字全可读。
+- 最窄宽度（窗口 1020×732）实测截图：`/tmp/skycc_sim_ov.png`、`/tmp/skycc_sim_perf.png`；系统玻璃参考截图：`/tmp/skycc_ref_sidebar_ov.png`。
+
 ## 3. 验证记录
 
 - 每批修改后执行 `zsh build-swift.sh`，构建成功。
@@ -226,6 +234,7 @@
 - 2026-12-18 第二轮构建（`zsh build-swift.sh` 退出码 0，DMG 校验通过）复核：
   - 概览 hero 在 1100 宽保持单行、图标无底板放大；侧栏与详情共享自定义背景图（无系统蒙层）；卡片恢复半透明透视。
   - 性能页线程条 / GPU 引擎条收细到 5pt、卡片底部统一内边距、电池阴影已去除。
+- 2026-12-18 第三轮构建（`zsh build-swift.sh` 退出码 0，DMG 校验通过）：默认无 Liquid Glass 侧栏圆角模糊面板复刻完成；1020×732 最窄宽度下概览、性能两页文字清晰，GPU 核显/独显显存与利用率不再截断。
 
 ## 4. 注意事项
 

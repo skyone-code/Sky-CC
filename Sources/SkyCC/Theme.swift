@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreImage
 
 /// 全局视觉主题。
 /// v2.4.3（2026-10-19）：全面支持深色模式——底色/文字/描边/强调色全部改为
@@ -39,6 +40,29 @@ extension View {
     func cardNote() -> some View { modifier(CardNoteModifier()) }
 }
 
+/// 默认模式的低强度背景模糊（非 Liquid Glass）：只在加载皮肤图时算一次，
+/// 页面/侧栏/卡片共用同一张预模糊图，运行期零额外滤镜开销。
+enum BackdropBlur {
+    private static let ctx = CIContext(options: [.useSoftwareRenderer: false])
+    private static var cache: [ObjectIdentifier: NSImage] = [:]
+
+    static func lowBlur(_ img: NSImage, radius: CGFloat = 4) -> NSImage {
+        let key = ObjectIdentifier(img)
+        if let hit = cache[key] { return hit }
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
+        let ci = CIImage(cgImage: cg)
+        let scale = img.size.width > 0 ? ci.extent.width / img.size.width : 1
+        guard let f = CIFilter(name: "CIGaussianBlur") else { return img }
+        f.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+        f.setValue(radius * max(scale, 1), forKey: kCIInputRadiusKey)
+        guard let out = f.outputImage?.cropped(to: ci.extent),
+              let outCG = ctx.createCGImage(out, from: ci.extent) else { return img }
+        let res = NSImage(cgImage: outCG, size: img.size)
+        cache[key] = res
+        return res
+    }
+}
+
 // MARK: - 页面背景（2026-11-15 皮肤功能）
 //
 // 各页原来的 `.background(Theme.bg)` 统一换成 `.pageBackground()`：
@@ -58,7 +82,7 @@ struct PageBackgroundModifier: ViewModifier {
         ZStack {
             if let img = skin.customImage {
                 GeometryReader { geo in
-                    Image(nsImage: img)
+                    Image(nsImage: skin.isGlassActive ? img : BackdropBlur.lowBlur(img, radius: 4))
                         .resizable()
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -279,6 +303,24 @@ struct SidebarBackgroundModifier: ViewModifier {
                         skin.bgColor.opacity(colorScheme == .light ? 0.52 : 0.72)
                     }
                 }
+            } else if !skin.isGlassActive {
+                // 复刻系统侧栏玻璃的圆角内嵌面板观感，但不用 Liquid Glass：
+                // 很淡的本色 + 白色柔光 + 细描边，底下透出预模糊的页面背景。
+                let dark = colorScheme == .dark
+                ZStack {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(skin.bgColor.opacity(dark ? 0.20 : 0.24))
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Color.white.opacity(dark ? 0.13 : 0.32))
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.white.opacity(dark ? 0.18 : 0.68), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(dark ? 0.16 : 0.10), radius: 9, x: 0, y: 2)
+                .padding(.leading, 9)
+                .padding(.trailing, 3)
+                .padding(.vertical, 8)
             }
         }
     }
