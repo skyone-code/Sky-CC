@@ -183,10 +183,9 @@ final class MonitorStore {
     func refresh() async {
         guard let backend else { return }
         guard let snap = try? await backend.getJSON("/api/snapshot") as? [String: Any] else {
-            if windowVisible {
-                connected = false
-                ConnectionFlag.shared.connected = false
-            }
+            // 后端断连与窗口是否可见无关：菜单栏/S 飘带也要立刻切到离线态
+            if connected { connected = false }
+            if ConnectionFlag.shared.connected { ConnectionFlag.shared.connected = false }
             return
         }
 

@@ -95,18 +95,24 @@ final class UpdateBadgeCenter: ObservableObject {
 
     /// 联网检查两个驱动（app 自身的检查由 AppUpdater 自己跑，完成后回调刷新）
     private func runNetworkChecks() {
+        final class FailureFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func mark() { lock.lock(); value = true; lock.unlock() }
+            var failed: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let failures = FailureFlag()
         let group = DispatchGroup()
-        var failed = false
 
         group.enter()
         NvidiaUpdate.fetchLatest { result in
-            if case .failure = result { failed = true }
+            if case .failure = result { failures.mark() }
             DispatchQueue.main.async { self.refreshNvidia() }
             group.leave()
         }
         group.enter()
         NetworkUpdate.fetchLatest { result in
-            if case .failure = result { failed = true }
+            if case .failure = result { failures.mark() }
             DispatchQueue.main.async { self.refreshNetwork() }
             group.leave()
         } onEnrich: { _ in
@@ -117,14 +123,14 @@ final class UpdateBadgeCenter: ObservableObject {
         for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch] {
             group.enter()
             ComponentReleaseStore.fetchLatest(spec) { result in
-                if case .failure = result { failed = true }
+                if case .failure = result { failures.mark() }
                 DispatchQueue.main.async { self.refreshComponents() }
                 group.leave()
             }
         }
         // 直接强引用 self：本中心是单例，闭包又是一次性的，不存在循环引用
         group.notify(queue: .main) {
-            Self.mark(failed: failed)
+            Self.mark(failed: failures.failed)
         }
     }
 

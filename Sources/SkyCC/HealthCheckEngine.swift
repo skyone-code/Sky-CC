@@ -896,6 +896,7 @@ enum HealthChecks {
             let i = items.firstIndex { $0.id == "cuda.l4" }!
             defer { items[i].elapsed = Date().timeIntervalSince(s) }
             var lines: [String] = []
+            var l4Failed = false
             // CUDA 用户态独立发版后，内核驱动仍是它的运行依赖（NVK 用户态要靠
             // NullMoth 驱动把计算派给 N 卡）——本层只核对依赖驱动装没装、有无异常
             let ver = NvidiaUpdate.installedVersion()
@@ -909,7 +910,7 @@ enum HealthChecks {
                     .map { $0.replacingOccurrences(of: "RmMsg", with: "").trimmingCharacters(in: CharacterSet(charactersIn: " =")) }
                     .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) } ?? ""
                 if r.timedOut {
-                    items[i].state = .fail
+                    l4Failed = true
                     lines.append("rmmsgctl GET 超时（5s）")
                 } else if msg.isEmpty {
                     lines.append("RM 状态：无异常记录（rmmsgctl GET 为空）")
@@ -919,7 +920,7 @@ enum HealthChecks {
             } else {
                 lines.append("rmmsgctl 不存在（/Library/NullMoth/rmmsgctl）——该项不判失败")
             }
-            items[i].state = (ver != nil) ? .pass : .notEnabled
+            items[i].state = l4Failed ? .fail : ((ver != nil) ? .pass : .notEnabled)
             items[i].detail = lines.joined(separator: "\n")
         }
 

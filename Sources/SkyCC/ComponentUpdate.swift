@@ -97,13 +97,39 @@ enum ComponentUpdate {
     /// 组件版本比较（2026-12-13）：版本是构建号（b12921）或 semver（2.8.0）。
     /// 两侧都是 b 构建号 → 按数字比；其余退回逐段 semver；都解析不了 → 不等即新。
     static func isNewer(_ latest: String, than installed: String) -> Bool {
+        func normalize(_ s: String) -> String {
+            var x = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if x.hasPrefix("v") || x.hasPrefix("V") { x.removeFirst() }
+            return x
+        }
+        let l = normalize(latest), i = normalize(installed)
+        if l == i { return false }
         let buildNum = { (s: String) -> Int? in
             guard s.count > 1, s.first == "b", let n = Int(s.dropFirst()) else { return nil }
             return n
         }
-        if let a = buildNum(latest), let b = buildNum(installed) { return a > b }
-        if let a = Int(latest), let b = Int(installed) { return a > b }
-        return latest != installed
+        if let a = buildNum(l), let b = buildNum(i) { return a > b }
+        if let a = Int(l), let b = Int(i) { return a > b }
+        func segments(_ s: String) -> [Int]? {
+            let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+            guard !parts.isEmpty else { return nil }
+            var out: [Int] = []
+            for p in parts {
+                guard let n = Int(p) else { return nil }
+                out.append(n)
+            }
+            return out
+        }
+        if let a = segments(l), let b = segments(i) {
+            for k in 0..<max(a.count, b.count) {
+                let x = k < a.count ? a[k] : 0
+                let y = k < b.count ? b[k] : 0
+                if x != y { return x > y }
+            }
+            return false
+        }
+        // 都解析不了（非纯数字/构建号格式）：保守沿用“不相等即新”
+        return true
     }
 
     /// 本机已装版本（2026-12-15 更新）：优先 Sky CC 自己记账（本 App 装的包，
@@ -297,6 +323,13 @@ enum ComponentReleaseStore {
         return ISO8601DateFormatter().date(from: s)
     }
 
+    private static func clearReleaseCache(_ spec: ComponentSpec) {
+        let d = UserDefaults.standard
+        for field in ["tag", "version", "assetURL", "notes", "published"] {
+            d.removeObject(forKey: key(spec, field))
+        }
+    }
+
     private static func markChecked(_ spec: ComponentSpec) {
         UserDefaults.standard.set(ISO8601DateFormatter().string(from: Date()),
                                   forKey: key(spec, "checkedAt"))
@@ -317,13 +350,15 @@ enum ComponentReleaseStore {
         fetchFrom(.github, spec) { ghResult in
             switch ghResult {
             case .success(let rel):
-                if let rel { save(spec, rel) }
+                if let rel { save(spec, rel) } else { clearReleaseCache(spec) }
                 markChecked(spec)
                 DispatchQueue.main.async { completion(.success(rel)) }
             case .failure:
                 // GitHub 挂了换 Gitee（tag 与资产名双端一致）
                 fetchFrom(.gitee, spec) { geResult in
-                    if case .success(let rel) = geResult, let rel { save(spec, rel) }
+                    if case .success(let rel) = geResult {
+                        if let rel { save(spec, rel) } else { clearReleaseCache(spec) }
+                    }
                     markChecked(spec)
                     DispatchQueue.main.async { completion(geResult) }
                 }

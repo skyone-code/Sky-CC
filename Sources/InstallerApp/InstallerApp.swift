@@ -163,15 +163,19 @@ struct InstallerApp: App {
             let text = Self.logTailText()
             logTail = text
             if case .installing = phase {
-                // 解析日志里最后一个「STEP n/6 标题」
-                for line in text.split(separator: "\n").reversed() {
-                    if line.contains("STEP "), line.contains("/6 ") {
-                        let parts = line.split(separator: " ", maxSplits: 3)
-                        if parts.count >= 4, let idx = Int(parts[1]) {
-                            phase = .installing(stepTitle: String(parts[3]), stepIndex: idx)
-                        }
-                        break
+                // 解析当前这次运行日志里最后一个「STEP n/6 标题」（不限于界面显示的尾部 60 行）
+                for line in Self.logStepLines().reversed() {
+                    guard let r = line.range(of: "STEP ") else { continue }
+                    let rest = line[r.upperBound...]
+                    let parts = rest.split(separator: " ", maxSplits: 2)
+                    guard parts.count >= 2,
+                          let slash = parts[0].firstIndex(of: "/"),
+                          let idx = Int(parts[0][..<slash]), (1...6).contains(idx) else { continue }
+                    let title = parts.dropFirst().joined(separator: " ")
+                    if !title.isEmpty {
+                        phase = .installing(stepTitle: title, stepIndex: idx)
                     }
+                    break
                 }
             }
         }
@@ -190,14 +194,22 @@ struct InstallerApp: App {
         (try? String(contentsOfFile: logPath, encoding: .utf8))?.contains(needle) ?? false
     }
 
-    static func logTailText() -> String {
+    static func logCurrentRunLines() -> [String] {
         let text = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
         var lines = text.split(separator: "\n").map(String.init)
         // 只留本次运行（最后一次 ===== 横幅起），不显示历史安装的日志
         if let start = lines.lastIndex(where: { $0.hasPrefix("===== Sky CC 安装") }) {
             lines = Array(lines[start...])
         }
-        return lines.suffix(14).joined(separator: "\n")
+        return lines
+    }
+
+    static func logTailText() -> String {
+        logCurrentRunLines().suffix(60).joined(separator: "\n")
+    }
+
+    static func logStepLines() -> [String] {
+        Array(logCurrentRunLines().suffix(300))
     }
 }
 
@@ -711,7 +723,7 @@ struct ContentView: View {
             let parts = rest.split(separator: " ", maxSplits: 2)
             guard parts.count >= 2, let slash = parts[0].firstIndex(of: "/"),
                   let n = Int(parts[0][..<slash]), n >= 1, n <= 6 else { continue }
-            let title = parts.count >= 3 ? String(parts[2]) : String(parts[1])
+            let title = parts.dropFirst().joined(separator: " ")
             if n - 1 < stepTitles.count, !title.isEmpty, stepTitles[n - 1] != title {
                 stepTitles[n - 1] = title
             }

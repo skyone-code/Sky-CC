@@ -507,3 +507,23 @@
   - 踩坑：macOS 26 Finder 图标视图 `background picture` 只认 PNG（TIFF 不显示）；必须用 POSIX alias 而非 HFS 冒号路径；Finder 深色 DMG 中标签文字为黑色，需垫浅色名牌底板；`set position` 返回值含 +13 网格偏移，标签以图标视觉中心为轴居中对齐。
 - **卸载脚本包成 App（Tools/make_uninstall_icon.swift、templates/UninstallApp/）**：`卸载 Sky CC.app` Icon 为红橙渐变圆角方块 + 纯 NSBezierPath 手绘白色垃圾桶（inset=196，主体占比 0.616），launcher 在新 Terminal 运行原 `uninstall.command`。用户确认仅缩小卸载 App、不动安装器；本机系统图标缓存导致旧路径仍显大图标（文件本身已缩小）。
 - **pkg 外壳重做（Tools/make_installer_assets.swift）**：背景改 Next 冷色调 + 晕染 + 点阵 + 横版品牌标；welcome/conclusion/license 三页改为 Installer HTML 视图可用的极简排版（仅字体/颜色/表格/圆点列表，无 CSS 变量/flex/背景盒/圆角），紧凑无滚动条，`__VERSION__` 注入版本；重新套壳产出正式 `Sky CC-3.3.4-LAPQC71x.pkg`。踩坑：macOS Installer 的 HTML 视图不支持 CSS 变量、flex、box 背景/圆角、渐变字，会渲染成白方块/竖向蓝条/选中高亮条。
+
+## 2.34 4.0.0 — 源码/产物逻辑审计与正式发版
+
+2026-12-19 用户要求：检查 SkyCC 源码与产物逻辑 bug，然后升 4.0.0。先写 `CHANGELOG.md` 4.0.0 段，再构建，保证安装器 ReleaseNotes 抓取正确。
+
+### 逻辑 bug 修复
+
+1. **安装器步骤进度卡在 0 / 标题截断**（`Sources/InstallerApp/InstallerApp.swift`）：轮询解析 `STEP n/6 标题` 时误对 `"1/6"` 做 `Int(...)`，永远 nil，导致 `phase.stepIndex` 一直为 0、进度条/步骤高亮不推进；同时标题解析取 `parts[2]` 会把带空格的步骤名（如「安装主程序到 /Applications」）截成只剩 `/Applications`。改为按 `/` 拆分取 n，标题用 `parts.dropFirst().joined(separator: " ")`，并在当前运行完整日志（最多 300 行）中取最后一个 STEP；界面日志尾部由 14 行放宽到 60 行，避免长步骤输出把 STEP 行滚出解析窗口。
+2. **组件 semver 误报更新**（`Sources/SkyCC/ComponentUpdate.swift`）：`isNewer` 对非 b/纯数字版本直接 `latest != installed`，本机版本较新（如本机 2.8.1 / 远端 2.8.0）也会亮更新。改为逐段数字比较（缺段补 0，自动去前缀 v）；构建号 bN / 纯数字保持原逻辑。另 `fetchLatest` 成功但无匹配 release 时清理本地 release 缓存，避免残留旧版更新徽标。
+3. **更新检查并发写竞争**（`Sources/SkyCC/UpdateBadges.swift`）：5 路异步检查回调并发写 `failed`；改为带锁的 `FailureFlag`，汇总时读取。
+4. **隐藏窗口时断连状态不更新**（`Sources/SkyCC/MonitorStore.swift`）：`refresh` 失败只剩 `windowVisible` 为真才置离线，菜单栏 S 飘带会保留假在线；改为无论窗口可见与否都同步 `connected` / `ConnectionFlag`。
+5. **CUDA 体检 L4 超时被覆盖**（`Sources/SkyCC/HealthCheckEngine.swift`）：`rmmsgctl GET` 超时先置 `.fail`，末尾又按 NVRM 版本覆盖为 `.pass`；改为记录 `l4Failed` 优先判失败。
+
+### 4.0.0 构建与产物验证
+
+- `build-swift.sh` VERSION / `BuildVersion.swift` / `latest.json` 全部升至 `4.0.0`，CHANGELOG 4.0.0 段置顶（ReleaseNotes 注入 19 行，实机 DMG 内已核对）。
+- `zsh build-swift.sh` → 退出码 0：主程序第 1 次编译通过（仅保留 MenuBarMonitors `item.view` 废弃警告，注释已说明为自适应宽度所需）；pkg / DMG 校验通过。
+- 产物：`Sky CC-4.0.0-LAPQC71x.dmg`（10797679 bytes，sha256 `e4b032...81d6`）、`Sky CC-4.0.0-LAPQC71x.pkg`（sha256 `17f634...f464`）。
+- 产物复查：DMG 安装器 `CFBundleShortVersionString/CFBundleVersion=4.0.0`，内嵌 Sky CC.app=4.0.0 且 `codesign --verify --deep --strict` 通过，卸载 App=4.0.0；pkg Distribution version=4.0.0、welcome 含 4.0.0、载荷 `Applications/Sky CC.app`=4.0.0。
+- `latest.json` 指向 `4.0.0` Gitee 下载地址，`size`/`sha256` 与实际 DMG 字节一致。
