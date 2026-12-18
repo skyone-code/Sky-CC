@@ -80,6 +80,7 @@ struct MonitorView: View {
             }
             .padding(16)
         }
+        .scrollIndicators(.never)
         .pageToolbarHeader(title: "性能监测", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
             LiveBadge()
         }

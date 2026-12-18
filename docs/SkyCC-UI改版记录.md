@@ -488,3 +488,13 @@
 
 ### 验证
 `swiftc -typecheck` 0 error；build36 `BUILD_EXIT=0`，DMG 校验通过；实机性能页截图：GPU 面板左右两列上下行对齐，进度条贴行底。
+
+## 2.32 build37 / build38 — 修正：灯光页展开灯效时整列被拉高 + 滚动条吃掉右边距
+
+用户反馈两处：① 灯光页「键盘灯效」点展开后所有卡片一起被拉高；② 本来没滚动条，展开后滚动条出现把右侧间距吃掉。
+
+- **展开拉伸（build37，Layout.swift）**：`RGBRowLayout.placeSubviews` 原来把 `max(leftH, rightH)` 同时提给左右两列，左列展开变高后右列（海岸灯 / AP 心跳）也被按这个高度摆放，Card 内尾部 Spacer 把两张卡一起撑开。改为两列各按自己的自然高度摆放（`sizeThatFits(width:, height: nil)`），容器总高仍取两者最大值。
+- **滚动条（build38，全部页面 ScrollView + 侧栏）**：实测本机 macOS 26 上 `.scrollIndicators(.hidden)` 仍会画原生 NSScroller（最小 SwiftUI 复现确认），`.scrollIndicators(.never)` 才彻底不画。9 个页面主 ScrollView（概览/性能/体检/状态栏/控制/灯光/驱动/设置/全数据）与侧栏统一改为 `.scrollIndicators(.never)`，滚轮/触控板滚动不受影响。展开灯效后不再出现滚动条，内容宽度与右侧 16pt 边距恒定（截图像素扫描：卡片右边界 x=1002/1004、边距区亮度 52 与收起态一致）。
+
+### 验证
+`swiftc -typecheck` 0 error；build37/38 均 `BUILD_EXIT=0`，DMG 校验通过；实机灯光页：展开 15 种灯效后右侧海岸灯 / AP 心跳保持自然高度、整页无滚动条、右边距一致；设置页同样无滚动条。

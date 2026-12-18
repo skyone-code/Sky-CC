@@ -81,10 +81,17 @@ struct RGBRowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
         let split = widths(for: bounds.width)
-        let h = rowHeight(subviews, leftW: split.left, rightW: split.right)
+        // 2026-12-19 修复：原来把 max(leftH, rightH) 同时提给左右两列，左列「键盘灯效」
+        // 点「展开全部」变高后，右列的 海岸灯 / AP 心跳 卡片也被按这个高度撑开（卡片
+        // 内部 Spacer 跟着分空间），看起来像整页都被拉高。改为各列只拿自己的自然高，
+        // 容器总高仍是两者最大值（底部留空、不再拉伸兄弟卡）。
+        let leftH = subviews[0].sizeThatFits(
+            ProposedViewSize(width: split.left, height: nil)).height
+        let rightH = subviews[1].sizeThatFits(
+            ProposedViewSize(width: split.right, height: nil)).height
         subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
-                          proposal: ProposedViewSize(width: split.left, height: h))
+                          proposal: ProposedViewSize(width: split.left, height: leftH))
         subviews[1].place(at: CGPoint(x: bounds.maxX - split.right, y: bounds.minY),
-                          proposal: ProposedViewSize(width: split.right, height: h))
+                          proposal: ProposedViewSize(width: split.right, height: rightH))
     }
 }

@@ -215,6 +215,7 @@ struct AllDataView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
         }
+        .scrollIndicators(.never)
     }
 
     private func cardView(_ card: Card) -> some View {

@@ -1099,7 +1099,7 @@ private struct SidebarPanel: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 12)
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
         .safeAreaInset(edge: .bottom) { SidebarFooter() }
     }

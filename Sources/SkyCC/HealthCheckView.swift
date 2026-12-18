@@ -50,6 +50,7 @@ struct HealthCheckView: View {
             }
             .padding(16)
         }
+        .scrollIndicators(.never)
         .pageToolbarHeader(title: "体检中心", sub: "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权", icon: "stethoscope") {
             headerButtons
         }
