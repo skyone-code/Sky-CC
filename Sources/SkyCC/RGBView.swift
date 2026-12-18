@@ -196,13 +196,14 @@ struct RGBView: View {
     private var synced: Bool { !store.rgb.isEmpty }
 
     var body: some View {
-        GeometryReader { geo in
+        GeometryReader { _ in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                     if !rgbAvailable {
                         unavailableCard
                     } else {
+                        // 灯光总览卡已按用户要求移除（2026-12-18），直接进键盘灯效行
                         // 键盘灯效行（2026-11-18 二次修正）：改用自定义 Layout——
                         // 之前的「探针 + frame(height:)」有反馈死循环：探针量到的是
                         // 已被撑高后的高度，撑→缩→再撑反复横跳，卡在撑高状态时
@@ -210,9 +211,9 @@ struct RGBView: View {
                         // 直接量自然高，无状态、无回路；2026-11-18 三次修正：量高
                         // 改按实际摆放宽（LazyVGrid 在 unspecified 宽下会量出
                         // 一列竖排的离谱高值，展开灯效列表后卡内空一大块）。
-                        RGBRowLayout(trailingWidth: 360, spacing: 14) {
+                        RGBRowLayout(trailingFraction: 0.5, spacing: 10) {
                             effectCard
-                            VStack(spacing: 14) {
+                            VStack(spacing: 10) {
                                 lightbarCard
                                 apBeatCard
                             }
@@ -226,13 +227,12 @@ struct RGBView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(22)
-                .frame(minHeight: geo.size.height, alignment: .top)
+                .padding(16)
             }
         }
         .pageToolbarHeader(title: "灯光矩阵",
                            sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B", icon: "keyboard") {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 badge(on: rgbAvailable, onText: "键盘在线", offText: "键盘离线")
                 badge(on: lightbarAvailable, onText: "海岸灯可用", offText: "海岸灯离线")
                 if !synced {
@@ -260,18 +260,13 @@ struct RGBView: View {
     }
 
     private func badge(on: Bool, onText: String, offText: String) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(on ? Theme.green : Theme.red).frame(width: 7, height: 7)
-            Text(on ? onText : offText)
-                .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
-        }
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(Theme.panel, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+        StatusPill(text: on ? onText : offText,
+                   color: on ? Theme.green : Theme.red,
+                   dot: true)
     }
 
     private var unavailableCard: some View {
-        Card(title: "设备状态") {
+        Card(title: "设备状态", icon: "exclamationmark.triangle.fill", tint: Theme.amber, contentPadding: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "keyboard.badge.ellipsis").foregroundStyle(Theme.amber)
                 Text(BackendService.string(store.rgb, "error")
@@ -281,24 +276,99 @@ struct RGBView: View {
         }
     }
 
-    // MARK: - 键盘灯效（先调好再点「应用」）
-    private var effectCard: some View {
-        Card(title: "键盘灯效") {
-            // 键盘灯总开关（样式与海岸灯开关一致，2026-11-14 用户要求）
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("键盘灯").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.txt)
-                    Text(kbOn ? "已开启" : "已关闭")
-                        .font(.system(size: 11)).foregroundStyle(Theme.dim2)
+
+    private func lightingMetricTile(title: String, value: String, subtitle: String,
+                                    icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tint.opacity(0.16))
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
                 }
-                Spacer(minLength: 4)
-                Toggle("", isOn: kbOnBinding)
-                    .toggleStyle(SkyMSLookSwitchStyle())
-                    .tint(Theme.blue)
-                    .labelsHidden()
-                    .disabled(!rgbAvailable)
+                .frame(width: 22, height: 22)
+                Text(title).font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.dim2).lineLimit(1)
+                Spacer(minLength: 0)
             }
+            Text(value)
+                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.txt)
+                .lineLimit(1)
+            if !hideCardSubs {
+                Text(subtitle).font(.system(size: 9.5)).foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+        .skyMSInnerPanel(radius: Tile.radius)
+    }
+
+    /// 灯光页通用控制磁贴：图标块 + 标题/说明 + 右侧开关。
+    private func rgbControlTile(icon: String, tint: Color, title: String, subtitle: String,
+                                isOn: Binding<Bool>, disabled: Bool = false) -> some View {
+        let on = isOn.wrappedValue
+        return HStack(spacing: 9) {
+            IconGlyph(icon: icon, tint: tint, strength: 0.20, inactive: !on)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .toggleStyle(SkyMSLookSwitchStyle())
+                .tint(tint)
+                .labelsHidden()
+                .disabled(disabled)
+        }
+        .tileShell(h: 10, v: 8)
+    }
+
+    /// 灯光页通用二选一磁贴：图标 + 标题 + 一句说明，选中态用档位色描边。
+    private func rgbChoiceTile(title: String, subtitle: String, icon: String,
+                               tint: Color, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                IconGlyph(icon: icon, tint: tint, size: 24, strength: 0.20, inactive: !selected)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt).lineLimit(1)
+                    if !hideCardSubs {
+                        Text(subtitle).font(.system(size: 9.5))
+                            .foregroundStyle(Theme.dim2).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 2)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .tileShell(h: 8, v: 6)
+            .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+                .strokeBorder(selected ? tint.opacity(0.55) : .clear, lineWidth: 0.8))
+            .contentShape(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var effectCard: some View {
+        Card(title: "键盘灯效", icon: "keyboard", tint: Theme.blue, contentPadding: 12, trailing: {
+            Chip(text: kbOn ? "已开启" : "已关闭", color: kbOn ? Theme.blue : Theme.dim2)
+        }) {
+            // 键盘灯总开关（2026-12-18 Next：改为整宽控制磁贴，与海岸灯/AP 心跳一致）
+            rgbControlTile(icon: "keyboard.fill", tint: Theme.blue,
+                           title: "键盘灯", subtitle: kbOn ? "已开启 · ITE 8291 背光" : "已关闭",
+                           isOn: kbOnBinding, disabled: !rgbAvailable)
 
             Divider().overlay(Theme.line)
 
@@ -314,41 +384,11 @@ struct RGBView: View {
                 }
             }
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { effectsExpanded.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: effectsExpanded ? "chevron.up.circle" : "chevron.down.circle")
-                        .font(.system(size: 11))
-                    Text(effectsExpanded ? "收起灯效列表" : "展开全部 \(effects.count) 种灯效")
-                        .font(.system(size: 11.5, weight: .medium))
-                    Spacer(minLength: 0)
-                    Text("当前 · \(effectName(effect))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Theme.dim)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
-            }
-            .buttonStyle(.plain)
+            effectToggleButton
 
             Divider().overlay(Theme.line)
 
-            // 速度 + 亮度：两条滑条并排，占满整行
-            HStack(spacing: 16) {
-                // 【2026-11-11 用户实测纠正】固件 speed 字节是**反序**的：1 = 最快，
-                // 10 = 最慢（原厂 `Translate_ITE_SpeedValue` 的档位表 {10,7,5,3,1}
-                // 也是把「最快」映射到 1）。以前标「1 慢 · 10 快」正好写反，
-                // 用户拖到 1 以为最慢、其实是满速。
-                sliderRow(title: "速度", value: speedBinding, range: 1...10, tint: Theme.cyan,
-                          display: "\(Int(effectSpeed))", sub: "1 快 · 10 慢")
-                sliderRow(title: "亮度", value: brightBinding, range: 0...100, tint: Theme.amber,
-                          display: "\(Int(effectBright))%", sub: "0-100 百分比")
-            }
+            effectSpeedBrightRow
 
             // 方向：只有波浪 / 跑马灯 / 极光在原厂里带方向字节，其余写 0
             if KeyboardCatalog.supportsDirection(currentEffect) {
@@ -363,6 +403,9 @@ struct RGBView: View {
                 }
             }
 
+            // 行内等高时由 Spacer 吸收余量，让调色板/按钮行仍贴卡片底部 12pt
+            Spacer(minLength: 0)
+
             Divider().overlay(Theme.line)
 
             if isKeymap {
@@ -371,46 +414,98 @@ struct RGBView: View {
                 paletteSection
             }
 
-            if !hideCardSubs {
-                Text(isKeymap
-                     ? "逐键自定义会先发 0x08（固件码 0x33）进入逐键模式，再按 6 行 × 21 列逐行写 64 字节行数据；颜色同样先过原厂补偿。"
-                     : (currentEffect == .single
-                        ? "单色常亮走逐键模式：先发 0x08（固件码 0x33）进 UserMode，再把 6 行 × 21 列全部灌成同一个颜色。"
-                          + "原厂 StaticMode 就是这么做的 —— 固件码 0x01 在本机 19.x 固件上不生效。"
-                        : "颜色先写命名色槽位 1-\(paletteSize)（HID 0x14），再发 0x08；"
-                          + "0x08 的颜色字节写的是 ColorIndex（None/Single/Circular），不是颜色个数。"
-                          + "颜色会先过原厂补偿表，所以纯白在 EC 里是 255,50,170 而不是 255,255,255。"))
-                    .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            effectFootNote
 
+            effectMusicStatus
+        }
+    }
+
+    /// 展开/收起灯效列表的按钮（从 effectCard 拆出）
+    private var effectToggleButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { effectsExpanded.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: effectsExpanded ? "chevron.up.circle" : "chevron.down.circle")
+                    .font(.system(size: 11))
+                Text(effectsExpanded ? "收起灯效列表" : "展开全部 \(effects.count) 种灯效")
+                    .font(.system(size: 11.5, weight: .medium))
+                Spacer(minLength: 0)
+                Text("当前 · \(effectName(effect))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.dim)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 速度 + 亮度两条滑条（从 effectCard 拆出）
+    private var effectSpeedBrightRow: some View {
+            // 速度 + 亮度：两条滑条并排，占满整行
+        HStack(spacing: 16) {
+            // 【2026-11-11 用户实测纠正】固件 speed 字节是**反序**的：1 = 最快，
+            // 10 = 最慢（原厂 `Translate_ITE_SpeedValue` 的档位表 {10,7,5,3,1}
+            // 也是把「最快」映射到 1）。以前标「1 慢 · 10 快」正好写反，
+            // 用户拖到 1 以为最慢、其实是满速。
+            sliderRow(title: "速度", value: speedBinding, range: 1...10, tint: Theme.cyan,
+                      display: "\(Int(effectSpeed))", sub: "1 快 · 10 慢")
+            sliderRow(title: "亮度", value: brightBinding, range: 0...100, tint: Theme.amber,
+                      display: "\(Int(effectBright))%", sub: "0-100 百分比")
+        }
+    }
+
+    /// 灯效卡底部说明文字（从 effectCard 拆出）
+    @ViewBuilder
+    private var effectFootNote: some View {
+            if !hideCardSubs {
+            Text(isKeymap
+                 ? "逐键自定义会先发 0x08（固件码 0x33）进入逐键模式，再按 6 行 × 21 列逐行写 64 字节行数据；颜色同样先过原厂补偿。"
+                 : (currentEffect == .single
+                    ? "单色常亮走逐键模式：先发 0x08（固件码 0x33）进 UserMode，再把 6 行 × 21 列全部灌成同一个颜色。"
+                      + "原厂 StaticMode 就是这么做的 —— 固件码 0x01 在本机 19.x 固件上不生效。"
+                    : "颜色先写命名色槽位 1-\(paletteSize)（HID 0x14），再发 0x08；"
+                      + "0x08 的颜色字节写的是 ColorIndex（None/Single/Circular），不是颜色个数。"
+                      + "颜色会先过原厂补偿表，所以纯白在 EC 里是 255,50,170 而不是 255,255,255。"))
+                .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 音乐律动状态行（从 effectCard 拆出）
+    @ViewBuilder
+    private var effectMusicStatus: some View {
             // 音乐律动的状态（固件 0x22 不会自己动，真正的分析在 MusicEngine）
-            if currentEffect == .music {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(music.running
-                                  ? (music.hint == nil ? Theme.green : Theme.amber)
-                                  : Theme.dim2)
-                            .frame(width: 6, height: 6)
-                        Text(music.running
-                             ? "运行中 · 跟随系统输出（21 段频谱条 · 左低右高）"
-                             : (music.lastError.map { "未启动：\($0)" }
-                                ?? "点「应用」开始抓取系统输出"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(music.running ? Theme.dim : Theme.amber)
+        if currentEffect == .music {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(music.running
+                              ? (music.hint == nil ? Theme.green : Theme.amber)
+                              : Theme.dim2)
+                        .frame(width: 6, height: 6)
+                    Text(music.running
+                         ? "运行中 · 跟随系统输出（21 段频谱条 · 左低右高）"
+                         : (music.lastError.map { "未启动：\($0)" }
+                            ?? "点「应用」开始抓取系统输出"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(music.running ? Theme.dim : Theme.amber)
+                    Spacer(minLength: 0)
+                }
+                if let h = music.hint {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(h + "。授权后回来再点一次「应用」；仍无声就重启控制台。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.amber)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                    }
-                    if let h = music.hint {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(h + "。授权后回来再点一次「应用」；仍无声就重启控制台。")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.amber)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            SecondaryButton(title: "去授权", icon: "lock.open", tint: Theme.blue) {
-                                MusicEngine.openPrivacySettings()
-                            }
+                        SecondaryButton(title: "去授权", icon: "lock.open", tint: Theme.blue) {
+                            MusicEngine.openPrivacySettings()
                         }
                     }
                 }
@@ -562,7 +657,7 @@ struct RGBView: View {
                             .onChange(of: palette[i]) { _, _ in effectDirty = true }
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity)
-                            .skyMSInnerPanel(radius: 9)
+                            .skyMSInnerPanel(radius: Tile.radius)
                     }
                 }
             }
@@ -896,7 +991,10 @@ struct RGBView: View {
     }
 
     private var lightbarCard: some View {
-        Card(title: "海岸灯 · LIGHTBAR_CTRL · EC 0x0748-0x074B") {
+        Card(title: "海岸灯", icon: "light.max", tint: Theme.amber, contentPadding: 12, trailing: {
+            Chip(text: lbMode == "off" ? "已关闭" : (lbMode == "static" ? "固定色" : "多彩轮换"),
+                 color: lbMode == "off" ? Theme.dim2 : Theme.amber)
+        }) {
             // 2.8.12：kext 真没装才整块置灰；「EC 本次读失败」只提示，控件照旧能点
             // （写路径与读路径是分开的，读失败往往只是邮箱被采样器占着）。
             if lightbarReason == "kext" {
@@ -912,22 +1010,20 @@ struct RGBView: View {
                 .foregroundStyle(Theme.amber)
             }
             Group {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("海岸灯").font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.txt)
-                        Text(lbMode == "off" ? "已关闭（CTRL_OFF）" : "已开启")
-                            .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: lbOnBinding)
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .tint(Theme.blue)
-                        .labelsHidden()
-                }
+                rgbControlTile(icon: "light.max", tint: Theme.amber,
+                               title: "海岸灯", subtitle: lbMode == "off" ? "已关闭（CTRL_OFF）" : "已开启",
+                               isOn: lbOnBinding)
                 Divider().overlay(Theme.line)
-                SegmentedPicker(options: [("cycle", "多彩轮换"), ("static", "固定色")],
-                                selection: lbModeBinding)
+                HStack(spacing: 8) {
+                    rgbChoiceTile(title: "多彩轮换", subtitle: "自动循环灯光", icon: "rainbow",
+                                  tint: Theme.amber, selected: lbMode == "cycle") {
+                        lbModeBinding.wrappedValue = "cycle"
+                    }
+                    rgbChoiceTile(title: "固定色", subtitle: "常亮单色", icon: "eyedropper",
+                                  tint: Theme.blue, selected: lbMode == "static") {
+                        lbModeBinding.wrappedValue = "static"
+                    }
+                }
                 if lbMode == "static" {
                     HStack(spacing: 10) {
                         SkyPalettePicker(color: lbColorBinding, swatchWidth: 42, swatchHeight: 24)
@@ -940,22 +1036,11 @@ struct RGBView: View {
                     }
                 }
                 Divider().overlay(Theme.line)
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("睡眠展示").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        Text("接入电源睡眠时灯带展现灯效（电池下固件不亮）")
-                            .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: lbBreathingBinding)
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .tint(Theme.blue)
-                        .labelsHidden()
-                        .disabled(lbMode == "off")
-                }
-                .opacity(lbMode == "off" ? 0.45 : 1)
+                rgbControlTile(icon: "moon.zzz.fill", tint: Theme.purple,
+                               title: "睡眠展示",
+                               subtitle: "接入电源睡眠时灯带展现灯效（电池下固件不亮）",
+                               isOn: lbBreathingBinding, disabled: lbMode == "off")
+                    .opacity(lbMode == "off" ? 0.45 : 1)
                 // 2026-11-14（用户要求）：「确定生效」按钮删除 —— 模式分段与固定色
                 // 都已即时/防抖下发，不再需要手动确认。
             }
@@ -1001,26 +1086,18 @@ struct RGBView: View {
     // 「十分钟没人管就熄灯」策略被关掉；清 0 就回到那个策略。
     // 用户 2026-11-13 要求把它做成明面开关，放在灯效页（因为它最直接的作用就是熄灯）。
     private var apBeatCard: some View {
-        Card(title: "AP 心跳 · EC 0x0741 bit0") {
+        Card(title: "AP 心跳", icon: "waveform.path.ecg", tint: Theme.green, contentPadding: 12, trailing: {
+            Chip(text: apPresent ? "AP 在线" : "AP 离线",
+                 color: apPresent ? Theme.green : Theme.amber)
+        }) {
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AP 心跳").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        if !hideCardSubs {
-                            Text("控制中心在线标志 · 60 秒续期")
-                                .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: Binding(
-                        get: { apPresent },
-                        set: { v in apPresent = v; Task { await setAPBeat(v) } }))
-                    .toggleStyle(SkyMSLookSwitchStyle())
-                    .labelsHidden()
-                    .tint(Theme.blue)
-                    .disabled(!backend.kextLoaded)
-                }
+                rgbControlTile(icon: "waveform.path.ecg", tint: Theme.green,
+                               title: "AP 心跳",
+                               subtitle: hideCardSubs ? "" : "控制中心在线标志 · 60 秒续期",
+                               isOn: Binding(
+                                   get: { apPresent },
+                                   set: { v in apPresent = v; Task { await setAPBeat(v) } }),
+                               disabled: !backend.kextLoaded)
                 Text("关掉后 EC 认为没有控制中心接管：键盘背光约 10 分 40 秒空闲后自动熄灭，"
                      + "风扇档位写入也会被静默拒收（开关重开即恢复）。")
                     .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
@@ -1057,30 +1134,39 @@ struct RGBView: View {
         let state = BackendService.dict(store.rgb, "state")
         let fwBytes = (fw?["version_bytes"] as? [Any])?.map { "\($0)" }.joined(separator: ".") ?? "—"
         let maxV = BackendService.int(state, "brightness_max") ?? 0
-        let items: [(String, String)] = [
-            ("产品", BackendService.string(info, "product") ?? "—"),
-            ("厂商 / 产品 ID", "\(BackendService.string(info, "vendor_id") ?? "—") / \(BackendService.string(info, "product_id") ?? "—")"),
-            ("Usage Page", BackendService.string(info, "usage_page") ?? "—"),
-            ("Feature 报文", "\(info?["feature_report_size"].map { "\($0)" } ?? "—") 字节"),
-            ("LED 供应商", BackendService.string(info, "led_vendor") ?? "—"),
-            ("固件版本", fwBytes),
-            ("亮度量程", maxV > 0 ? "0…\(maxV)（界面按 0…100% 换算）" : "—"),
-            ("当前灯效码", String(format: "0x%02X", BackendService.int(state, "program") ?? 0)),
-            ("存档", BackendService.string(store.rgb, "profile_path")?.split(separator: "/").last.map(String.init) ?? "—"),
+        let items: [(String, String, String)] = [
+            ("产品", BackendService.string(info, "product") ?? "—", "shippingbox.fill"),
+            ("厂商 / 产品 ID", "\(BackendService.string(info, "vendor_id") ?? "—") / \(BackendService.string(info, "product_id") ?? "—")", "number"),
+            ("Usage Page", BackendService.string(info, "usage_page") ?? "—", "doc.text.fill"),
+            ("Feature 报文", "\(info?["feature_report_size"].map { "\($0)" } ?? "—") 字节", "rectangle.3.group.fill"),
+            ("LED 供应商", BackendService.string(info, "led_vendor") ?? "—", "memorychip"),
+            ("固件版本", fwBytes, "cpu"),
+            ("亮度量程", maxV > 0 ? "0…\(maxV)" : "—", "sun.max.fill"),
+            ("当前灯效码", String(format: "0x%02X", BackendService.int(state, "program") ?? 0), "slider.horizontal.3"),
+            ("存档", BackendService.string(store.rgb, "profile_path")?.split(separator: "/").last.map(String.init) ?? "—", "externaldrive.fill"),
         ]
-        return Card(title: "键盘设备 · ITE 8291 · 048D") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 5),
-                      alignment: .leading, spacing: 10) {
+        return Card(title: "键盘设备", icon: "keyboard.badge.ellipsis", tint: Theme.cyan, contentPadding: 12, trailing: {
+            Chip(text: "ITE 8291 · 048D", color: Theme.cyan)
+        }) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5),
+                      alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, kv in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(kv.0).font(.system(size: 10)).foregroundStyle(Theme.dim2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Image(systemName: kv.2)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Theme.cyan)
+                            Text(kv.0).font(.system(size: 10)).foregroundStyle(Theme.dim2).lineLimit(1)
+                        }
                         Text(kv.1)
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundStyle(Theme.txt)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7)
+                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .topLeading)
+                    .skyMSInnerPanel(radius: Tile.radius)
                 }
             }
             if !hideCardSubs {

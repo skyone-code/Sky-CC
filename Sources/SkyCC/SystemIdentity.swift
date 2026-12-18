@@ -526,23 +526,59 @@ struct BootArgsCard: View {
     @EnvironmentObject var store: MonitorStore
 
     var body: some View {
-        Card(title: "系统与启动参数") {
+        Card(title: "系统与启动参数", icon: "terminal.fill", tint: Theme.cyan,
+             contentPadding: 12, trailing: {
+            Chip(text: bootArgs.isEmpty ? "无启动参数" : "已设置",
+                 color: bootArgs.isEmpty ? Theme.dim2 : Theme.cyan)
+        }) {
             let os = BackendService.dict(store.overview, "os")
             VStack(alignment: .leading, spacing: 12) {
-                FieldGrid(rows: [
-                    ("系统", "\(BackendService.string(os, "name") ?? "macOS") \(BackendService.string(os, "version") ?? "")"),
-                    ("构建版本", BackendService.string(os, "build") ?? "—"),
-                    ("架构", BackendService.string(BackendService.dict(store.overview, "cpu"), "arch") ?? "—"),
-                    ("低电量模式", BackendService.bool(store.overview, "low_power_mode") == true ? "已开启" : "关闭"),
-                ], columns: 2)
+                let fields: [(String, String, String, Color)] = [
+                    ("系统", "\(BackendService.string(os, "name") ?? "macOS") \(BackendService.string(os, "version") ?? "")", "desktopcomputer", Theme.blue),
+                    ("构建版本", BackendService.string(os, "build") ?? "—", "hammer.fill", Theme.purple),
+                    ("架构", BackendService.string(BackendService.dict(store.overview, "cpu"), "arch") ?? "—", "cpu", Theme.cyan),
+                    ("低电量模式", BackendService.bool(store.overview, "low_power_mode") == true ? "已开启" : "关闭", "battery.75percent", Theme.green),
+                ]
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                          alignment: .leading, spacing: 8) {
+                    ForEach(Array(fields.enumerated()), id: \.offset) { _, f in
+                        HStack(spacing: 9) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(f.3.opacity(0.16))
+                                Image(systemName: f.2)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(f.3)
+                            }
+                            .frame(width: 28, height: 28)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(f.0).font(.system(size: 10)).foregroundStyle(Theme.dim2)
+                                Text(f.1).font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.txt).lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                        .skyMSInnerPanel(radius: Tile.radius)
+                    }
+                }
                 // BOOT ARGS 固定槽位（2026-11-18 用户要求）：没设置也占位显示「（未设置）」；
                 // 有值时固定 44pt 高，超出部分出滚动条，卡片不随内容无限拉高。
-                Divider().overlay(Theme.line)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("BOOT ARGS")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.dim2)
-                        .tracking(0.9)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "terminal.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Theme.cyan)
+                        Text("BOOT ARGS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .tracking(0.9)
+                        Spacer(minLength: 0)
+                        Chip(text: bootArgs.isEmpty ? "空" : "\(bootArgs.split(separator: " ").count) 项",
+                             color: bootArgs.isEmpty ? Theme.dim2 : Theme.cyan)
+                    }
                     if bootArgs.isEmpty {
                         Text("（未设置）")
                             .font(.system(size: 11.5, design: .monospaced))
@@ -561,6 +597,8 @@ struct BootArgsCard: View {
                         .frame(height: 44)
                     }
                 }
+                .padding(8)
+                .skyMSInnerPanel(radius: Tile.radius)
             }
         }
     }

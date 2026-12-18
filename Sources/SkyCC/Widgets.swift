@@ -39,31 +39,6 @@ struct SkyIconTile: View {
     }
 }
 
-/// 指标胶囊：图标 + 数值，用于温度 / 功耗 / 帧率这类次级主指标。
-struct SkyMetricPill: View {
-    var icon: String
-    var text: String
-    var tint: Color
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-            Text(text)
-                .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.12)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(tint.opacity(0.22), lineWidth: 0.7)
-        )
-    }
-}
-
 /// 概览身份卡的一行：图标 + 标签 + 右对齐主值/副值。
 struct SkyInfoRow: View {
     var icon: String
@@ -136,18 +111,85 @@ struct SkyRingGauge: View {
     }
 }
 
-/// 曲线区域的内嵌面板：让 90 秒曲线有明确的视觉容器，不再悬空。
-struct SkySparkPanelModifier: ViewModifier {
+/// 胶囊外壳（2026-12-18 Next：8/3 内距 + 4% 底 + 10% 描边），页头状态与业务标签共用一套外观
+struct PillShell: ViewModifier {
+    var horizontal: CGFloat = 8
+    var vertical: CGFloat = 3
+
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .skyMSInnerPanel(radius: 12)
+            .padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .background(Color.primary.opacity(0.04), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
     }
 }
 
 extension View {
-    func skySparkPanel() -> some View { modifier(SkySparkPanelModifier()) }
+    func pillShell(horizontal: CGFloat = 8, vertical: CGFloat = 3) -> some View {
+        modifier(PillShell(horizontal: horizontal, vertical: vertical))
+    }
+}
+
+/// 磁贴几何令牌：二级面板统一圆角 / 内距，新增磁贴只用这一处数值
+enum Tile {
+    /// 磁贴（卡片内的二级面板）
+    static let radius: CGFloat = 10
+    /// 嵌套面板（磁贴里再嵌一层，如明细块）
+    static let innerRadius: CGFloat = 8
+    /// 卡片内的大面板（成组容器 / 明细区）
+    static let panelRadius: CGFloat = 12
+    static let padH: CGFloat = 10
+    static let padV: CGFloat = 8
+}
+
+/// 磁贴底板：全宽左对齐 + 统一内距 + 二级面板
+struct TileShell: ViewModifier {
+    var radius: CGFloat = Tile.radius
+    var h: CGFloat = Tile.padH
+    var v: CGFloat = Tile.padV
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, h)
+            .padding(.vertical, v)
+            .skyMSInnerPanel(radius: radius)
+    }
+}
+
+extension View {
+    func tileShell(radius: CGFloat = Tile.radius, h: CGFloat = Tile.padH, v: CGFloat = Tile.padV) -> some View {
+        modifier(TileShell(radius: radius, h: h, v: v))
+    }
+}
+
+/// 磁贴图标块：26pt 圆角方块 + 图标，全站磁贴共用（选中/开启用 20% 着色，关闭用 6% 中性底）
+struct IconGlyph: View {
+    var icon: String
+    var tint: Color
+    var size: CGFloat = 26
+    var corner: CGFloat = 8
+    /// 着色深度：常态 0.16、选中/开启 0.20
+    var strength: Double = 0.16
+    /// 关闭/未选中：中性灰底 + 灰图标
+    var inactive = false
+    var stroked = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(inactive ? Color.primary.opacity(0.06) : tint.opacity(strength))
+            if stroked && !inactive {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(tint.opacity(0.26), lineWidth: 0.7)
+            }
+            Image(systemName: icon)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(inactive ? Theme.dim : tint)
+        }
+        .frame(width: size, height: size)
+    }
 }
 
 /// 胶囊标签（照 Vela-X Pill：填充 12% + 描边 40% 的双层胶囊）
@@ -156,14 +198,16 @@ struct Chip: View {
     var color: Color = Theme.blue
     var filled = false
     var body: some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(filled ? Color.white : color)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background {
+        HStack(spacing: 5) {
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(filled ? Color.white : color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background {
                 if filled {
                     Capsule().fill(
                         color.skyHueGradient(startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -173,6 +217,30 @@ struct Chip: View {
                 }
             }
             .overlay(Capsule().strokeBorder(filled ? Color.white.opacity(0.26) : color.opacity(0.30), lineWidth: 0.8))
+    }
+}
+
+/// 页头右上角统一状态胶囊（以概览页 LiveBadge 为基准的胶囊外观）
+struct StatusPill: View {
+    var text: String
+    var color: Color = Theme.dim
+    var dot = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if dot {
+                ZStack {
+                    Circle().fill(color.opacity(0.16)).frame(width: 12, height: 12)
+                    Circle().fill(color).frame(width: 5.5, height: 5.5)
+                }
+            }
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .pillShell()
     }
 }
 
@@ -188,31 +256,28 @@ struct LiveBadge: View {
     private var dotColor: Color { connected ? Theme.green : Theme.red }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             ZStack {
-                Circle().fill(dotColor.opacity(0.15)).frame(width: 16, height: 16)
-                Circle().fill(dotColor).frame(width: 6.5, height: 6.5)
+                Circle().fill(dotColor.opacity(0.16)).frame(width: 12, height: 12)
+                Circle().fill(dotColor).frame(width: 5.5, height: 5.5)
             }
             Text(connected ? "实时" : "未连接")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(connected ? Theme.dim : Theme.red)
             if ms > 0 {
-                Text("·").font(.system(size: 11)).foregroundStyle(Theme.dim2.opacity(0.7))
+                Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2.opacity(0.7))
                 Text("\(ms) ms")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.dim2)
             }
             if let updatedAt {
-                Text("·").font(.system(size: 11)).foregroundStyle(Theme.dim2.opacity(0.7))
+                Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2.opacity(0.7))
                 Text(updatedAt, style: .time)
-                    .font(.system(size: 10.5).monospacedDigit())
+                    .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(Theme.dim2)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.04), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
+        .pillShell()
     }
 }
 
@@ -279,82 +344,6 @@ struct Sparkline: View {
             }
             line.stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
         }
-    }
-}
-
-/// 顶部 KPI 大卡：图标 + 标题 + 大数字 + 单位 + 曲线 + 备注
-struct KPICard: View {
-    var label: String
-    var value: String
-    var unit: String = ""
-    var icon: String
-    var tint: Color
-    var series: [Double] = []
-    var seriesMax: Double? = nil
-    var seriesMin: Double? = nil
-    var note: String? = nil
-    var percent: Double? = nil
-    var accessory: AnyView? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(SkyCCMTheme.accentGradient)
-                    .frame(width: 3, height: 14)
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(tint.opacity(0.14))
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-                .frame(width: 22, height: 22)
-                Text(label)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let accessory { accessory }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value)
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.txt)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                if !unit.isEmpty {
-                    Text(unit).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.dim2)
-                }
-            }
-            Group {
-                if series.count > 1 {
-                    Sparkline(points: series, color: tint,
-                              maxValue: seriesMax, minValue: seriesMin)
-                } else if let percent {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Theme.barBg)
-                            Capsule().fill(tint)
-                                .frame(width: geo.size.width * min(max(percent, 0), 1))
-                        }
-                    }
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(height: 26)
-            if let note {
-                Text(note)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dim2)
-                    .lineLimit(1)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
     }
 }
 
@@ -443,57 +432,7 @@ struct GroupTitle: View {
     }
 }
 
-/// 两列字段网格（比一长串 KVRow 省一半高度）
-struct FieldGrid: View {
-    var rows: [(String, String)]
-    var columns: Int = 2
-
-    var body: some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .leading),
-                         count: max(1, columns))
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.0)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                    Text(row.1)
-                        .font(.system(size: 13, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.txt)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-}
-
 /// 圆环仪表（已删除 —— 2.8.15 优化时确认无调用点，见 MonitorView.fanBig 自绘圆环）
-
-/// 一行「标签 …… 值」的紧凑行（比 KVRow 矮，用于长列表）
-struct TightRow: View {
-    var label: String
-    var value: String
-    var color: Color = Theme.txt
-    var mono = true
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.dim).lineLimit(1)
-            Spacer(minLength: 6)
-            Text(value)
-                .font(.system(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
-        }
-        .frame(minHeight: 26)
-        .padding(.vertical, 2)
-    }
-}
 
 // MARK: - 数值格式化（全界面共用一套，避免各页口径不一）
 

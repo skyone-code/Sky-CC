@@ -320,9 +320,6 @@ final class MonitorStore: ObservableObject {
     var dgpuEnc: Double { BackendService.double(dgpu, "enc_pct") ?? 0 }
     var dgpuDec: Double { BackendService.double(dgpu, "dec_pct") ?? 0 }
     /// 15 秒窗口里实际有几拍（排障用：一直是 1 说明快照没在刷新）
-    var dgpuSamples: Int { BackendService.int(dgpu, "samples") ?? 0 }
-    /// 均值窗口长度（秒），界面字段网格里显示
-    var dgpuWindow: Int { BackendService.int(dgpu, "window_s") ?? 15 }
 
     /// 驱动新发布的整组 dGPU 传感器（显存温度 / 频率 / P 级 / 功耗墙 / 降频掩码）。
     /// 字段都可能缺失（老驱动不发布），缺失时取出来是 NSNull / nil，界面显示「—」。
@@ -377,11 +374,6 @@ final class MonitorStore: ObservableObject {
     var dgpuVramSize: Double? { BackendService.double(dgpuSensors, "vram_size_bytes") }
 
     /// 「已用 / 总量」，两者都有才给文字。
-    var dgpuVramText: String? {
-        guard let u = dgpuVramUsed, let s = dgpuVramSize, s > 0 else { return nil }
-        return "\(Fmt.bytes(u)) / \(Fmt.bytes(s))"
-    }
-
     /// 占用率百分比（0~100）。
     var dgpuVramPct: Double? {
         guard let u = dgpuVramUsed, let s = dgpuVramSize, s > 0, u >= 0 else { return nil }

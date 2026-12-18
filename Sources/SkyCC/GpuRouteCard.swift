@@ -144,7 +144,7 @@ struct GpuRouteSection: View {
                     }
                 }
             }
-            .skyMSInnerPanel(radius: 9)
+            .skyMSInnerPanel(radius: Tile.radius)
         }
         // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
         .task { await refreshGpu() }
@@ -234,7 +234,7 @@ struct GpuRouteSection: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(selectedInclude == nil ? Theme.dim2 : Theme.red)
                     .frame(width: 22, height: 20)
-                    .skyMSInnerPanel(radius: 6)
+                    .skyMSInnerPanel(radius: Tile.radius)
             }
             .buttonStyle(.plain)
             .disabled(selectedInclude == nil)

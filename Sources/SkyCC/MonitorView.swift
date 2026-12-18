@@ -45,25 +45,6 @@ struct MonitorView: View {
     /// 网络卡「全部接口」浮层开关（不改变卡片高度）
     @State private var showAllInterfaces = false
 
-    /// 性能页 CPU / GPU 两张卡的竖向节奏（2026-11-07 用户要求：两卡逐行对齐、等高）。
-    ///
-    /// 卡片是 Grid 的一行，外高由 Grid 拉平，但**内部**各行原来各自按内容自然高度排：
-    /// 曲线 44/34、每核占用 3 行 vs 引擎占用 2 行、核心温度一格 6 块 vs 驱动遥测一行
-    /// 4 格 —— 累加起来「每核占用 / 引擎占用」「核心温度 / 驱动遥测」两处各偏 8pt 左右。
-    ///
-    /// 现在把「主数字」「曲线」「两个分组」**整段**（连 GroupTitle 一起）都钉死高度，
-    /// 内容一律顶端对齐：余量只会留在区块内部，不会再把它下面的行推歪。
-    /// 两张卡用的是同一组常量，所以这 4 段分界线必然落在相同的 y 上，卡高自然一致。
-    private enum Rhy {
-        static let hero: CGFloat = 44     // 34pt 圆角主数字那行
-        static let spark: CGFloat = 44    // 曲线
-        /// 「每核占用」（3 行 × 4 列）和「引擎占用」（2 行 × 2 列）**整段**。
-        /// 连同 GroupTitle 一起钉死：只钉网格的话，标题行本身的微小差异还会往下传。
-        static let blockA: CGFloat = 80
-        /// 「核心温度」（1 行 6 块）和「驱动遥测」（1 行 6 格，外加可能出现的链路错误行）**整段**。
-        static let blockB: CGFloat = 70
-    }
-
     /// `GPU Throttle Mask` 的 bit0：**GPU 空闲**。
     /// 它描述的是「现在为什么跑在低频」，不是「有东西在压频率」，所以卡片里
     /// 一律滤掉这一位再决定要不要报警（见「驱动遥测」段）。掩码本身仍原样保留。
@@ -71,7 +52,7 @@ struct MonitorView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 if !backend.kextLoaded { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 3.0.4.5：机型 hero 条已按用户要求迁去「概览」页顶部。
@@ -97,7 +78,7 @@ struct MonitorView: View {
                     }
                 }
             }
-            .padding(22)
+            .padding(16)
         }
         .pageToolbarHeader(title: "性能监测", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
             LiveBadge(connected: store.connected,
@@ -131,11 +112,10 @@ struct MonitorView: View {
         let usage = BackendService.double(store.overview, "cpu_usage") ?? 0
         let cores = (store.cpu["cores"] as? [Double]) ?? []
         let load = (BackendService.array(store.overview, "load") as? [Double]) ?? []
-        let pw = store.cpuPower()
         let phys = BackendService.int(store.cpu, "physical") ?? 0
         let logical = BackendService.int(store.cpu, "logical") ?? 0
         return Card(title: "CPU",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         Text("\(cpuBrandClean) @ \(freqNote)")
                             .font(.system(size: 10))
@@ -148,43 +128,7 @@ struct MonitorView: View {
                         Chip(text: "\(phys) 核 / \(logical) 线程", color: Theme.blue)
                     }) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(String(format: "%.0f", usage))
-                        .font(.system(size: 32, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(SkyCCMTheme.heroTextGradient)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text("%")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.dim2)
-                        .fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("CPU 使用率")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text("实时 · 负载 \(loadText(load))")
-                            .font(.system(size: 9.5).monospacedDigit())
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                            .lazyHelp { loadHelp(load) }
-                    }
-                    .padding(.leading, 3)
-                    Spacer(minLength: 6)
-                    HStack(spacing: 5) {
-                        if store.cpuTemp > 0 {
-                            metricPill(icon: "thermometer.medium",
-                                       text: "\(Fmt.celsius(store.cpuTemp))℃",
-                                       color: store.tempColor(store.cpuTemp),
-                                       help: packageTempsHelp)
-                        }
-                        metricPill(icon: "bolt.fill", text: Fmt.watts(store.cpuWatts),
-                                   color: pw.watts == nil ? Theme.dim2 : Theme.amber,
-                                   help: powerHelp(pw))
-                    }
-                }
-                .frame(minHeight: 34)
+                cpuUtilRow(usage: usage, load: load)
 
                 sparkBox("CPU 使用率 · 60 秒") {
                     HistoryCurve(hist: store.hist, key: "cpu", color: Theme.blue,
@@ -192,91 +136,150 @@ struct MonitorView: View {
                 }
                 .frame(minHeight: 46, maxHeight: .infinity)
 
-                if !cores.isEmpty {
-                    let maxV = cores.max() ?? 0
-                    let minV = cores.min() ?? 0
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text("线程负载")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
-                        Text("\(cores.count) 逻辑线程")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Theme.dim2)
-                        Spacer(minLength: 4)
-                        Text("最高 \(Int(maxV))% · 最低 \(Int(minV))%")
-                            .font(.system(size: 9.5).monospacedDigit())
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
-                              spacing: 10) {
-                        ForEach(Array(cores.enumerated()), id: \.offset) { i, v in
-                            threadRow(i, v)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .background(panelBg)
-                }
-
-                if !coreTemps.isEmpty {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
-                              spacing: 8) {
-                        ForEach(Array(coreTemps.enumerated()), id: \.offset) { i, c in
-                            let t = BackendService.double(c, "celsius") ?? 0
-                            let tc = store.tempColor(t)
-                            let tempText = String(format: "%.0f℃", t)
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .center, spacing: 3) {
-                                    Text("C\(i)")
-                                        .font(.system(size: 8.5, weight: .medium))
-                                        .foregroundStyle(Theme.dim2)
-                                        .lineLimit(1)
-                                        .fixedSize()
-                                    Spacer(minLength: 1)
-                                    Text(tempText)
-                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(tc)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                Text(tempText)
-                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(tc)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 6)
-                            .background(tc.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(tc.opacity(0.24), lineWidth: 0.7))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(panelBg)
-                    .lazyHelp { packageTempsHelp }
-                }
+                cpuThreadGrid(cores)
+                cpuCoreTempGrid
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
-    private func threadRow(_ i: Int, _ v: Double) -> some View {
-        HStack(spacing: 5) {
-            Text("T\(i)")
-                .font(.system(size: 8.5).monospacedDigit())
+    /// CPU 主数值行：使用率 + 负载说明 + 温度/功耗胶囊（从 cpuCard 拆出）
+    private func cpuUtilRow(usage: Double, load: [Double]) -> some View {
+        let pw = store.cpuPower()
+        return HStack(alignment: .center, spacing: 6) {
+            Text(String(format: "%.0f", usage))
+                .font(.system(size: 32, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(SkyCCMTheme.heroTextGradient)
+                .fixedSize(horizontal: true, vertical: false)
+            Text("%")
+                .font(.system(size: 13))
                 .foregroundStyle(Theme.dim2)
-                .frame(width: 21, alignment: .leading)
-            MiniBar(value: v / 100, color: Theme.blue, height: 5, gradient: true)
-                .frame(maxWidth: .infinity)
-            Text(String(format: "%.0f%%", v))
-                .font(.system(size: 8.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.dim)
-                .frame(width: 26, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("CPU 使用率")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("实时 · 负载 \(loadText(load))")
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .lazyHelp { loadHelp(load) }
+            }
+            .padding(.leading, 3)
+            Spacer(minLength: 6)
+            HStack(spacing: 5) {
+                if store.cpuTemp > 0 {
+                    metricPill(icon: "thermometer.medium",
+                               text: "\(Fmt.celsius(store.cpuTemp))℃",
+                               color: store.tempColor(store.cpuTemp),
+                               help: packageTempsHelp)
+                }
+                metricPill(icon: "bolt.fill", text: Fmt.watts(store.cpuWatts),
+                           color: pw.watts == nil ? Theme.dim2 : Theme.amber,
+                           help: powerHelp(pw))
+            }
         }
+        .frame(minHeight: 34)
+    }
+
+    /// 12 逻辑线程负载网格（从 cpuCard 拆出）
+    @ViewBuilder
+    private func cpuThreadGrid(_ cores: [Double]) -> some View {
+        if !cores.isEmpty {
+            let maxV = cores.max() ?? 0
+            let minV = cores.min() ?? 0
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("线程负载")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.dim)
+                Text("\(cores.count) 逻辑线程")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.dim2)
+                Spacer(minLength: 4)
+                Text("最高 \(Int(maxV))% · 最低 \(Int(minV))%")
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                      spacing: 10) {
+                ForEach(Array(cores.enumerated()), id: \.offset) { i, v in
+                    threadRow(i, v)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .background(panelBg)
+        }
+    }
+
+    /// 各核温度 6 列网格（从 cpuCard 拆出）
+    @ViewBuilder
+    private var cpuCoreTempGrid: some View {
+        if !coreTemps.isEmpty {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
+                      spacing: 8) {
+                ForEach(Array(coreTemps.enumerated()), id: \.offset) { i, c in
+                    let t = BackendService.double(c, "celsius") ?? 0
+                    let tc = store.tempColor(t)
+                    let tempText = String(format: "%.0f℃", t)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 3) {
+                            Text("C\(i)")
+                                .font(.system(size: 8.5, weight: .medium))
+                                .foregroundStyle(Theme.dim2)
+                                .lineLimit(1)
+                                .fixedSize()
+                            Spacer(minLength: 1)
+                            Text(tempText)
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(tc)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Text(tempText)
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(tc)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 6)
+                    .background(tc.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(tc.opacity(0.24), lineWidth: 0.7))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(panelBg)
+            .lazyHelp { packageTempsHelp }
+        }
+    }
+
+    private func threadRow(_ i: Int, _ v: Double) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 5) {
+                Text("T\(i)")
+                    .font(.system(size: 8.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                    .frame(width: 21, alignment: .leading)
+                MiniBar(value: v / 100, color: Theme.blue, height: 5, gradient: true)
+                    .frame(maxWidth: .infinity)
+                if geo.size.width >= 96 {
+                    Text(String(format: "%.0f%%", v))
+                        .font(.system(size: 8.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.dim)
+                        .frame(width: 26, alignment: .trailing)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
+        }
+        .frame(height: 13)
     }
 
     // MARK: - GPU（独显 + 核显同卡）
@@ -310,7 +313,7 @@ struct MonitorView: View {
         }()
         let iUtil = BackendService.double(store.overview, "gpu_usage")
         return Card(title: "GPU",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         HStack(spacing: 6) {
                             Text(dgpuShortName)
@@ -325,38 +328,8 @@ struct MonitorView: View {
                         Chip(text: "第三方驱动", color: Theme.purple)
                     }) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(reported ? Fmt.tridiagonal(gr) : "—")
-                        .font(.system(size: 32, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(reported ? AnyShapeStyle(SkyCCMTheme.heroTextGradient) : AnyShapeStyle(Theme.dim2))
-                    Text("%")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.dim2)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("GR 利用率 · 1 秒")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.dim2)
-                        Text(gr < 0.5 ? "独立显卡 · 当前空载" : "独立显卡 · 负载中")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
-                    }
-                    .padding(.leading, 3)
-                    .lazyHelp { dgpuDetailHelp }
-                    Spacer(minLength: 6)
-                    HStack(spacing: 5) {
-                        metricPill(icon: "thermometer.medium", text: tempText,
-                                   color: tempColor,
-                                   help: "核心温度 \(temp > 0 ? "\(Fmt.celsius(temp))℃" : "—")"
-                                       + " · 边缘温度 \(edge > 0 ? "\(Fmt.celsius(edge))℃" : "—")")
-                        metricPill(icon: "bolt.fill",
-                                   text: powerAvg.map { "\(Int($0.rounded())) W" } ?? "—",
-                                   color: powerAvg == nil ? Theme.dim2 : Theme.amber,
-                                   help: gpuPowerHelp)
-                    }
-                }
-                .frame(minHeight: 34)
+                gpuUtilRow(reported: reported, gr: gr, tempText: tempText,
+                           tempColor: tempColor, powerAvg: powerAvg)
 
                 sparkBox("GPU 利用率 · 60 秒") {
                     HistoryCurve(hist: store.hist, key: "dgpu", color: Theme.purple,
@@ -364,32 +337,7 @@ struct MonitorView: View {
                 }
                 .frame(minHeight: 44, maxHeight: .infinity)
 
-                // 引擎占用（2×2）+ 驱动遥测（3×2）：去掉小标题，两块面板等高
-                HStack(alignment: .top, spacing: 10) {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
-                                        GridItem(.flexible(), spacing: 14)],
-                              spacing: 8) {
-                        engineCell("GR 3D", gr, Theme.amber)
-                        engineCell("FB / Copy", store.dgpuFb, Theme.cyan)
-                        engineCell("ENC", store.dgpuEnc, Theme.purple)
-                        engineCell("DEC", store.dgpuDec, Theme.green)
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .frame(maxWidth: .infinity, minHeight: 76, alignment: .top)
-                    .background(panelBg)
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
-                              spacing: 8) {
-                        ForEach(Array(telemetryRows.enumerated()), id: \.offset) { _, row in
-                            telemetryCell(row.0, row.1)
-                        }
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .frame(maxWidth: .infinity, minHeight: 76, alignment: .top)
-                    .background(panelBg)
-                }
+                gpuPanels
 
                 if let err = store.dgpuPcieErrorText {
                     HStack(spacing: 5) {
@@ -402,24 +350,7 @@ struct MonitorView: View {
                     .foregroundStyle(Theme.amber)
                 }
 
-                VStack(spacing: 0) {
-                    gpuFooterRow(name: dgpuShortName, tint: Theme.purple,
-                                 icon: "memorychip",
-                                 metrics: [("显存",
-                                            Self.compactVram(store.dgpuVramUsed, store.dgpuVramSize),
-                                            (store.dgpuVramPct ?? 0) / 100, Theme.purple)],
-                                 hasLeadingGap: true)
-                    SkyCardDivider()
-                    gpuFooterRow(name: igpuDisplayName, tint: Theme.cyan,
-                                 icon: "display",
-                                 metrics: [("利用率", iUtil.map { "\(Fmt.tridiagonal($0))%" } ?? "—",
-                                            (iUtil ?? 0) / 100, Theme.cyan),
-                                           ("显存", iVramText, iVramPct / 100, Theme.cyan)],
-                                 hasLeadingGap: false)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 2)
-                .background(panelBg)
+                gpuFooter(iUtil: iUtil, iVramText: iVramText, iVramPct: iVramPct)
 
                 if let hint = dgpuHint {
                     Text(hint)
@@ -430,6 +361,97 @@ struct MonitorView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    /// GPU 主数值行（利用率 + 温度/功耗胶囊，从 gpuCard 拆出）
+    private func gpuUtilRow(reported: Bool, gr: Double, tempText: String,
+                            tempColor: Color, powerAvg: Double?) -> some View {
+        let temp = store.gpuTemp
+        let edge = store.gpuEdgeTemp
+        return HStack(alignment: .center, spacing: 6) {
+            Text(reported ? Fmt.tridiagonal(gr) : "—")
+                .font(.system(size: 32, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(reported ? AnyShapeStyle(SkyCCMTheme.heroTextGradient) : AnyShapeStyle(Theme.dim2))
+            Text("%")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.dim2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("GR 利用率 · 1 秒")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.dim2)
+                Text(gr < 0.5 ? "独立显卡 · 当前空载" : "独立显卡 · 负载中")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+            }
+            .padding(.leading, 3)
+            .lazyHelp { dgpuDetailHelp }
+            Spacer(minLength: 6)
+            HStack(spacing: 5) {
+                metricPill(icon: "thermometer.medium", text: tempText,
+                           color: tempColor,
+                           help: "核心温度 \(temp > 0 ? "\(Fmt.celsius(temp))℃" : "—")"
+                               + " · 边缘温度 \(edge > 0 ? "\(Fmt.celsius(edge))℃" : "—")")
+                metricPill(icon: "bolt.fill",
+                           text: powerAvg.map { "\(Int($0.rounded())) W" } ?? "—",
+                           color: powerAvg == nil ? Theme.dim2 : Theme.amber,
+                           help: gpuPowerHelp)
+            }
+        }
+        .frame(minHeight: 34)
+    }
+
+    /// GPU 引擎占用 + 驱动遥测两块等高面板（从 gpuCard 拆出）
+    private var gpuPanels: some View {
+        let gr = store.dgpuUtil
+        return HStack(alignment: .top, spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                GridItem(.flexible(), spacing: 14)],
+                      spacing: 8) {
+                engineCell("GR 3D", gr, Theme.amber)
+                engineCell("FB/Copy", store.dgpuFb, Theme.cyan)
+                engineCell("ENC", store.dgpuEnc, Theme.purple)
+                engineCell("DEC", store.dgpuDec, Theme.green)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78, alignment: .top)
+            .background(panelBg)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                      spacing: 8) {
+                ForEach(Array(telemetryRows.enumerated()), id: \.offset) { _, row in
+                    telemetryCell(row.0, row.1)
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 78, maxHeight: 78, alignment: .top)
+            .background(panelBg)
+        }
+    }
+
+    /// GPU/核显显存占用两行（从 gpuCard 拆出）
+    private func gpuFooter(iUtil: Double?, iVramText: String, iVramPct: Double) -> some View {
+        VStack(spacing: 0) {
+            gpuFooterRow(name: dgpuShortName, tint: Theme.purple,
+                         icon: "memorychip",
+                         metrics: [("显存",
+                                    Self.compactVram(store.dgpuVramUsed, store.dgpuVramSize),
+                                    (store.dgpuVramPct ?? 0) / 100, Theme.purple)],
+                         hasLeadingGap: true)
+            SkyCardDivider()
+            gpuFooterRow(name: igpuDisplayName, tint: Theme.cyan,
+                         icon: "display",
+                         metrics: [("利用率", iUtil.map { "\(Fmt.tridiagonal($0))%" } ?? "—",
+                                    (iUtil ?? 0) / 100, Theme.cyan),
+                                   ("显存", iVramText, iVramPct / 100, Theme.cyan)],
+                         hasLeadingGap: false)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .background(panelBg)
     }
 
     private func engineCell(_ key: String, _ v: Double, _ color: Color) -> some View {
@@ -473,10 +495,10 @@ struct MonitorView: View {
         guard let u = used, let t = total, t > 0, u >= 0 else { return "—" }
         let gb = 1_073_741_824.0
         if t >= gb {
-            return String(format: "%.1f / %.1f GB", u / gb, t / gb)
+            return String(format: "%.1f/%.1fGB", u / gb, t / gb)
         }
         let mb = 1_048_576.0
-        return String(format: "%.0f / %.0f MB", u / mb, t / mb)
+        return String(format: "%.0f/%.0fMB", u / mb, t / mb)
     }
 
     private var igpuDisplayName: String {
@@ -497,14 +519,15 @@ struct MonitorView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
-                Spacer(minLength: 4)
-                HStack(spacing: 10) {
+                Spacer(minLength: 3)
+                HStack(spacing: 8) {
                     ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 2.5) {
                             Text(m.0)
                                 .font(.system(size: 8.8))
                                 .foregroundStyle(Theme.dim2)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             Text(m.1)
                                 .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(Theme.txt)
@@ -523,13 +546,6 @@ struct MonitorView: View {
         .padding(.vertical, 7)
     }
 
-    /// 独显完整型号（标题旁 badge 用）
-    private var dgpuFullName: String {
-        let raw = BackendService.string(dgpuInfo, "name") ?? ""
-        guard !raw.isEmpty else { return "未识别" }
-        return raw.replacingOccurrences(of: " with Max-Q Design", with: " with Max-Q")
-            .trimmingCharacters(in: .whitespaces)
-    }
 
     private var dgpuShortName: String {
         let raw = BackendService.string(dgpuInfo, "name") ?? ""
@@ -697,7 +713,7 @@ struct MonitorView: View {
             return ("正常", Theme.green)
         }()
         return Card(title: "内存",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         Text("\(Fmt.bytes(total)) 物理内存")
                             .font(.system(size: 10))
@@ -863,7 +879,7 @@ struct MonitorView: View {
         let primaryName = primary.flatMap { BackendService.string($0, "name") } ?? "无活动接口"
         let wifiOn = BackendService.bool(wifi, "available") ?? false
         return Card(title: "网络",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         Text(wifiOn ? "\(primaryName) · Wi-Fi" : primaryName)
                             .font(.system(size: 10))
@@ -906,16 +922,7 @@ struct MonitorView: View {
         let num = parts.first ?? "0"
         let unit = parts.count > 1 ? parts[1] : "KB/s"
         return HStack(alignment: .center, spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.15))
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(tint.opacity(0.26), lineWidth: 0.7)
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 24, height: 24)
+            IconGlyph(icon: icon, tint: tint, size: 26, strength: 0.15, stroked: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(label)
                     .font(.system(size: 9))
@@ -935,10 +942,7 @@ struct MonitorView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(panelBg)
+        .tileShell(h: 9, v: 7)
     }
 
     private func primaryIfaceRow(_ it: [String: Any], totalCount: Int,
@@ -1157,7 +1161,7 @@ struct MonitorView: View {
             ? String(format: "%.2f A", ma / 1000)
             : String(format: "%.0f mA", ma)
         return Card(title: "电池",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         Text("内置锂电池")
                             .font(.system(size: 10))

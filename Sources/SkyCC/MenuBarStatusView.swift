@@ -1,144 +1,239 @@
 import SwiftUI
 
-/// 状态栏显示页（2026-11-16 用户定案）：
-/// 侧边栏「监测」组、性能下面。这里逐项勾选拼进菜单栏监控状态项的内容：
-///   CPU：温度 / 频率 / 占用率 / 功耗 / 风扇转速 / 核显占用率 / 核显显存占用
-///   GPU：温度 / 频率 / 占用率 / 功耗 / 风扇转速 / GR 占用率 / 显存占用
-///   内存：占用率
-///   硬盘：温度（一块盘一个开关，有几块显示几块）
-///   网速：仅上行 / 仅下行 / 上下行
-/// S 飘带（程序主图标）不在这里配置 —— 它是独立状态项，风格在设置页外观卡。
+/// 状态栏显示页（Next 版卡片语言）：
+///   · 顶部「菜单栏预览」实时所见即所得；
+///   · CPU / GPU 全宽卡，2 列等宽开关磁贴（图标 + 标题 + 采样来源 + 开关一体）；
+///   · 内存与硬盘 / 网速 并排，等高对齐；
+///   · 页头右侧显示当前已启用项数，切页后仍保持轻量。
 struct MenuBarStatusView: View {
-    @EnvironmentObject var backend: BackendService
-    @ObservedObject private var store = MonitorStore.shared
+    @State private var enabledCount = MenuBarStatusView.enabledCountFromDefaults()
+
+    private let tileColumns = [
+        GridItem(.flexible(), spacing: 8, alignment: .topLeading),
+        GridItem(.flexible(), spacing: 8, alignment: .topLeading)
+    ]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
-                // 2026-11-18（用户要求，三次定稿）：拆卡重排为**两列式**，列等高 ——
-                //   左列两张：CPU 监控 / 内存与硬盘（内存和硬盘同卡，用户定案）
-                //   右列两张：GPU 监控 / 网速
-                // 两列叠起来的总高相等（底边对齐）：EqualHeightHStack 量两列自然高
-                // 取较大者，矮的一列被撑高时列内 Card 尾部 Spacer 吸收差值。
-                // 不是逐行等高 —— 只看两列总高。
-                EqualHeightHStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        cpuCard
-                        memDiskCard
-                    }
-                    VStack(alignment: .leading, spacing: 14) {
-                        gpuCard
-                        netCard
-                    }
-                }
+            LazyVStack(alignment: .leading, spacing: 10) {
                 previewCard
+                cpuCard
+                gpuCard
+                EqualHeightHStack(spacing: 10) {
+                    memDiskCard
+                    netCard
+                }
+                footerNote
             }
-            .padding(22)
+            .padding(16)
         }
-        .pageToolbarHeader(title: "状态栏", sub: "状态栏监控项 · 逐项开关 · 按盘显示", icon: "menubar.dock.rectangle")
+        .pageToolbarHeader(title: "状态栏", sub: "监控项逐项开关 · 按盘显示", icon: "menubar.dock.rectangle") {
+            StatusPill(text: "已启用 \(enabledCount) 项", color: Theme.green, dot: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
+            enabledCount = Self.enabledCountFromDefaults()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            enabledCount = Self.enabledCountFromDefaults()
+        }
     }
 
-    /// CPU 监控卡。note = 采样来源（2026-11-18 用户要求：填上中间空档，
-    // 也让每项到底从哪里读的一目了然）
+    private static func enabledCountFromDefaults() -> Int {
+        let d = UserDefaults.standard
+        var count = 0
+        for g in [SegmentGroup.cpu, .gpu, .mem, .net] {
+            for seg in MenuBarMonitors.segments(in: g) {
+                let on = d.object(forKey: seg.defaultsKey) == nil
+                    ? seg.defaultEnabled
+                    : d.bool(forKey: seg.defaultsKey)
+                if on { count += 1 }
+            }
+        }
+        for (k, v) in d.dictionaryRepresentation() where k.hasPrefix("menubar.disk.") {
+            if (v as? NSNumber)?.boolValue ?? false { count += 1 }
+        }
+        return count
+    }
+
+    // MARK: 菜单栏预览
+
+    private var previewCard: some View {
+        Card(title: "菜单栏预览", icon: "menubar.rectangle", tint: Theme.blue, contentPadding: 12, trailing: {
+            HStack(spacing: 5) {
+                Circle().fill(Theme.green).frame(width: 5, height: 5)
+                Text("实时同步")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.dim)
+            }
+        }) {
+            VStack(alignment: .leading, spacing: 8) {
+                MenuBarMonitorBarPreview()
+                Text("实际渲染在菜单栏上（跟随系统深浅色），此处仅示意内容与顺序；窗口窄时预览自动换行，菜单栏里仍是一行拼接。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: CPU / GPU
+
     private var cpuCard: some View {
-        Card(title: "CPU 监控") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(MenuBarMonitors.segments(in: .cpu)) { seg in
-                    MenuBarToggleRow(icon: seg.symbol,
-                                     title: seg.title,
-                                     note: seg.source,
-                                     key: seg.defaultsKey,
-                                     defaultOn: seg.defaultEnabled)
+        let segs = MenuBarMonitors.segments(in: .cpu)
+        return Card(title: "CPU 监控", icon: "cpu", tint: Theme.blue, contentPadding: 12, trailing: {
+            Chip(text: "\(segs.count) 项", color: Theme.dim2)
+        }) {
+            LazyVGrid(columns: tileColumns, alignment: .leading, spacing: 8) {
+                ForEach(segs) { seg in
+                    MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
+                                      key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
+                                      tint: Theme.blue)
                 }
             }
         }
     }
 
-    /// GPU 监控卡（无卡标题，小节标题样式）
     private var gpuCard: some View {
-        Card(title: "GPU 监控") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(MenuBarMonitors.segments(in: .gpu)) { seg in
-                    MenuBarToggleRow(icon: seg.symbol,
-                                     title: seg.title,
-                                     note: seg.source,
-                                     key: seg.defaultsKey,
-                                     defaultOn: seg.defaultEnabled)
+        let segs = MenuBarMonitors.segments(in: .gpu)
+        return Card(title: "GPU 监控", icon: "bolt.horizontal.fill", tint: Theme.purple, contentPadding: 12, trailing: {
+            Chip(text: "\(segs.count) 项", color: Theme.dim2)
+        }) {
+            LazyVGrid(columns: tileColumns, alignment: .leading, spacing: 8) {
+                ForEach(segs) { seg in
+                    MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
+                                      key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
+                                      tint: Theme.purple)
                 }
             }
         }
     }
 
-    /// 内存与硬盘卡（2026-11-18 用户定案：两项同卡不拆开；无卡标题，只留内部小节标题）
+    // MARK: 内存与硬盘 / 网速（并排等高）
+
     private var memDiskCard: some View {
-        Card(title: "内存与硬盘") {
+        let mem = MenuBarMonitors.segments(in: .mem)
+        return Card(title: "内存与硬盘", icon: "memorychip", tint: Theme.cyan, contentPadding: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                // 内存
-                groupHeader(SegmentGroup.mem)
-                ForEach(MenuBarMonitors.segments(in: .mem)) { seg in
-                    MenuBarToggleRow(icon: seg.symbol,
-                                     title: seg.title,
-                                     note: seg.source,
-                                     key: seg.defaultsKey,
-                                     defaultOn: seg.defaultEnabled)
+                ForEach(mem) { seg in
+                    MenuBarToggleTile(icon: seg.symbol, title: "内存\(seg.title)", note: seg.source,
+                                      key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
+                                      tint: Theme.cyan)
                 }
-                divider
-                // 硬盘（动态：overview.smart 里的每块盘一个开关，显示该盘温度）
-                groupHeader(SegmentGroup.disk)
-                if diskRows.isEmpty {
-                    Text("正在读取磁盘…")
-                        .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                        .padding(.vertical, 4)
-                } else {
-                    ForEach(diskRows, id: \.bsd) { d in
-                        MenuBarToggleRow(icon: "internaldrive",
-                                         title: d.model.isEmpty ? d.bsd : "\(d.bsd) · \(d.model)",
-                                         note: "SMART · 温度",
-                                         key: MenuBarMonitors.diskKey(d.bsd),
-                                         defaultOn: false)
-                    }
-                }
+                MenuBarDiskSection()
             }
         }
     }
 
-    /// 网速卡（无卡标题，小节标题样式）
     private var netCard: some View {
-        Card(title: "网速") {
+        let segs = MenuBarMonitors.segments(in: .net)
+        return Card(title: "网速", icon: "arrow.up.arrow.down", tint: Theme.amber, contentPadding: 12, trailing: {
+            Chip(text: "\(segs.count) 项", color: Theme.dim2)
+        }) {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(MenuBarMonitors.segments(in: .net)) { seg in
-                    MenuBarToggleRow(icon: seg.symbol,
-                                     title: seg.title,
-                                     note: seg.source,
-                                     key: seg.defaultsKey,
-                                     defaultOn: seg.defaultEnabled)
+                ForEach(segs) { seg in
+                    MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
+                                      key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
+                                      tint: Theme.amber)
                 }
             }
         }
     }
 
-    private var divider: some View {
-        Divider().overlay(Theme.line.opacity(0.6)).padding(.vertical, 3)
+    private var footerNote: some View {
+        Text("状态栏监控项改动即时生效 · 实际拼接顺序：CPU → iGPU → dGPU → 内存 → 硬盘 → 网速")
+            .font(.system(size: 10))
+            .foregroundStyle(Theme.dim2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 状态栏开关磁贴：整块可点，图标、标题、采样来源与开关全部对齐。
+/// 开关视觉与全局 SkyMSLookSwitchStyle 保持一致（蓝紫渐变 + 白色滑块）。
+struct MenuBarToggleTile: View {
+    let icon: String
+    let title: String
+    let note: String
+    let tint: Color
+    @AppStorage private var on: Bool
+
+    init(icon: String, title: String, note: String, key: String, defaultOn: Bool, tint: Color) {
+        self.icon = icon
+        self.title = title
+        self.note = note
+        self.tint = tint
+        _on = AppStorage(wrappedValue: defaultOn, key)
     }
 
-    private func groupHeader(_ g: SegmentGroup) -> some View {
-        sectionLabel(g.title)
-    }
+    var body: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.16)) { on.toggle() }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+            }
+        } label: {
+            HStack(spacing: 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(on ? tint.opacity(0.20) : Color.primary.opacity(0.06))
+                    Image(systemName: icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(on ? tint : Theme.dim)
+                }
+                .frame(width: 28, height: 28)
 
-    /// 卡内分组小标题（仅「内存与硬盘」卡内部使用；卡标题统一走全局 Card）
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(Theme.dim)
-            .padding(.vertical, 1)
-    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text(note)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
 
-    // MARK: 磁盘清单（每秒快照里的 smart 数组）
+                Spacer(minLength: 4)
+
+                ZStack(alignment: on ? .trailing : .leading) {
+                    Capsule()
+                        .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.22)))
+                    Capsule()
+                        .strokeBorder(on ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 16, height: 16)
+                        .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
+                        .padding(2)
+                }
+                .frame(width: 38, height: 20)
+                .animation(.easeOut(duration: 0.16), value: on)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 42)
+            .skyMSInnerPanel(radius: Tile.panelRadius)
+            .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
+                .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(note)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(on ? "已开启" : "已关闭"))
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// 硬盘分组：只让这个小视图订阅监视快照，磁盘列表变化不会把整页磁贴一起重算。
+private struct MenuBarDiskSection: View {
+    @ObservedObject private var store = MonitorStore.shared
 
     private struct DiskRow { let bsd: String; let model: String }
 
-    private var diskRows: [DiskRow] {
+    private var rows: [DiskRow] {
         let list = (BackendService.array(store.overview, "smart") as? [[String: Any]]) ?? []
         return list.compactMap { d in
             let bsd = BackendService.string(d, "bsd") ?? ""
@@ -147,69 +242,32 @@ struct MenuBarStatusView: View {
         }
     }
 
-    // MARK: 实时预览（按当前勾选拼一遍，所见即菜单栏所得）
-
-    private var previewCard: some View {
-        Card(title: "预览") {
-            VStack(alignment: .leading, spacing: 8) {
-                MenuBarMonitorBarPreview()
-                Text("实际渲染在菜单栏上（跟随系统深浅色），此处仅示意内容与顺序；窗口窄时预览自动换行，菜单栏里仍是一行拼接。")
-                    .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                    .cardNote()
-            }
-        }
-    }
-}
-
-/// 通用开关行：图标 + 名称（+ 灰字备注）+ 开关。
-/// 2026-11-16 精炼：原 MenuBarSegmentToggleRow / MenuBarDiskToggleRow 两套
-/// 重复实现合并成一个（只有图标 / 标题 / 备注三个入参不同）。开关一变就发
-/// iconsChanged 通知 —— 拼接条与预览卡都监听它立即重算段清单。
-struct MenuBarToggleRow: View {
-    let icon: String
-    let title: String
-    var note: String? = nil
-    @AppStorage private var on: Bool
-
-    init(icon: String, title: String, note: String? = nil, key: String, defaultOn: Bool) {
-        self.icon = icon
-        self.title = title
-        self.note = note
-        _on = AppStorage(wrappedValue: defaultOn, key)
-    }
-
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 12))
-                .frame(width: 18)
-                .foregroundStyle(Theme.blue)
-            Text(title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Theme.txt)
-                .lineLimit(1)
-            if let note {
-                Text(note)
-                    .font(.system(size: 10.5))
+        let list = rows
+        VStack(alignment: .leading, spacing: 8) {
+            if list.isEmpty {
+                Text("正在读取磁盘…")
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.dim2)
-            }
-            Spacer(minLength: 6)
-            Toggle("", isOn: $on)
-                .toggleStyle(SkyMSLookSwitchStyle())
-                .labelsHidden()
-                .controlSize(.small)
-                .onChange(of: on) { _, _ in
-                    NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(list, id: \.bsd) { d in
+                    MenuBarToggleTile(icon: "internaldrive",
+                                      title: d.model.isEmpty ? d.bsd : "\(d.bsd) · \(d.model)",
+                                      note: "SMART · 温度",
+                                      key: MenuBarMonitors.diskKey(d.bsd),
+                                      defaultOn: false,
+                                      tint: Theme.cyan)
                 }
+            }
         }
-        .padding(.vertical, 2)
     }
 }
 
 /// 预览：与 MenuBarMonitorBar 完全同一段渲染（MonitorSegmentView），所见即所得。
 /// 2026-11-16 修 bug：原来是一行 HStack + fixedSize，主窗口开到最小宽度时
-/// 右侧的段直接看不见（用户实测）；改用 FlowLayout 自动换行，
-/// 窄窗口也能看到全部勾选项。实际菜单栏里仍是一行拼接。
+/// 右侧的段直接看不见（用户实测）；改用 FlowLayout 自动换行，窄窗口也能看到全部勾选项。
+/// 实际菜单栏里仍是一行拼接。
 private struct MenuBarMonitorBarPreview: View {
     @ObservedObject private var hub = MetricsHub.shared
     @State private var revision = 0
@@ -217,8 +275,7 @@ private struct MenuBarMonitorBarPreview: View {
     var body: some View {
         let _ = revision
         let refs = MenuBarMonitors.currentSegments(overview: hub.overview)
-        FlowLayout(spacing: 8)
-        {
+        FlowLayout(spacing: 8) {
             if refs.isEmpty {
                 Text("（未勾选任何监控项）")
                     .font(.system(size: 11)).foregroundStyle(Theme.dim2)
@@ -230,12 +287,10 @@ private struct MenuBarMonitorBarPreview: View {
                                    sensors: hub.sensors)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 8, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(Theme.line.opacity(0.6), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
         .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
             revision &+= 1
         }

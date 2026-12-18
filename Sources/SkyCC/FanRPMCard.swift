@@ -7,7 +7,7 @@ struct FanRPMCard: View {
     var body: some View {
         let avail = BackendService.bool(store.fan, "available") ?? false
         return Card(title: "风扇 · SkyCCEC",
-                    contentPadding: 16,
+                    contentPadding: 12,
                     badge: {
                         Text("EC 风扇控制")
                             .font(.system(size: 10))

@@ -74,7 +74,7 @@ struct ControlView: View {
         // （风扇转速卡在「概览」页；「系统调整」卡在「设置」页。）
         // 3.0.7（2026-11-17 用户要求）：显卡路由卡从设置页拆回本页，置顶于散热模式之上。
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if !kextOK { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 continuityCard
@@ -83,20 +83,17 @@ struct ControlView: View {
                 fanManualCard
                 chargeCard
             }
-            .padding(22)
+            .padding(16)
         }
         .pageToolbarHeader(title: "设备控制",
-                           sub: "连续互通相机 / 显卡路由 / 散热模式 / 系统功耗设置 / 充电阈值 · 所有开关以硬件真实回读为准", icon: "slider.horizontal.3") {
-            HStack(spacing: 10) {
+                           sub: "连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读", icon: "slider.horizontal.3") {
+            HStack(spacing: 6) {
                 if !synced {
                     Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
                 } else {
-                    Text("\(thermalLabel) · \(powerLabel)\(benchmark ? " · 基准" : "")")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.dim)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(Theme.panel, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                    StatusPill(text: thermalLabel, color: Theme.amber, dot: true)
+                    StatusPill(text: powerLabel, color: Theme.blue, dot: true)
+                    if benchmark { StatusPill(text: "基准模式", color: Theme.amber, dot: true) }
                 }
             }
         }
@@ -173,7 +170,8 @@ struct ControlView: View {
     // 不占显卡路由的全局注入通道），App 侧 osascript 提权，不走 XPC。
     // 逻辑见 ContinuityCamera.swift，段内状态见 ContinuityCameraCard.swift。
     private var continuityCard: some View {
-        Card(title: "无线连续互通相机 · 附近 iPhone") {
+        Card(title: "无线连续互通相机", icon: "video.badge.waveform",
+             tint: Theme.cyan, contentPadding: 12) {
             ContinuityCameraSection()
         }
     }
@@ -183,7 +181,8 @@ struct ControlView: View {
     // 只套 Card 外壳，段内自带头部说明与 /api/gpu 回读逻辑（GpuRouteCard.swift）。
     // 这张卡不碰 EC，所以**不做 kextGated 置灰** —— kext 没装时它照样可用。
     private var gpuCard: some View {
-        Card(title: "显卡 · 独显白名单") {
+        Card(title: "显卡 · 独显白名单", icon: "display",
+             tint: Theme.purple, contentPadding: 12) {
             GpuRouteSection()
         }
     }
@@ -193,81 +192,154 @@ struct ControlView: View {
     // 两者共用同一个字节 0x7AB：高半字节 = 功耗档，低半字节 = 散热档。
     // 原厂点「系统功耗设置」是「功耗 + 散热两组一起写」，单独切散热时只有低半字节变。
     private var thermalCard: some View {
-        Card(title: "散热模式 · EC 0x0751 / 0x07AB") {
+        Card(title: "散热模式", icon: "thermometer.medium", tint: Theme.amber,
+             contentPadding: 12, trailing: {
+            if synced { StatusPill(text: thermalLabel, color: Theme.amber, dot: true) }
+        }) {
             // 2.8.12（用户要求）：kext 未检测到时**禁用置灰**，不再把控件整块换掉。
             // 置灰靠 .kextGated（disabled 会传染给所有子控件），顶部给「立即安装」。
             if !kextOK { KextRequiredHint() }
 
             Group {
-                SegmentedPicker(options: [("1", "性能"), ("2", "标准"), ("3", "安静")],
-                                selection: thermalBinding)
-                    .disabled(benchmark)
-                    .opacity(benchmark ? 0.5 : 1)
+                GroupTitle(text: "散热档位", sub: "EC 0x7AB 低半字节")
+                HStack(spacing: 8) {
+                    modeTile(title: "性能", subtitle: "释放最大性能", icon: "bolt.fill",
+                             tint: Theme.amber, selected: thermal == "1") {
+                        thermalBinding.wrappedValue = "1"
+                    }
+                    modeTile(title: "标准", subtitle: "均衡风扇策略", icon: "gauge.with.dots.needle.50percent",
+                             tint: Theme.blue, selected: thermal == "2") {
+                        thermalBinding.wrappedValue = "2"
+                    }
+                    modeTile(title: "安静", subtitle: "优先降低噪音", icon: "moon.fill",
+                             tint: Theme.purple, selected: thermal == "3") {
+                        thermalBinding.wrappedValue = "3"
+                    }
+                }
+                .disabled(benchmark)
+                .opacity(benchmark ? 0.5 : 1)
 
                 // 与「系统功耗设置」之间的分隔（样式沿用原来的横线）
                 Divider().overlay(Theme.line).padding(.top, 2)
 
                 GroupTitle(text: "系统功耗设置", sub: "FAN_MODE_INDEX 0x11 / 0x22 / 0x33")
-                // 2026-11-07（用户要求，第三次）：不再用「三个独立方块」，
-                // 改成与上面「散热模式」完全同构的分段条（同一 4pt 内距 + 11pt 外框 +
-                // 30pt 段高），只把选中块的填充色换成各自档位的颜色。
-                perfSegmented
-                    .disabled(benchmark)
-                    .opacity(benchmark ? 0.5 : 1)
+                HStack(spacing: 8) {
+                    modeTile(title: "高性能", subtitle: "性能优先", icon: "speedometer",
+                             tint: Theme.amber, selected: perfIndex == 0x11) {
+                        selectPerf(0x11)
+                    }
+                    modeTile(title: "平衡", subtitle: "默认档位", icon: "equal.circle.fill",
+                             tint: Theme.blue, selected: perfIndex == 0x22) {
+                        selectPerf(0x22)
+                    }
+                    modeTile(title: "节能", subtitle: "延长续航", icon: "leaf.fill",
+                             tint: Theme.green, selected: perfIndex == 0x33) {
+                        selectPerf(0x33)
+                    }
+                }
+                .disabled(benchmark)
+                .opacity(benchmark ? 0.5 : 1)
 
                 // 2026-11-14（用户要求）：分隔线把「基准模式 + 禁用被动散热」两个开关
                 // 与上方的系统功耗设置隔开（样式与散热模式/系统功耗设置之间那条一致）。
-                // 基准模式是顶层覆盖态：原厂此时把「散热模式」与「系统功耗设置」整组置灰。
-                // 放行会把 0x751 从 0x40 打回，增压失效但门还开着。
                 Divider().overlay(Theme.line).padding(.top, 2)
 
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("启用基准模式").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        if !hideCardSubs {
-                            Text("0x751=0x40 风扇全速，实测 5600 RPM；开启期间上面的散热档与功耗档会被接管")
-                                .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: benchmarkBinding)
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .tint(Theme.amber)
-                        .labelsHidden()
+                VStack(spacing: 7) {
+                    controlSwitchTile(icon: "bolt.fill", title: "启用基准模式",
+                                      subtitle: "0x751=0x40 风扇全速，实测 5600 RPM；开启期间上面的散热档与功耗档会被接管",
+                                      tint: Theme.amber, isOn: benchmarkBinding)
+                    controlSwitchTile(icon: "thermometer.snowflake", title: "禁用被动散热模式",
+                                      subtitle: "EC 0x7A3 bit6，BIOS 持久设置项（三次实测双向确认）",
+                                      tint: Theme.blue, isOn: passiveCoolingBinding)
+                        .disabled(benchmark)
+                        .opacity(benchmark ? 0.45 : 1)
                 }
-                .padding(.top, 2)
-
-                // 「禁用被动散热模式」按用户要求挪到「基准模式」下方（同属散热大类，
-                // 也是 BIOS 持久项）
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("禁用被动散热模式").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        if !hideCardSubs {
-                            Text("EC 0x7A3 bit6，BIOS 持久设置项（三次实测双向确认）")
-                                .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: passiveCoolingBinding)
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .tint(Theme.blue)
-                        .labelsHidden()
-                }
-                .disabled(benchmark)
-                .opacity(benchmark ? 0.45 : 1)
                 .padding(.top, 2)
             }
             .kextGated(kextOK)
         }
     }
 
+    /// 三档选择磁贴：图标 + 标题 + 一句说明，选中态用档位色描边与浅底。
+    private func modeTile(title: String, subtitle: String, icon: String,
+                          tint: Color, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                IconGlyph(icon: icon, tint: tint, size: 24, strength: 0.20, inactive: !selected)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    if !hideCardSubs {
+                        Text(subtitle)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Theme.dim2)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 2)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+            .tileShell(h: 9, v: 7)
+            .background(
+                RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+                    .fill(selected ? tint.opacity(0.10) : .clear)
+            )
+            .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+                .strokeBorder(selected ? tint.opacity(0.55) : .clear, lineWidth: 0.8))
+            .contentShape(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectPerf(_ code: Int) {
+        perfIndex = code
+        UIControlPrefs.set(UIControlPrefs.K.perfIndex, code)
+        Task { await applyPerf(code) }
+    }
+
+    /// 设备控制页统一样式的开关磁贴（与状态栏页同语言：图标块 + 标题/说明 + 右侧开关）。
+    private func controlSwitchTile(icon: String, title: String, subtitle: String,
+                                   tint: Color, isOn: Binding<Bool>) -> some View {
+        let on = isOn.wrappedValue
+        return HStack(spacing: 10) {
+            IconGlyph(icon: icon, tint: tint, size: 28, strength: 0.20, inactive: !on)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                if !hideCardSubs && !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .toggleStyle(SkyMSLookSwitchStyle())
+                .tint(tint)
+                .labelsHidden()
+        }
+        .frame(minHeight: 46)
+        .tileShell()
+        .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+            .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
+        .animation(.easeOut(duration: 0.16), value: on)
+    }
+
     // MARK: - 风扇手动档位 / 温控曲线（原「实验性」页整卡迁入，用户要求去掉实验性页）
     private var fanManualCard: some View {
-        Card(title: "风扇 · 手动档位 / 温控曲线 · EC 0x0741 / 0x0751") {
+        Card(title: "风扇控制", icon: "fanblades.fill", tint: Theme.cyan,
+             contentPadding: 12, trailing: {
+            if synced { Chip(text: fanModeLabel, color: Theme.cyan) }
+        }) {
             // kext 未装时整段置灰（控件保留、布局不跳）
             if !kextOK { KextRequiredHint() }
             // 基准模式下 0x751 由全速档接管，这里整段置灰
@@ -275,13 +347,14 @@ struct ControlView: View {
             Group {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 10) {
-                        Text("控制方式").font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                            .foregroundStyle(Theme.dim).frame(width: 62, alignment: .leading)
+                        Text("控制方式").font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.dim2).frame(width: 62, alignment: .leading)
                         SegmentedPicker(options: [("normal", "自动"), ("custom", "手动"), ("curve", "曲线")],
                                         selection: fanModeBinding)
                         Spacer(minLength: 0)
                     }
+                    .padding(10)
+                    .skyMSInnerPanel(radius: Tile.panelRadius)
                     .disabled(benchmark)
                     .opacity(benchmark ? 0.45 : 1)
 
@@ -293,15 +366,16 @@ struct ControlView: View {
                     }
 
                     if fanMode == "custom" {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("手动档位").font(.system(size: 12)).foregroundStyle(Theme.dim)
                                 Spacer()
                                 Text("L\(Int(fanLevel)) · \(Int(24 + fanLevel * 4.14))% 占空比")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.cyan)
                             }
                             Slider(value: fanLevelBinding, in: 0...7, step: 1)
-                                .tint(Theme.blue)
+                                .tint(Theme.cyan)
                             HStack(spacing: 10) {
                                 Button {
                                     Task { await applyManualLevel() }
@@ -324,13 +398,22 @@ struct ControlView: View {
                                 .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(11)
+                        .skyMSInnerPanel(radius: Tile.panelRadius)
                     } else if fanMode == "curve" {
-                        Divider().overlay(Theme.line)
                         FanCurveView()
                     } else {
-                        Text("手动与曲线都关闭：散热回到自动模式，由 EC 固件接管，上面的「散热模式」三档照常生效。")
-                            .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 9) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.cyan)
+                            Text("手动与曲线都关闭：散热回到自动模式，由 EC 固件接管，上面的「散热模式」三档照常生效。")
+                                .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .skyMSInnerPanel(radius: Tile.panelRadius)
                     }
                 }
                 .disabled(benchmark && fanMode != "normal")
@@ -338,6 +421,10 @@ struct ControlView: View {
             }
             .kextGated(kextOK)
         }
+    }
+
+    private var fanModeLabel: String {
+        ["normal": "自动", "custom": "手动", "curve": "曲线"][fanMode] ?? "自动"
     }
 
     private var fanModeBinding: Binding<String> {
@@ -476,41 +563,6 @@ struct ControlView: View {
     // **完全同构** —— 同一条 11pt 圆角外框 + 4pt 内距 + 30pt 段高 + 8pt 段圆角，
     // 未选中段透明、选中段填充；唯一区别是填充色按档位取红 / 蓝 / 绿，
     // 而不是统一蓝。这样上下两组切换器宽高、内距、圆角完全一致，只是颜色不同。
-    private var perfSegmented: some View {
-        HStack(spacing: 4) {
-            perfSegment("高性能", 0x11, Theme.red)
-            perfSegment("平衡", 0x22, Theme.blue)
-            perfSegment("节能", 0x33, Theme.green)
-        }
-        .padding(4)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
-    }
-
-    private func perfSegment(_ title: String, _ code: Int, _ tint: Color) -> some View {
-        let active = perfIndex == code
-        return Button {
-            perfIndex = code
-            UIControlPrefs.set(UIControlPrefs.K.perfIndex, code)
-            Task { await applyPerf(code) }
-        } label: {
-            Text(title)
-                // 字号 / 字重规则与 SegmentedPicker 逐字对齐（12.5，选中 semibold）
-                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? .white : Theme.dim)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity)
-                .frame(height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(active ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.clear))
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
     private func applyPerf(_ code: Int) async {
         // 原厂这一下是「功耗 + 散热两组一起写」，不带 thermal_level 时
         // helper 用该功耗档的默认散热档（高性能→性能 / 平衡→标准 / 节能→安静）。
@@ -554,36 +606,60 @@ struct ControlView: View {
 
     // MARK: - 充电阈值（2.8.8：挪到「散热模式」卡下方，横向排布更紧凑）
     private var chargeCard: some View {
-        Card(title: "电池充电阈值 · BATT_CHARGE_CTRL · EC 0x07B9") {
+        Card(title: "电池充电阈值", icon: "battery.75percent", tint: Theme.green,
+             contentPadding: 12, trailing: {
+            if let reached = BackendService.bool(store.fan, "charge_reached") {
+                Chip(text: reached ? "已到达" : "充电中",
+                     color: reached ? Theme.amber : Theme.green)
+            }
+        }) {
             if !kextOK { KextRequiredHint() }
             Group {
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Text("充至").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
-                        Text("\(Int(chargeThreshold))%")
-                            .font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
-                        Text("停止").font(.system(size: 12.5)).foregroundStyle(Theme.dim)
-                    }
-                    if let reached = BackendService.bool(store.fan, "charge_reached") {
-                        Text(reached ? "已到达" : "充电中")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(reached ? Theme.amber : Theme.green)
-                    }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 6) {
-                        ForEach([60, 70, 80, 90, 100], id: \.self) { v in
-                            Button("\(v)%") {
-                                chargeThreshold = Double(v)
-                                Task { await applyCharge() }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
+                        // 环形电量表：一眼看清当前充电上限
+                        ZStack {
+                            Circle()
+                                .stroke(Theme.barBg, lineWidth: 8)
+                            Circle()
+                                .trim(from: 0, to: max(0, min(1, chargeThreshold / 100)))
+                                .stroke(Theme.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(.easeOut(duration: 0.2), value: chargeThreshold)
+                            VStack(spacing: 0) {
+                                Text("\(Int(chargeThreshold))")
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.txt)
+                                Text("%")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Theme.dim2)
                             }
-                            .buttonStyle(SkyMSLookCompactButtonStyle(active: Int(chargeThreshold) == v))
+                        }
+                        .frame(width: 68, height: 68)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("充至上限后停止充电")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.txt)
+                            HStack(spacing: 6) {
+                                ForEach([60, 70, 80, 90, 100], id: \.self) { v in
+                                    Button("\(v)%") {
+                                        chargeThreshold = Double(v)
+                                        Task { await applyCharge() }
+                                    }
+                                    .buttonStyle(SkyMSLookCompactButtonStyle(active: Int(chargeThreshold) == v))
+                                }
+                            }
+                            Slider(value: $chargeThreshold, in: 0...100, step: 5) { editing in
+                                if !editing { Task { await applyCharge() } }
+                            }
+                            .tint(Theme.green)
                         }
                     }
                 }
-                Slider(value: $chargeThreshold, in: 0...100, step: 5) { editing in
-                    if !editing { Task { await applyCharge() } }
-                }
-                .tint(Theme.green)
+                .padding(10)
+                .skyMSInnerPanel(radius: Tile.panelRadius)
             }
             .kextGated(kextOK)
         }

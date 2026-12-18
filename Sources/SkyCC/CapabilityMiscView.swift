@@ -17,6 +17,7 @@ struct MiscView: View {
     @EnvironmentObject var store: MonitorStore
     // 皮肤（2026-11-15）：页面背景更换（预设配色 / 自定义图片）
     @EnvironmentObject private var skin: SkinCenter
+    @Environment(\.hideCardSubs) private var hideCardSubs
     // 开机自启（SMAppService，替代旧「Sky CC开机启动.app」独立 toggle）
     @State private var launchAtLogin = false
     @State private var launchNote: String?
@@ -28,26 +29,28 @@ struct MiscView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 2026-11-18（用户要求）：两行式两列布局，行内左右等高（EqualHeightHStack）——
                 //   第一行：版本卡 | 系统与启动参数卡（BOOT ARGS 固定槽位补齐高度差）
                 //   第二行：外观与通用卡+自定义背景卡 | 系统调整卡
-                EqualHeightHStack(spacing: 14) {
+                EqualHeightHStack(spacing: 10) {
                     aboutCard
                     BootArgsCard()
                 }
-                EqualHeightHStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 14) {
+                EqualHeightHStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         generalCard
                         customBgCard
                     }
                     SystemTweakSection()
                 }
             }
-            .padding(22)
+            .padding(16)
         }
-        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数", icon: "gearshape")
+        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数", icon: "gearshape") {
+            StatusPill(text: "Build \(AppVersion.build)", color: Theme.dim2)
+        }
 
         .toastOverlay()
         // 检查/下载/安装的 sheet 与两个 alert 都挂在根视图（SkyCCApp），
@@ -98,17 +101,31 @@ struct MiscView: View {
         BrandAssets.prescaled("LogoComboHorizontal", targetPixelHeight: 88)
     }
 
+    private func aboutInfoTile(label: String, value: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 9) {
+            IconGlyph(icon: icon, tint: tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(.system(size: 10)).foregroundStyle(Theme.dim2)
+                Text(value).font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .tileShell()
+    }
+
     private var aboutCard: some View {
-        let os = BackendService.dict(store.overview, "os")
-        return Card(title: "版本", trailing: {
+        Card(title: "版本", icon: "app.badge", tint: Theme.blue, contentPadding: 12, trailing: {
             Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
                 updater.check(silent: false)
             }
             .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .disabled(updater.checkingUpdate || updater.updatePhase != .idle)
         }) {
-            VStack(spacing: 0) {
-                // 头部：横版 lockup 在左（44），版本号右对齐；检查更新已挪到卡片标题栏右侧
+            VStack(spacing: 10) {
+                // 头部：横版 lockup + 版本徽章，放在一块内嵌面板里
                 HStack(spacing: 12) {
                     if let logo = Self.logoComboHorizontal {
                         Image(nsImage: logo)
@@ -118,40 +135,38 @@ struct MiscView: View {
                             .frame(height: 44)
                     }
                     Spacer(minLength: 8)
-                    Text("版本 \(AppVersion.short) (Build \(AppVersion.build))")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.txt)
-                        .monospacedDigit()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Sky CC \(AppVersion.short)")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.txt)
+                        Text("Build \(AppVersion.build)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.dim2)
+                    }
                 }
-                .padding(.bottom, 8)
-                KVRow(key: "硬件后端", value: "SkyCC/1.0 · \(AppVersion.backend)")
-                KVRow(key: "运行系统", value: "\(BackendService.string(os, "name") ?? "macOS") \(BackendService.string(os, "version") ?? "—") (\(BackendService.string(os, "build") ?? "—"))")
-                KVRow(key: "机型", value: RealModel.displayName(overview: store.overview))
+                .padding(12)
+                .skyMSInnerPanel(radius: Tile.panelRadius)
+
+                Spacer(minLength: 0)
+
+                aboutInfoTile(label: "硬件后端", value: "SkyCC/1.0 · \(AppVersion.backend)",
+                              icon: "shippingbox.fill", tint: Theme.blue)
+                aboutInfoTile(label: "机型", value: RealModel.displayName(overview: store.overview),
+                              icon: "laptopcomputer", tint: Theme.purple)
             }
         }
     }
 
     // MARK: - 菜单栏监控图标卡已于 2026-11-16 迁出到 MenuBarStatusView.swift
 
-/// 状态栏主图标风格（2026-11-14 用户要求）：随系统（黑色模板）/ 白色 / 彩色。
-/// 与菜单栏图标（MenuBarLabel）共用同一个 @AppStorage 键，改这里立即生效。
-private struct MenuBarIconStylePicker: View {
-    @AppStorage(UIControlPrefs.K.menubarIcon) private var style = "auto"
-
-    var body: some View {
-        SegmentedPicker(options: [
-            ("auto", "随系统"),
-            ("white", "浅色"),   // 白色固定切图（用户指定命名「浅色」，键仍为 white）
-            ("color", "彩色")
-        ], selection: $style, compact: true)
-        .frame(width: 168)
-    }
-}
-
     // MARK: - 自定义背景卡（2026-11-18 用户要求：皮肤卡拆分后剩余的图片两项独立成卡）
     // 2026-11-15 第三轮：图片行加框（panel2 底圆角，样式同核心温度块）
     private var customBgCard: some View {
-        Card(title: "自定义背景") {
+        Card(title: "自定义背景", icon: "photo.on.rectangle.angled", tint: Theme.cyan,
+             contentPadding: 12, trailing: {
+            Chip(text: (skin.isCustomImage || skin.hasSidebarImage) ? "已设置" : "默认背景",
+                 color: (skin.isCustomImage || skin.hasSidebarImage) ? Theme.cyan : Theme.dim2)
+        }) {
             VStack(alignment: .leading, spacing: 12) {
                 skinImageRow(label: "自定义背景",
                              hasImage: skin.isCustomImage,
@@ -196,7 +211,7 @@ private struct MenuBarIconStylePicker: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .skyMSInnerPanel(radius: 10)
+        .skyMSInnerPanel(radius: Tile.radius)
     }
 
     // 2026-10-17：从「Sky CC开机启动.app」（AppleScript toggle + autostart.sh
@@ -226,24 +241,51 @@ private struct MenuBarIconStylePicker: View {
         .help(skin.glassOn ? "玻璃效果已开启 · 点击关闭" : "玻璃效果已关闭 · 点击开启")
     }
 
+    private func appearanceTile(title: String, icon: String, tint: Color,
+                                selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                IconGlyph(icon: icon, tint: tint, size: 28, strength: 0.20, inactive: !selected)
+                Text(title)
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.txt : Theme.dim)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .skyMSInnerPanel(radius: Tile.radius)
+            .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+                .strokeBorder(selected ? tint.opacity(0.55) : .clear, lineWidth: 0.8))
+            .contentShape(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var generalCard: some View {
-        Card(title: "外观与通用", trailing: { glassHeaderButton }) {
+        Card(title: "外观与通用", icon: "slider.horizontal.3", tint: Theme.purple,
+             contentPadding: 12, trailing: { glassHeaderButton }) {
             VStack(alignment: .leading, spacing: 12) {
                 // 外观（2.7.5 从独立卡并入）。2026-11-14（用户要求）：
                 // 顺序改为 随系统/浅色/深色；再改：按钮缩到与「状态栏主图标」
                 // 一致（168 宽 small），右对齐，同行左侧加「外观」文字。
                 // （不用 allCases —— 枚举声明序是 light/dark/system，那是存储顺序不动）
-                HStack(spacing: 8) {
-                    Text("外观").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
-                    Spacer(minLength: 4)
-                    SegmentedPicker(options: [
-                        (AppAppearance.system, "随系统"),
-                        (AppAppearance.light, "浅色"),
-                        (AppAppearance.dark, "深色")
-                    ], selection: $appearance, compact: true)
-                    .frame(width: 168)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("外观").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.dim2)
+                    HStack(spacing: 8) {
+                        appearanceTile(title: "随系统", icon: "circle.lefthalf.filled",
+                                       tint: Theme.blue, selected: appearance == AppAppearance.system) {
+                            appearance = AppAppearance.system
+                        }
+                        appearanceTile(title: "浅色", icon: "sun.max.fill",
+                                       tint: Theme.amber, selected: appearance == AppAppearance.light) {
+                            appearance = AppAppearance.light
+                        }
+                        appearanceTile(title: "深色", icon: "moon.fill",
+                                       tint: Theme.purple, selected: appearance == AppAppearance.dark) {
+                            appearance = AppAppearance.dark
+                        }
+                    }
                 }
-                .frame(minHeight: 30)
                 .onChange(of: appearance) { _, new in
                     new.apply()
                     UserDefaults.standard.set(new.rawValue, forKey: AppAppearance.defaultsKey)
@@ -256,7 +298,15 @@ private struct MenuBarIconStylePicker: View {
                 // 行间都没有分隔线，夹线反而像被切出来的孤段，整卡一个整体。
 
                 HStack(spacing: 8) {
-                    Text("配色").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.txt)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Theme.blue.opacity(0.16))
+                        Image(systemName: "paintpalette.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.blue)
+                    }
+                    .frame(width: 28, height: 28)
+                    Text("配色").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.txt)
                     Spacer(minLength: 8)
                     SkyPalettePicker(color: Binding(
                         get: { skin.pickerColor },
@@ -267,20 +317,30 @@ private struct MenuBarIconStylePicker: View {
                         .buttonStyle(SkyMSLookSecondaryButtonStyle())
                         .help("把浅色/深色两档底色都恢复为默认值")
                 }
-                .frame(minHeight: 30)
+                .padding(8)
+                .skyMSInnerPanel(radius: Tile.radius)
 
                 if #available(macOS 13.0, *) {
                     // 2026-11-14（用户要求）：开关右对齐，不再跟在文字后面
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(alignment: .center, spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Theme.green.opacity(0.16))
+                            Image(systemName: "power")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.green)
+                        }
+                        .frame(width: 30, height: 30)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("开机自动启动").font(.system(size: 12.5, weight: .medium))
+                            Text("开机自动启动").font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(Theme.txt)
+                            if !hideCardSubs {
+                                Text("登录时静默常驻菜单栏").font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+                            }
                         }
                         Spacer(minLength: 4)
-                        // 2026-11-18（用户反馈）：不能用 onChange 监听 launchAtLogin ——
-                        // 进页 .task { refreshLaunchState() } 把开关从初始 false 设成真实状态
-                        // 也会触发 onChange，导致每次进设置都弹「已开启 · 开机自启」。
-                        // 改成只在用户拨动开关的动作里调 applyAutostart()。
+                        // 2026-11-18 用户反馈：onChange 会在进页刷新时误触发提示，
+                        // 所以只在用户拨动开关时 applyAutostart()。
                         Toggle("", isOn: Binding(
                             get: { launchAtLogin },
                             set: { on in launchAtLogin = on; applyAutostart() }
@@ -288,7 +348,8 @@ private struct MenuBarIconStylePicker: View {
                         .toggleStyle(SkyMSLookSwitchStyle())
                         .labelsHidden()
                     }
-                    .frame(minHeight: 30)
+                    .padding(10)
+                    .skyMSInnerPanel(radius: Tile.panelRadius)
 
                     if let note = launchNote {
                         Text(note).font(.system(size: 10.5)).foregroundStyle(Theme.amber)

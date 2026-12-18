@@ -114,25 +114,6 @@ extension View {
     }
 }
 
-/// 卡片内二级分组标题：11pt 半粗弱化标签，不再用小号大写字母间距风格。
-struct SkyMSSectionLabel: View {
-    var text: String
-    var sub: String? = nil
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(text)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.dim)
-            if let sub {
-                Text(sub)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dim2)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
 
 // MARK: - 统一开关（开：蓝紫渐变；关：中性轻底）
 
@@ -235,27 +216,3 @@ struct SkyMSLookHeaderButtonStyle: ButtonStyle {
 }
 
 // MARK: - 菜单按钮（与主/次按钮同高 24）
-
-struct SkyMSLookMenuLabel: View {
-    var title: String
-    var body: some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.055))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-        )
-    }
-}

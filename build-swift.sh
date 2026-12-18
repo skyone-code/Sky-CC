@@ -209,6 +209,13 @@ while (( m < MAXTRY )); do
     grep -E 'warning:' /tmp/mc-swiftc-main.log >&2 || true
     break
   fi
+  # 只有类型检查器超时这类偶发失败才值得重试；真实语法/API 错误直接失败，
+  # 避免每次改错一行都要空跑 3 遍（每遍约 2 分钟，构建变慢的主因之一）。
+  if ! grep -qE "unable to type-check this expression in reasonable time|cannot find .* in scope|Segmentation fault|out of memory" /tmp/mc-swiftc-main.log; then
+    echo "错误：swiftc 主程序编译失败（非类型检查超时，不重试）。" >&2
+    tail -25 /tmp/mc-swiftc-main.log >&2
+    exit 1
+  fi
   echo "    swiftc 第 $m 次失败（疑似类型检查器超时，可重试）。" >&2
   if (( m == MAXTRY )); then
     echo "错误：swiftc 主程序连续 $MAXTRY 次失败。" >&2
@@ -217,22 +224,41 @@ while (( m < MAXTRY )); do
   fi
 done
 
+CACHE_DIR="/tmp/mc-build/compile-cache"
+mkdir -p "$CACHE_DIR"
+src_hash() { cat "$@" | shasum -a 256 | awk '{print $1}'; }
+
 echo "==> 3/8 编译 mcutil（硬件命令行助手，复用 Native 层）"
 # 不加 -parse-as-library：main.swift 需要顶层代码（否则
 # "expressions are not allowed at the top level"）。
-swiftc -O -target x86_64-apple-macosx15.0 ${MODCACHE_ARGS[@]+"${MODCACHE_ARGS[@]}"} \
-  -o "$APP/Contents/MacOS/mcutil" \
-  "$SWIFT"/Sources/Shared/*.swift \
-  "$SWIFT"/Sources/mcutil/main.swift "$SWIFT"/Sources/SkyCC/Native/*.swift "$SWIFT"/Sources/SkyCC/FanCurve.swift
+mcutil_srcs=("$SWIFT"/Sources/Shared/*.swift "$SWIFT"/Sources/mcutil/main.swift "$SWIFT"/Sources/SkyCC/Native/*.swift "$SWIFT"/Sources/SkyCC/FanCurve.swift)
+mcutil_key="$(src_hash "${mcutil_srcs[@]}")-$VERSION"
+if [[ -x "$CACHE_DIR/mcutil" && "$(cat "$CACHE_DIR/mcutil.key" 2>/dev/null)" == "$mcutil_key" ]]; then
+  cp "$CACHE_DIR/mcutil" "$APP/Contents/MacOS/mcutil"
+  echo "    缓存命中（源码未变），跳过重编 mcutil"
+else
+  swiftc -O -target x86_64-apple-macosx15.0 ${MODCACHE_ARGS[@]+"${MODCACHE_ARGS[@]}"} \
+    -o "$APP/Contents/MacOS/mcutil" \
+    "${mcutil_srcs[@]}"
+  cp "$APP/Contents/MacOS/mcutil" "$CACHE_DIR/mcutil"
+  echo "$mcutil_key" > "$CACHE_DIR/mcutil.key"
+fi
 
 echo "==> 3.5/8 编译 SkyCCHelper（唯一持有 EC/SMC/HID 的后台进程）"
 # 与主程序同一套 Native 层源码，但自己带 main.swift：它是 launchd 拉起的
 # LaunchAgent，不是 app 的子进程，所以不能依赖 NSApplication。
-swiftc -O -target x86_64-apple-macosx15.0 ${MODCACHE_ARGS[@]+"${MODCACHE_ARGS[@]}"} \
-  -o "$APP/Contents/MacOS/SkyCCHelper" \
-  "$SWIFT"/Sources/Shared/*.swift \
-  "$SWIFT"/Sources/SkyCCHelper/main.swift \
-  "$SWIFT"/Sources/SkyCC/Native/*.swift "$SWIFT"/Sources/SkyCC/FanCurve.swift
+helper_srcs=("$SWIFT"/Sources/Shared/*.swift "$SWIFT"/Sources/SkyCCHelper/main.swift "$SWIFT"/Sources/SkyCC/Native/*.swift "$SWIFT"/Sources/SkyCC/FanCurve.swift)
+helper_key="$(src_hash "${helper_srcs[@]}")-$VERSION"
+if [[ -x "$CACHE_DIR/SkyCCHelper" && "$(cat "$CACHE_DIR/SkyCCHelper.key" 2>/dev/null)" == "$helper_key" ]]; then
+  cp "$CACHE_DIR/SkyCCHelper" "$APP/Contents/MacOS/SkyCCHelper"
+  echo "    缓存命中（源码未变），跳过重编 SkyCCHelper"
+else
+  swiftc -O -target x86_64-apple-macosx15.0 ${MODCACHE_ARGS[@]+"${MODCACHE_ARGS[@]}"} \
+    -o "$APP/Contents/MacOS/SkyCCHelper" \
+    "${helper_srcs[@]}"
+  cp "$APP/Contents/MacOS/SkyCCHelper" "$CACHE_DIR/SkyCCHelper"
+  echo "$helper_key" > "$CACHE_DIR/SkyCCHelper.key"
+fi
 
 echo "==> 3.6/8 编译 gpu-router.dylib（GPU 路由：把 Metal 默认设备重定向到独显）"
 # 「控制 → 显卡」那个开关就是靠它。缺了它 /api/gpu 会报 dylibPresent=false，
@@ -256,10 +282,15 @@ echo "==> 4/8 组装 app bundle（原生资源，无 Python）"
 # kext 从源码现编，不复制仓库里的旧产物 —— 否则改了 Sources/ECDriver 却忘了
 # 重编，就会打出一个与源码不符的包（2026-11-17 更名时就因为 kext 二进制滞后
 # 出过「界面说未安装」的坑）。构建脚本自己保证「源码 → 二进制」这一环。
+KEXT_BIN="$PROJ/SkyCCEC.kext/Contents/MacOS/SkyCCEC"
 if [[ -x "$SWIFT/Sources/ECDriver/build-ec-kext.sh" ]]; then
-  echo "    从源码编译 SkyCCEC.kext"
-  zsh "$SWIFT/Sources/ECDriver/build-ec-kext.sh" >/tmp/skycc-ecbuild.log 2>&1 \
-    || { echo "错误：SkyCCEC.kext 编译失败，详见 /tmp/skycc-ecbuild.log" >&2; tail -20 /tmp/skycc-ecbuild.log >&2; exit 1; }
+  if [[ -x "$KEXT_BIN" && "$KEXT_BIN" -nt "$SWIFT/Sources/ECDriver/SkyCCEC.cpp" && "$KEXT_BIN" -nt "$SWIFT/Sources/ECDriver/Info.plist" ]]; then
+    echo "    复用已编译 SkyCCEC.kext（源码未变）"
+  else
+    echo "    从源码编译 SkyCCEC.kext"
+    zsh "$SWIFT/Sources/ECDriver/build-ec-kext.sh" >/tmp/skycc-ecbuild.log 2>&1 \
+      || { echo "错误：SkyCCEC.kext 编译失败，详见 /tmp/skycc-ecbuild.log" >&2; tail -20 /tmp/skycc-ecbuild.log >&2; exit 1; }
+  fi
 fi
 cp -R "$PROJ/SkyCCEC.kext" "$NATIVE/"
 # kext 的 Info.plist 一旦被改（例如更名把 CFBundleIdentifier 换成 com.skycc.EC），

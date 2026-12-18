@@ -242,3 +242,218 @@
 - 性能页首次打开可能弹出定位授权（Wi-Fi SSID），与 UI 改版无关，点“不允许”不影响验证。
 - 玻璃皮肤分支与普通卡片分支并存，修改卡片外观时必须同时确认 `SkinCenter.shared.isGlassActive` 两条路径不相互污染。
 - `Sky CC UI改版.app` 与 DMG 为验证产物，不纳入 Git；图标和源码在提交 `bc1508e`、`d9749e5` 中。
+## 2026-12-18 2.15 侧栏恢复 / 卡片模糊底板与可读性 / 构建提速
+- 侧栏：撤销 `UIDesignRequiresCompatibility`（该兼容模式会让 macOS 26 回退成占满左侧的旧式侧栏）；恢复 macOS 26 原生 `NavigationSplitView` 浮动圆角玻璃侧栏（77c7557 基线 + `sidebarClearSystemChrome`）。
+- 卡片：沿用自绘侧栏的模糊底板（圆角 22，4pt 预模糊背景 + 0.8pt 细描边），移除卡片阴影降合成开销。
+- 可读性：自定义背景图时卡片本体加深（深色 0.58、浅色 0.76）；深色模式柔光由白色改为黑色（有图 0.18 / 素色 0.12），浅色模式保留白色柔光。
+- 布局：iGPU 紧凑格式 `0.2/1.4GB`，GPU 引擎/遥测固定 78 高对齐；CPU 线程窄宽（单元格 <96pt）隐藏尾部百分比，保留 T 标签与 5pt 线粗；卡片圆角 22。
+- 构建：`swiftc` 真实编译错误不再当作超时重试 3 次；mcutil / SkyCCHelper / kext 加源码哈希缓存，UI 迭代跳过重复编译（本轮实测 7m49s → 6m37s，主程序单次 -O 编译仍约 5~6 分钟，为最大耗时项）。
+
+## 2026-12-18 预览壳与材质变量统一
+- 新增独立调色预览壳：`tools/SkyCCPreview.swift` + `tools/build-preview.sh`，产物 `/tmp/skycc-preview/SkyCC Preview.app`，单文件编译约 3–4 秒（区别于正式包 swiftc -O 约 5–6 分钟）。默认纯色背景、卡片与侧栏共用同一组底色/柔光滑杆，可切浅色、加载图片或输入参数；`PV_KILL=backdrop/portal/casdf/white/kvc` 可逐项测试侧栏系统图层，`PV_DUMP=1` 导出图层树到 `/tmp/pv_dump.txt`。
+- 纯色背景实测：同一组参数（底色 0.20 / 柔光 0.08）下，侧栏与卡片截图采样像素完全相同（均为 RGB 22,23,24）。说明两者深浅不一致并非系统玻璃额外提亮，而是正式代码里侧栏（0.38/0.06）与卡片（0.24/0.02）用了两套参数。
+- 正式 `Theme.swift`：`cardBaseOpacity` / `cardGlowOpacity` 改为直接复用 `baseOpacity` / `glowOpacity`（有图深色 0.38/0.06，默认深色 0.20/0.08；浅色同侧栏），卡片 `hasImage` 判定也补上 `sidebarImage != nil`，不再维护两套数值、不新增设置项。
+- 重要排坑：`NSContainerConcentricGlassEffectView` 内的 `SDFPortalLayer` / `CASDFLayer` 同时承载侧栏内容，把这些图层 opacity 置 0 会把整个侧栏内容一起藏掉（正式版与预览壳均复现）。已从 `SidebarSystemChromeClearer` 移除 `killBackdrop`，只保留隐藏 `NSBlurryAlleywayView` + `NSGlassEffectView.style = .clear / tintColor = .clear`；侧栏内容恢复正常，与卡片同参数后观感一致。
+- 构建日志：`/tmp/skycc_build9.log`（统一参数，已挂载前验证时发现侧栏被 killBackdrop 隐藏）、`/tmp/skycc_build10.log`（移除 killBackdrop 后 BUILD_EXIT=0），验收截图 `/tmp/skycc_unify2_ov.png`。
+
+## 2026-12-18 多色纯色底定位侧栏提亮根因并统一参数
+- 预览壳改为与正式版一致的结构：整窗纯色/图片铺在 NavigationSplitView 外层，侧栏透明、只叠底色+柔光；这样复现了「侧栏比卡片浅」。
+- 中灰 #808080 纯色底采样：未处理时侧栏 RGB 88 vs 卡片 74，差 +14；根因是 macOS 26 侧栏玻璃容器内的 `CABackdropLayer` 仍带提亮。
+- 逐图层验证：只把 `CABackdropLayer.opacity = 0` 后，中灰底侧栏/卡片都 74；红色 #c0392b 都 (104,40,30)；蓝色 #2e5aac 都 (33,52,97)；亮色 #d8dde3 都 (126,129,132)，且侧栏导航内容完整保留。`SDFPortalLayer`/`CASDFLayer` 不能动（会隐藏侧栏内容）。
+- 正式 `SidebarSystemChromeClearer` 现在只清理 `CABackdropLayer`（带 CATransaction 禁用动画），并保留隐藏 `NSBlurryAlleywayView` + `.clear/.clear tint`。
+- `SurfaceFilmTone` 去掉自定义背景/默认背景分支：统一深色 底色 0.38 / 柔光 0.06，浅色 0.66 / 0.16；卡片与侧栏复用同一组函数与同一描边透明度（深色 0.20 / 浅色 0.68），不再维护两套参数。
+- 构建日志：`/tmp/skycc_build12.log`（BUILD_EXIT=0）；验收截图 `/tmp/skycc_final_ov4.png`；多色验证图 `/tmp/pvc_c0392b.png` 等。
+
+## 2026-12-18 2.16 体检中心卡片重构（与概览/性能页同语言）
+- `HealthCheckView.swift` 概览摘要：外框换成圆角 22 `GlassCardSurface`（内距 16）；原单行统计文案改为彩色统计胶囊（通过/失败/未启用/不适用/信息/跳过/待检），原 `statLine` 保留到 `.help()`。
+- 四张检测卡（NativeVT / NVDEC / CUDA / 无线生态）和驱动组件卡统一用 `Card(title:icon:tint:contentPadding:16, ...)`：28pt 渐变小图标（display/play.rectangle/cpu/wifi/shippingbox），内容内距 16。
+- 设备身份条、CUDA 四宫格、无线生态两列 tile 的内层圆角由 10 提为 12，tile 内距 10→11；`CheckRow` 名称字号 11.5→12、行垂直内距 2→5，NativeVT/NVDEC 条目间加 1pt 0.08 分隔线；NVDEC 仍隐藏内部前提项 `nvdec.gpu`。
+- 无线生态 tile 摘要由单行改为最多三行（`.fixedSize(vertical:)`；设备身份条保持两行），1020 最窄宽度下 `Status: Connected · PHY Mode · Channel · Transmit Rate` 完整换行显示，蓝牙固件摘要也不再截断。
+- 驱动组件卡仍按 NVIDIA/网卡分组、实时状态不计分；footer 改两行（统计+零提权说明 / v1 范围说明），避免 1020 宽被截断。
+- 构建日志：`/tmp/skycc_build13.log`（首次因 ViewBuilder 内 switch 编译失败，提取 `cardSymbol(_:)` 修复）、`/tmp/skycc_build14.log` 至 `/tmp/skycc_build16.log`（无线摘要换行迭代）。
+- 最窄 1020×732 实测截图：`/tmp/hc_final_top.png`（顶部概览 + NativeVT/NVDEC + CUDA）、`/tmp/hc_final_bottom2.png`（无线生态 + 驱动组件 + footer）。
+- 验证排坑：`open -n staging.app` 会启动新实例但不一定带窗口，需再 `open staging.app` 唤出窗口；同时确认运行进程路径是 `/tmp/mc-build/stage/...` 而非 `/Applications/...`，避免截到旧版。
+
+
+## 2026-12-18 2.17 无线生态卡重排 + 状态栏页重构 + 切页性能
+- 无线生态卡（`HealthCheckView.swift`）：旧的两列等宽 tile 因文本长短不一导致起始线错位；改为「全宽 Wi-Fi 链路摘要条（5 个等宽指标：状态 / PHY 模式 / 信道 / 频段 / 速率，竖线分隔）+ 全宽 Wi-Fi 驱动在位行 + 2×2 固定最小高 76 状态格（蓝牙固件 / AWDL / 隔空投送 / 接力前提）」。每个格子内置 28pt 图标块，label/value 左对齐，保留点击展开明细与 `.help`。`parseWFLink` 解析驱动原始行；蓝牙图标使用有效 SF Symbol `wave.3.right`。
+- 状态栏页（`MenuBarStatusView.swift`）：按预览壳定稿重做——页头右侧「已启用 N 项」实时计数胶囊；顶部全宽「菜单栏预览」卡（实时同步指示 + 真预览自动换行 + 说明）；CPU / GPU 两张全宽卡改为 2 列 `LazyVGrid` 开关磁贴（图标 28×28、标题、等宽采样来源小字、右侧渐变开关，整块可点，开启态蓝色描边），芯片/功能分组更清爽；底部 `EqualHeightHStack` 并排「内存与硬盘」「网速」等高卡片；硬盘区拆为独立 `MenuBarDiskSection` 仅订阅磁盘快照，避免每秒重算整页磁贴。开关仍通过原 `@AppStorage` key 持久化并发送 `MenuBarMonitors.iconsChanged`。
+- 切页性能（`SkyCCApp.swift`）：`RootView.body` 不再读取 `page` / `detailPage`，拆出 `SidebarPanel`（仅读 page）与 `DetailHost`（仅读 detailPage），路由统一走 `route(to:)`，保留「侧栏先翻、详情下一拍」的两笔事务策略，避免每次切页连续两次整棵 RootView（NavigationSplitView + 侧栏 + 详情）重算。
+- 体检中心 `onAppear` 的驱动组件扫描改后台 `Task.detached`：`NvidiaUpdate.components()` 首次会同步跑 `kmutil showloaded`，不再阻塞切页主线程。
+- 构建：`/tmp/skycc_build17.log`（主程序一次通过，DMG 校验通过）。
+- 最窄 1020×732 验收截图：`/tmp/next_health_wireless_full.png`（无线生态新布局）、`/tmp/next_status_top.png`（状态栏上半屏）、`/tmp/next_status_bottom.png`（状态栏下半屏等高卡片）。
+
+## 2026-12-18 2.18 剩余页面统一到 Next 卡片语言（控制 / 灯光 / 驱动 / 设置）
+- 设备控制（`ControlView.swift`）：页头改为状态胶囊（散热档 / 功耗档 / 基准模式）；五张卡统一 `Card(icon:tint:contentPadding:16)` 头部（无线连续互通相机、显卡白名单、散热模式、风扇控制、电池充电阈值）。散热模式的两个开关改为与状态栏同款「图标块 + 标题 + 右侧开关」磁贴（开启态蓝色描边）；风扇控制「控制方式」、手动档位区、自动模式说明各自收进 `skyMSInnerPanel(radius:12)` 内嵌面板；充电阈值做成内嵌面板（大号百分比 + 快捷档位 + 滑条），到达状态放页头胶囊。
+- 灯光矩阵（`RGBView.swift`）：四张卡统一显式图标/色调/16 内边距与状态胶囊——键盘灯效（已开启/已关闭）、海岸灯（多彩轮换/固定色/已关闭）、AP 心跳（AP 在线/离线）、键盘设备（ITE 8291 · 048D）；卡片结构不变，保留逐键投影与原有交互。
+- 驱动组件（`DriversView.swift`）：页首新增「环境总览」卡，5 块等高磁贴（NVIDIA / 网卡驱动 / CUDA 底座 / llama / PyTorch）展示已装版本、状态点与「N/5 已安装」「N 项可更新」胶囊；驱动/组件分组改为带图标与项数胶囊的分组头；NVIDIA/网卡/三张组件卡统一显式图标（cpu/wifi/square.stack.3d.up.fill/brain/flame.fill）、色调与 16 内边距。
+- 设置（`CapabilityMiscView.swift`、`SystemIdentity.swift`、`SystemTweakCard.swift`）：页头加 Build 胶囊；版本 / 外观与通用 / 自定义背景 / 系统与启动参数 / 系统调整卡统一显式图标与状态胶囊（已设置 / 无启动参数 / FastSwitch），内容内边距统一 16。
+- 类型检查：`/tmp/skycc_typecheck18.log`（TC_EXIT=0；顺手修复 `HealthCheckView` 后台组件扫描中 `NetworkUpdate.component` 返回可选值的映射）。
+- 构建：`/tmp/skycc_build18.log`（BUILD_EXIT=0，DMG 校验通过）。
+- 1020×732 验收截图：`/tmp/r18_control_top.png`、`/tmp/r18_control_bottom.png`、`/tmp/r18_rgb_top.png`、`/tmp/r18_drivers_top.png`、`/tmp/r18_settings_top.png`。
+
+## 2.19（2026-12-18）侧栏提亮常驻清理 + 控制/灯光/驱动/设置卡片内部重设计（build20/21）
+
+- 侧栏提亮回归根因：切页隔离后 `RootView` 不再每页整棵重建，`SidebarSystemChromeClearer.ProbeView` 原来只在 `viewDidMoveToWindow`/`scheduleApply` 后 0.08s/0.45s 各清一次；系统在切详情页时若重建侧栏玻璃容器，`CABackdropLayer` 就漏清。改为 `keepTimer` 每 0.3s 常驻复扫 + 窗口出现后 0.35s 追加一次，只命中 `CABackdropLayer` 置 opacity 0，不碰 `SDFPortalLayer`/`CASDFLayer`。曾在 `layout()` 里复扫导致主线程重入卡死，已撤掉，定时器方案工作正常。
+- 控制页：散热档位/系统功耗设置由分段条改为三张 `modeTile` 选择磁贴（图标 + 标题 + 说明 + 选中勾）；旧 `perfSegmented/perfSegment` 删除；电池充电阈值改为 78pt 环形电量表 + 快捷百分比 + 滑条。
+- 灯光页：页首新增「灯光总览」4 指标磁贴（键盘灯/亮度/海岸灯/AP 心跳）；键盘灯、海岸灯、睡眠展示、AP 心跳开关全部改为 `rgbControlTile` 面板；海岸灯模式改为 `rgbChoiceTile` 二选一磁贴；设备信息卡 9 项改为 5 列内嵌指标格（带图标）。
+- 驱动页：`versionBlock` 由裸文本块改为内嵌面板磁贴（minWidth 112，已安装 → 最新结构保留）。
+- 设置页：版本卡改为「Logo/版本内嵌面板 + 硬件后端/运行系统/机型三张信息磁贴」；外观改为三张 `appearanceTile`（随系统/浅色/深色），配色行与开机自启动行改为内嵌面板控制磁贴；BootArgs 卡改为 2×2 系统信息磁贴 + BOOT ARGS 代码面板（带项数胶囊）。
+- 系统调整卡：`MiscToggleRow` 改为内嵌面板磁贴，新增 `icon`/`tint` 参数（触控板/ Fn 锁 / 接电自动开机 / Win 键锁定）。
+- build20/21 均 BUILD_EXIT=0、DMG VALID；类型检查 `/tmp/skycc_typecheck19/21.log` 通过。截图：`/tmp/r20_control_top.png`、`/tmp/r21_control_bottom.png`、`/tmp/r21_rgb_top.png`、`/tmp/r21_drivers_top.png`、`/tmp/r21_settings_top.png`。
+
+## 2.20（2026-12-18）紧凑密度 + 侧栏/卡片统一提亮（build22）
+
+- 侧栏性能：删除 `SidebarSystemChromeClearer.ProbeView` 的 0.3s 常驻 `keepTimer` 与 `killBackdrop` 递归遍历，不再周期性扫窗口视图树/图层树；仅保留进入窗口/更新时的一次性去玻璃染色。
+- 统一提亮：`SurfaceFilmTone.cardLiftOpacity(isDark:)` 新增（深色 0.065 / 浅色 0.04），在 `GlassCardSurface` 的同一个 Shape 内追加白色提亮层，让卡片底板与侧栏系统底板深浅对齐；未新增设置项。
+- 紧凑密度：参考 Clarity/Cloudscape 的 compact density（缩小组件内边距、间距与最小高度）与 Fluent 4px 网格：
+  - `Card` 默认内边距 18→14、标题区行距 13→9、图标 28→26、标题 14.5→14；所有页面卡片 `contentPadding: 16`→`12`。
+  - 页面顶层间距 14→10、页面外边距 22→16、等高卡间距 14→10。
+  - `modeTile` 由竖向大磁贴改为横向紧凑磁贴（minHeight 74→42，图标 28→24）；充电环 78→68。
+  - 灯光总览磁贴 82→64、控制磁贴/二选一磁贴/设备指标格分别压到 26 图标、40 高、42 高；设备格 5 列间距 8→6。
+  - 驱动环境总览磁贴 76→58；无线生态状态格 76→62；状态栏开关磁贴 48→42；设置信息磁贴 50→42；系统调整开关行 26 图标 + 7pt 纵向内边距。
+- 验证：类型检查 `/tmp/skycc_typecheck22.log` TC_EXIT=0；构建 `/tmp/skycc_build22.log` BUILD_EXIT=0、DMG VALID。
+- 截图：`/tmp/r22_overview.png`、`/tmp/r22_control_top.png`、`/tmp/r22_control_bottom.png`、`/tmp/r22_rgb_top.png`、`/tmp/r22_drivers_top.png`、`/tmp/r22_settings_top.png`。
+
+## 2.21（2026-12-18）设置版本卡去掉运行系统 + 灯光页双列宽度自适应（build23/24）
+
+- 设置版本卡：删除「运行系统」信息磁贴，只保留硬件后端与机型。
+- 灯光页宽度：`RGBRowLayout` 原来把右列写死 340pt（`trailingWidth`），窗口拉宽后右列不变、左右卡宽差越来越大；改为 `trailingFraction: 0.5` 按可用宽度等比分配，左右两列等宽且随页面宽度自适应；`sizeThatFits` 也用比例拆分计算高度。
+- 验证：`/tmp/skycc_typecheck23.log`、`/tmp/skycc_typecheck24.log` 通过；`/tmp/skycc_build23.log`、`/tmp/skycc_build24.log` BUILD_EXIT=0、DMG VALID。
+- 截图：`/tmp/r24_rgb_wide.png`（1320×800 宽窗灯光页等宽两列）、`/tmp/r24_settings_wide.png`（版本卡无运行系统）。
+
+## 2.22 build25（2026-12-18）卡片底部留白 + 页头胶囊统一
+- 问题根因：`Card` 结尾 `.frame(maxWidth: .infinity, maxHeight: .infinity)` 会吃满父容器给出的高度（灯光页外层 `.frame(minHeight: geo.size.height)`、设置/状态栏 `EqualHeightHStack` 等高行），内容顶在顶部导致底部空出一截。
+- 修复：
+  - `Theme.Card` 改为自然高度：`.frame(maxWidth: .infinity, alignment: .topLeading)`，卡片高度严格跟内容走，四边保持一致 contentPadding。
+  - `RGBView` 去掉外层 `.frame(minHeight: geo.size.height, alignment: .top)`。
+  - 设置页、状态栏页的 `EqualHeightHStack` 改为 `HStack(alignment: .top, spacing: 10)`，不再强行等高拉空。
+- 页头右上角胶囊统一：
+  - `Chip` 增加可选 `dot`（5.5pt 圆点 + 同款胶囊），所有页头状态统一使用 Chip 尺寸/字重/圆角（10.5 semibold，h8/v3，0.8 描边）。
+  - `LiveBadge`（概览/性能）按同款胶囊尺寸收紧（dot 12 + 10.5 semibold，h8/v3）。
+  - 灯光页 `badge()` 改为 `Chip(dot: true)`；驱动页补上 `X/X 已安装 + N 项可更新` 状态胶囊；体检页补上总状态胶囊（全部通过/失败/体检中）并保留原操作按钮。
+- 验证：typecheck 通过，`zsh build-swift.sh` BUILD_EXIT=0，DMG 校验通过；1020×732 窄窗逐页截图确认卡片底部留白 12pt、页头胶囊高度与风格一致。
+
+## 2.23 build26/27（2026-12-18）行内等高恢复 + 页头胶囊按概览页统一
+- 行内等高恢复：
+  - `Card` 恢复 `.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)`，在 EqualHeightHStack / RGBRowLayout / Grid 中吃满行高，同一行底边齐平；普通 ScrollView 仍按内容自然高度。
+  - 设置页两行、状态栏内存盘/网速行恢复 `EqualHeightHStack(spacing: 10)`；体检 NativeVT/NVDEC 行改用 `EqualHeightHStack(spacing: 10)`；灯光行 `RGBRowLayout` 右列也提案行高，左右列底边对齐。
+  - 等高卡片内部避免底部大空白：设置版本卡在 logo 块后加 Spacer，把硬件后端/机型两格压到卡片底部 12pt；灯光键盘卡在调色板前加 Spacer，让颜色/应用区贴底。
+  - 状态栏「内存与硬盘」去掉“内存/硬盘”小标题，内存项改为「内存占用率」，与「网速」同为 3 个磁贴，左右卡自然等高，无底部空白。
+- 页头右上角胶囊：
+  - 新增 `StatusPill`，完全沿用概览页 `LiveBadge` 的胶囊外观（圆点环 12/5.5、10.5 semibold、h8/v3、4% 底 + 10% 描边 0.8）。
+  - 状态栏「已启用 N 项」、设备控制散热/功耗/基准、灯光键盘/海岸灯、设置 Build 改用 `StatusPill`。
+  - 体检中心与驱动组件页不强制加胶囊：移除 build25 新增的 status chip，体检保留原导出/开始体检按钮，驱动页头恢复无 trailing。
+  - 设备控制副标题缩短为「连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读」，避免两个胶囊挤压截断。
+- 验证：typecheck 通过，build26/build27 BUILD_EXIT=0，DMG 校验通过；1020×732 窄窗逐页截图确认行内等高、卡片底部留白与胶囊样式一致。
+
+## 2.24 build28（2026-12-18）移除冗余总览卡 + 侧栏底部状态去底板
+- 灯光矩阵页去掉顶部「灯光总览」卡，直接进入「键盘灯效 / 海岸灯 / AP 心跳」行，整页在 1020×732 一屏内更紧凑。
+- 驱动组件页去掉顶部「环境总览」卡，直接从「驱动」编组开始。
+- 侧边栏左下角「核心服务 · 运行正常」去掉独立圆角底板、渐变描边和阴影，直接融入侧栏背景；保留状态灯、文字与退出按钮自身样式。
+- 验证：typecheck 通过，build28 BUILD_EXIT=0，DMG 校验通过；截图确认。
+
+## 2.25 build29 — 代码精简第一批（死代码清理 + 磁贴/胶囊/圆角收敛）
+
+用户要求「优化精简代码，统一分析」，并批准第 1 步（删零引用）与第 2 步（组件收敛）一起做。
+
+### 删除的死代码（全仓 grep 确认仅剩声明，共 16 处 + 派生 4 处）
+| 文件 | 符号 |
+| --- | --- |
+| Widgets.swift | `SkyMetricPill`、`SkySparkPanelModifier` + `skySparkPanel()`、`KPICard`、`FieldGrid`、`TightRow` |
+| SkyMSUIStyle.swift | `SkyMSLookMenuLabel`、`SkyMSSectionLabel` |
+| CapabilityMiscView.swift | `MenuBarIconStylePicker` |
+| MonitorStore.swift | `dgpuSamples`、`dgpuWindow`、`dgpuVramText` |
+| MonitorView.swift | `dgpuFullName`、`enum Rhy`（含 blockA/blockB） |
+| DriversView.swift | `driverOverviewCard`、`componentState` |
+| HealthCheckView.swift | `stateText` |
+| RGBView.swift | `lightingOverviewCard`、`lightingMetricTile`（上卡删除后失去唯一调用点） |
+
+另清掉 `Chip.dot` 参数（build25 加的，现无调用）与 `aboutCard` 里未使用的 `let os`。
+总行数 29266 → 28925（-341）。
+
+### 新增统一基元（Widgets.swift）
+- `PillShell` / `.pillShell(h:v:)`：胶囊外壳（8/3 内距 + 4% 底 + 10% 描边），`StatusPill` 与 `LiveBadge` 改为共用，外观与概览页右上角胶囊完全一致。
+- `enum Tile`：`radius = 10`（磁贴）、`panelRadius = 12`（卡片内大面板）、`innerRadius = 8`、`padH = 10`、`padV = 8`。
+- `TileShell` / `.tileShell(radius:h:v:)`：全宽左对齐 + 统一内距 + 二级面板，一行替代原来每个磁贴重复 4 行。
+- `IconGlyph`：26pt 圆角图标块（常态 0.16 着色 / 选中与开启 0.20 / 关闭 6% 中性灰 + 灰图标 / `stroked` 细描边），替代 8 处各写一遍的 ZStack。
+
+### 磁贴收敛（10 → 全部走基元）
+`aboutInfoTile`、`appearanceTile`、`modeTile`、`controlSwitchTile`、体检 `wirelessStatTile`、`rateTile`、`rgbControlTile`、`rgbChoiceTile` 全部改用 `IconGlyph` + `.tileShell()`；`lightingMetricTile` 直接删除。
+- 图标块尺寸统一 26pt（原来 24/26/28 三种），选中/关闭着色统一 0.20 / 0.06。
+- 内距统一 `padH 10 / padV 8`（个别密集列表 9/7、8/6 显式传参）。
+- 圆角收敛为两档：所有 `skyMSInnerPanel(radius:)` 的 6/9/10/11 → `Tile.radius`，12/13 → `Tile.panelRadius`（21 处）。
+- 顺手修掉一批「面板圆角与描边圆角不一致」的错配（如设置页 appearanceTile 面板 10 / 描边 11，体检无线磁贴 面板 11 / 描边 12），现在 overlay/contentShape 一律跟面板同令牌。
+
+### 验证
+`swiftc -typecheck` 通过（仅剩 2 条历史 warning：`item.view` deprecated、`MenuBarMonitors` 已知项）。
+
+## 2.26 build30/31 — 文件拆分 + 切页性能专项
+
+### 第 3 步：Theme.swift 拆分（纯搬家，零逻辑改动）
+1239 行拆成四个文件，编译产物类型不变：
+
+| 文件 | 行数 | 内容 |
+| --- | --- | --- |
+| Theme.swift | 597 | 隐藏卡内小字的全局开关、Theme 颜色、Color/NSColor 扩展、AppAppearance、SkyCardGlyph、Card、KVRow、SegmentedPicker、SecondaryButton、kext 门控 |
+| Surface.swift | 486 | BackdropBlur、PageBackgroundModifier、GlassWindowStyle、玻璃底座（GlassVibrancyView / OcclusionAwareVibrancy）、SurfaceFilmTone、SidebarBackgroundModifier、GlassCardSurface、SidebarGlassPanelModifier、SidebarSystemChromeClearer |
+| PageHeader.swift | 115 | PageHeader 组件 + 「页头搬进系统真标题栏」（pageToolbarHeader） |
+| Layout.swift | 88 | EqualHeightHStack（行内等高）、RGBRowLayout（灯光页左右分栏） |
+
+拆分脚本按「顶层声明 + 大括号配平 + 上方注释归属」切分，拆完 `swiftc -typecheck` 干净通过；新文件各补 `import SwiftUI / AppKit`。
+
+### 第 4 步：切页性能
+1. **页面级滚动容器 VStack → LazyVStack**（8 页：概览 / 性能 / 灯光 / 体检 / 驱动 / 控制 / 状态栏 / 设置）。以前每页一打开就把十几张卡的整棵视图树全建一遍，现在只建视口内的卡，滚动时增量补齐。
+2. **驱动页进页读盘移出主线程**：`DriversView.refresh()` 里 4 次 `stateFromCache()`（stat 各组件 Info.plist + 读发布缓存）改到 `Task.detached` 批量读，读完回主线程一次性赋值；与体检中心的 `refreshDriverComponents()` 同一套做法。之前点「驱动组件」第一帧会卡一下就是这四下同步读盘。
+3. **切页耗时探针**（`SwitchTrace`，默认零开销）：`SKYCC_TRACE_SWITCH=1` 启动时把 `click → appear`（视图树构建）与 `appear → first-frame`（首次布局+绘制）写入 `/tmp/skycc_switch.log`。
+   - 已知限制：`begin()` 目前只挂在 `RootView.route(to:)`（跨页跳转 / 控制页「去灯效页」）；**侧栏点击走的是 `SidebarPanel` 直接改 binding，不经过 route**，所以侧栏切页目前采不到点。下一轮把 begin 挪进 SidebarPanel 的点击动作里即可（不能挂 `onChange(of: page)`，那会让 RootView.body 重新依赖 page，正是之前优化掉的全量重建）。
+   - 本轮实测未取到数字：尝试用 `launchctl setenv` 注入环境变量启动，日志为空，确认是上面这条原因，不是环境变量没进去。
+
+### build31 视觉验收
+8 页逐页截图确认 LazyVStack 无回归：卡片间距、行内等高、页头胶囊、卡内磁贴全部与 build29 一致；驱动页异步刷新后「已安装 / 最新」版本号照常显示（3.4.4 / 2.5.20 / 1.0.3 / b12921），没有闪空。
+
+## 2.27 build32 — 第 3 步收尾：超长视图体拆分
+
+纯结构拆分（把大段视图体搬成同文件的私有 `@ViewBuilder` 属性/子视图），零行为、零外观改动：
+
+| 文件 | 拆分内容 |
+| --- | --- |
+| MonitorView.swift | `cpuCard` → `cpuUtilRow` / `cpuThreadGrid` / `cpuCoreTempGrid`；`gpuCard` → `gpuUtilRow` / `gpuPanels` / `gpuFooter` |
+| RGBView.swift | `effectCard` → `effectToggleButton` / `effectSpeedBrightRow` / `effectFootNote` / `effectMusicStatus` |
+| DriversView.swift | `nvidiaHeroCard` → `nvidiaStatusTrailing` / `nvidiaInstallProgress`；`networkUpdateCard` → `networkStatusTrailing` / `networkInstallProgress` |
+| SystemTweakCard.swift | `body` 的 Card 内容 → `tweakBody`（body 只剩外壳 + onAppear / task / onReceive 生命周期回调） |
+
+踩坑记录（下一轮别再犯）：
+- `DriversView.swift` 拆分 `nvidiaHeroCard` 时用「按字符串 index 撞结束位置」的脚本切歪了一次（重复块 + 截断 + `nvidiaStatusTrailing` 少闭合），最后从 `/tmp/skycc_sources_backup_1940/SkyCC/DriversView.swift` 还原，重放 build29 的删除与半径令牌、build31 的 LazyVStack 与异步 refresh，再用「按行 + 大括号配平」重拆。
+- 教训：① 不能用「`s.index(anchor)`」从全文找结束锚点（可能命中的是排在前面的同名块）；② 闭包起始行 `}) {` 自身 `{`/`}` 抵消，配平起点要从下一行 `depth = 1` 开始算；③ 拆完必做 `swiftc -typecheck` 再动下一个。
+
+未拆（收益低、留观）：`CapabilityMiscView.generalCard`（109 行，多为行内副视图）、`MonitorView.memCard`（91）、`RGBView.keymapSection`（89）、`ControlView.fanManualCard`（87）、`ContinuityCameraCard.body` / `GpuRouteCard.body`。
+
+### 验证
+`swiftc -typecheck` 0 error；`build-swift.sh` → BUILD_EXIT=0，DMG 校验通过；驱动页 / 设置页截图与 build31 一致（驱动页版本号 3.4.4 / 2.5.20 / 1.0.3 / b12921 正常，设置页外观磁贴、系统调整各行正常）。
+
+## 2.28 build33 — 驱动页改版（方案 A：分组列表）
+
+用户反馈驱动页「不咋好看」，确认走分组列表方案 A（2026-12-19）。只改排版形式，不改功能与卡片底板：
+
+- **每段一张玻璃卡**：整页只两张 `DriverGroupCard`（驱动 2 行：NVIDIA / 网卡；组件 3 行：userland / llama / pytorch），底板直接用 `Card` 同一套 `GlassCardSurface`（圆角 22），行间 `DriverRowDivider` 内缩细线（从标题文字起点 60pt 开始）。5 项一屏看完（原要两屏多）。
+- **行结构 `DriverRowView`**：原品牌图标（NVIDIA 绿眼 / wifi / cuda 组件各自 logo，无改动）｜ 名称 13pt semibold + 一行说明（`entrySub`）｜ 等宽版本列「已装 → 最新」右对齐 148pt（一致绿 / 有更新琥珀 / 未装灰）｜「更新说明」胶囊（`SkyMSLookCompactButtonStyle`，点开在本行下方内联 `ReleaseNotesBlock`，不再常驻占一行）｜ 操作区 ｜「⋯」菜单（`Menu` + `.borderlessButton`，自绘 22×20 同标题栏图标钮，内含：检查更新 / 重新安装 / 卸载…）。
+- **主次分明**：只有「可更新 / 未安装」的行出主按钮 `SkyMSLookPrimaryButtonStyle`（文案「更新到 x」/「安装驱动 x」/「立即安装」/「重试」/ 忙时 shortLabel）；其余行是 `StatusPill`（已是最新绿 / 检查失败红 / 未检查·未安装灰 / 卸载后琥珀）；`.checking` 时显示 mini 转圈 + 「检查中…」。
+- **页头右上角**：新增全量刷新圆钮（`SkyMSLookHeaderButtonStyle`，`checkAllNow()` 五项各查各的）+ `StatusPill`（`N 项可更新` 蓝 / `全部最新` 绿，dot:true），对齐概览页胶囊。
+- **细节**：行 hover 浅底高亮；进度条 / 日志 / 失败信息全部内联在行下方（`detail`），不顶高整行；删除已无用的 `overviewItems` / `DriverOverviewItem`（环境总览移除后的残留）、`versionBlock`、`identityLine`、`nvidiaButtons` / `networkButtons` / `componentButtons` / `nvidiaStatusTrailing` / `networkStatusTrailing` 等旧卡壳。
+- 之前拆出的 `nvidiaInstallProgress` / `networkInstallProgress` 沿用，仅改为行内联布局（左右 14、下 11 内距）。
+
+### 验证
+`swiftc -typecheck` 0 error；`build-swift.sh` → BUILD_EXIT=0，DMG 校验通过；实机截图：5 行一屏、页头「1 项可更新」、userland 行蓝色主按钮「更新到 1.0.2」（`SkyMSLookPrimaryButtonStyle`）、NVIDIA 行点「更新说明」内联展开正常。
+
+## 2.29 build34 — 修复：组件有更新时侧边栏不亮「有更新」
+
+2026-12-19 用户反馈：驱动组件有更新（userland 1.0.3 → 1.0.2）但侧边栏「驱动组件」没「有更新」胶囊。
+根因：12-13 三独立组件（userland / llama / pytorch）拆出来后没接进 `UpdateBadgeCenter`（`.drivers` 只取 `nvidia || network`），
+`checkComponentNow()` 也不通知徽标中心，每日静默检查也只查驱动不查组件。
+
+- `UpdateBadges.swift`：新增 `componentsHaveUpdate` + `refreshComponents()`（三组件任一 `.available` 即亮，未装/未查不亮）；
+  `hasUpdate(.drivers)` 改为 `nvidia || network || components`；`refreshFromCache()` 加 `refreshComponents()`；
+  `runNetworkChecks()` 补三个 `ComponentReleaseStore.fetchLatest`（共用失败标记，24h 节流 / 失败 2h 重试）。
+- `DriversView.swift`：`checkComponentNow()` 完成回调刷 `refreshComponents()`；驱动/网卡/三组件安装成功 `onChange` 里同步刷新对应徽标。
+- 验证：build34 `BUILD_EXIT=0`；启动后概览页截图侧边栏「驱动组件」已显示琥珀色「有更新」胶囊（当前 userland 有更新）。

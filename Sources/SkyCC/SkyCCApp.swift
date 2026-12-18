@@ -914,7 +914,6 @@ struct RootView: View {
     }
 
     @State private var page: Page = .overview
-    @State private var sidebarCollapsed = false
     // 2026-12-14（用户反馈）：浅色下从一行切到另一行，旧选中行的白字要「卡一下」
     // 才翻回黑 —— 根因是点行后 page 一变，**同一个 SwiftUI 事务**里既翻侧边栏
     // 文字、又整页换装（新详情页构建 + 整窗 AutoLayout 重排）；macOS 所有视觉
@@ -940,41 +939,44 @@ struct RootView: View {
     // 现在那个状态点抽成独立的 SidebarFooter（自己订阅 store），RootView 不再
     // 因为监控数据每拍变化而重建骨架。
 
-    var body: some View {
-        // 2026-12-18（用户定案）：不用 NavigationSplitView（macOS 26 会强行套
-        // 系统 Liquid Glass 侧栏，UHD 630 带不动）；HStack 自绘，侧栏按系统玻璃
-        // 的圆角内嵌面板样式复刻，背景用低模糊半透（非玻璃）。
-        HStack(spacing: 0) {
-            if sidebarCollapsed {
-                ZStack(alignment: .topTrailing) {
-                    Color.clear
-                    sidebarToggleButton
-                        .padding(.top, 8)
-                        .padding(.trailing, 12)
-                }
-                .frame(width: 120)
-                .frame(maxHeight: .infinity)
-            } else {
-                sidebar
-                    .frame(width: 232)
-            }
-            detailView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+    // 2026-12-18 切页性能优化（Master 方案）：
+    // 旧写法把 `page`/`detailPage` 直接放在 RootView.body 的 onChange 里读：
+    // 每次点侧栏先重建一次 root（侧栏 + NavigationSplitView + 旧详情页），
+    // 下一拍 detailPage 再重建一次 root（整个 split view + 新详情页）——连续两笔
+    // 全量布局让切页明显发卡。现在 RootView.body 不读取这两个 State 的值：
+    // 只有 SidebarPanel 读 page、DetailHost 读 detailPage，父级 NavigationSplitView
+    // 与背景层不再跟着重算；跨页跳转与侧栏点击统一走 route(to:)，保留
+    // 「侧栏先翻色、详情页下一拍换装」的两笔事务策略。
+    private func route(to p: Page) {
+        guard p != (page) else { return }
+        SwitchTrace.begin(p.rawValue)
+        page = p
+        DispatchQueue.main.async {
+            guard page == p else { return }
+            detailPage = p
         }
-        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarPanel(selection: $page, onRoute: route)
+        } detail: {
+            DetailHost(selection: $detailPage)
+            // 2026-11-18（用户定案）：整窗最小宽 = 1020（含侧边栏），详情列不再
+            // 挂自己的 frame(minWidth:) —— 之前那道框会跟侧边栏列抢宽度，把
+            // 侧边栏挤到 210 下限以下、内容整体溢出裁切。详情列宽度 =
+            // 窗口宽 − 侧边栏实际宽，各页卡片必须能在 ~788 下跟着压缩。
+            // 2026-11-14（用户要求）：去掉详情列顶部工具条里的小字页名 ——
+            // 每页内容区已有 PageHeader 大标题，重复了。窗口标题仍是「Sky CC」。
+        }
         // 跨页跳转（控制页「去灯效页」）
         .onReceive(NotificationCenter.default.publisher(for: .mcGotoPage)) { note in
             if let raw = note.object as? String, let p = Page(rawValue: raw) {
-                page = p
+                route(to: p)
             }
         }
         // 页头标题栏（2026-12-14 原型终案）：页名/副标题由各页 pageToolbarHeader
         // 的 ToolbarItem(.navigation) 渲染，RootView 不再管窗口标题文字。
-        // 2026-12-14：详情页换装推迟一拍（见 detailPage 注释）——侧边栏反色先翻干净
-        .onChange(of: page) { newPage in
-            guard newPage != detailPage else { return }
-            DispatchQueue.main.async { detailPage = newPage }
-        }
         // 2026-11-15 用户定案（第三轮）：公共背景层提到整窗（侧边栏 + 详情共用一张图/一个底色），
         // 各页不再单独铺背景
         .pageBackground()
@@ -983,64 +985,6 @@ struct RootView: View {
         // 设置页可能根本没打开，sheet/alert 必须任何页面都能弹（拆进独立 ViewModifier，
         // 避免 body 太大触发编译器 type-check 超时）
         .modifier(RootUpdateOverlays())
-    }
-
-    /// 侧边栏（从 body 拆出，2026-11-15：body 整块太大编译器会超时）
-    private var sidebar: some View {
-        VStack(spacing: 0) {
-            appHeaderRow
-                .padding(.horizontal, 28)
-            sidebarNavList
-        }
-        .overlay(alignment: .topTrailing) {
-            sidebarToggleButton
-                .padding(.top, 8)
-                .padding(.trailing, 14)
-        }
-        // 玻璃皮肤开关保留原样；默认走自绘的圆角内嵌模糊半透面板
-        .sidebarGlassPanel()
-        .sidebarBackground()
-        .sidebarTopExtend()
-    }
-
-    private var sidebarToggleButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.18)) { sidebarCollapsed.toggle() }
-        } label: {
-            Image(systemName: "sidebar.left")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(sidebarCollapsed ? "显示侧边栏" : "隐藏侧边栏")
-    }
-
-    /// 侧边栏导航列表（SkyMS 标准：毛玻璃 + 自定义分组按钮 + 渐变图标选中态）
-    private var sidebarNavList: some View {
-        ScrollView {
-            VStack(spacing: 2) {
-                ForEach(Page.groups, id: \.self) { g in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(g)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 14)
-                            .padding(.bottom, 4)
-                        ForEach(Page.inGroup(g)) { p in
-                            navRow(p)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 12)
-        }
-        .scrollIndicators(.hidden)
-        // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
-        .safeAreaInset(edge: .bottom) { SidebarFooter() }
     }
 
     /// App 自更新 UI（sheet + 两个 alert + 启动静默检查），挂根视图的 modifier。
@@ -1088,11 +1032,83 @@ struct RootView: View {
         }
     }
 
+}
+
+// MARK: - 切页子视图（隔离状态读取，避免 RootView 整棵重算）
+
+/// 侧边栏容器：只读取 `selection`（page），点击后经 `onRoute` 更新路由。
+/// 背景/玻璃/系统壳清理等修饰器仍挂在这一层，RootView 不再因切页重算。
+private struct SidebarPanel: View {
+    @Binding var selection: RootView.Page
+    let onRoute: (RootView.Page) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 2026-12-14（26 上探实装修正）：logo 挪出 List——26 的 inset grouped
+            // List 会给 section 卡片自带顶部内边距，logo 卡片顶不进窗口顶，红绿灯
+            // 上方空一条带（实装截图 vs C35 原型对照）。挪出来直接铺在玻璃上，
+            // 和原型首行同位置；<26 无卡片化，观感基本不变。
+            appHeaderRow
+                .padding(.horizontal, 28)
+            navList
+        }
+        // 2026-11-18（探针 A/B 对照 + 用户定案）：不再用 .listStyle(.sidebar)——
+        // 用户更喜欢单独 List 的观感（选中态是普通高亮，不带 sidebar 样式的
+        // 系统材质语义）；背景透明度由下面这组 modifier 控制。
+        .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+        // 2026-12-14：26 上页头已改 safeAreaBar 自绘、窗口没有 NSToolbar，不存在
+        // 要移除的侧边栏折叠按钮；toolbar(removing:) 反而可能凭空实例化出空
+        // toolbar 产生 toolbar 安全区——只在 <26 保留。
+        .legacySidebarToggleRemoval()
+        // 2026-12-16 定稿（C39 原型）：玻璃皮肤开 + 26 = 整列 Liquid Glass 板
+        // （压在公共背景层上，玻璃感来自对身后内容的系统模糊）。
+        // 2026-12-16 共存定稿（图留底座）：玻璃板必须挂在 sidebarBackground()
+        // **之前**——修饰器越靠后越靠外（垫越底），层叠=专属图(最底)→玻璃→内容，
+        // 玻璃糊的就是那张图；旧顺序图先挂会把玻璃整个盖住，玻璃白挂。
+        .sidebarGlassPanel()
+        // 2026-11-15 用户定案（第三轮）：侧边栏**透到公共背景层**，不再有独立背景层 ——
+        // 公共背景（皮肤预设色 / 背景图）在根视图整窗铺一次（见 body 最外层 .pageBackground()）；
+        // 选了侧边栏专属图时 sidebarBackground() 铺那张图遮住公共层，没选就直达公共层。
+        // 2026-12-14：挂 VStack 上（logo 挪出 List 后，专属图要盖住整列含 logo 区）。
+        .sidebarBackground()
+        // 2026-12-18：清掉 macOS 26 系统自动附加的侧栏玻璃/背板，透出底部背景。
+        .sidebarClearSystemChrome()
+        // 2026-12-14 定稿（C35 原型）：macOS 26 上侧边栏上探进标题栏区域——
+        // 红绿灯落在侧边栏里（原生 Finder 同形态）。<26 有系统真标题栏占位，不需要。
+        .sidebarTopExtend()
+    }
+
+    /// 侧边栏导航列表（SkyMS 标准：毛玻璃 + 自定义分组按钮 + 渐变图标选中态）
+    private var navList: some View {
+        ScrollView {
+            VStack(spacing: 2) {
+                ForEach(RootView.Page.groups, id: \.self) { g in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(g)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+                        ForEach(RootView.Page.inGroup(g)) { p in
+                            navRow(p)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .scrollIndicators(.hidden)
+        // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
+        .safeAreaInset(edge: .bottom) { SidebarFooter() }
+    }
+
     /// 侧边栏一项（SkyMS 标准：26×26 渐变图标块 + 单行标题 + 选中渐变胶囊底）
-    private func navRow(_ p: Page) -> some View {
-        let selected = p == page
+    private func navRow(_ p: RootView.Page) -> some View {
+        let selected = p == selection
         return Button {
-            page = p
+            onRoute(p)
         } label: {
             HStack(spacing: 10) {
                 ZStack {
@@ -1169,13 +1185,54 @@ struct RootView: View {
     /// 2026-11-18：改走 BrandAssets 多级减半预缩放（1644px 直接缩 56pt 必出锯齿）
     private static let cachedLogoHorizontal: NSImage? =
         BrandAssets.prescaled("LogoComboHorizontal", targetPixelHeight: 112)
+}
 
-    // （旧侧边栏 app 图标缓存已删：2026-11-18 侧边栏改用横版 lockup 后无人引用）
+/// 详情页宿主：只读取 `detailPage`；切换时只重建这个子树，不带动侧栏/根布局。
+
+/// 切页耗时探针（2026-12-18 性能专项）：仅在 `SKYCC_TRACE_SWITCH=1` 时输出，
+/// 平时零开销（enabled 是 let 常量，false 时所有 mark 直接 return）。
+/// 关注两段：click→appear（视图树构建）、appear→first-frame（首次布局+绘制）。
+enum SwitchTrace {
+    static let enabled = ProcessInfo.processInfo.environment["SKYCC_TRACE_SWITCH"] != nil
+    private static var start: CFAbsoluteTime = 0
+    private static var page = ""
+
+    static func begin(_ name: String) {
+        guard enabled else { return }
+        start = CFAbsoluteTimeGetCurrent()
+        page = name
+    }
+
+    static func mark(_ stage: String) {
+        guard enabled, start > 0 else { return }
+        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        let line = String(format: "[switch] %@ → %@ %.1f ms\n", page, stage, ms)
+        let url = URL(fileURLWithPath: "/tmp/skycc_switch.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(Data(line.utf8))
+            try? h.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+private struct DetailHost: View {
+    @Binding var selection: RootView.Page
+
+    var body: some View {
+        content
+            .id(selection)
+            .onAppear {
+                SwitchTrace.mark("appear")
+                DispatchQueue.main.async { SwitchTrace.mark("first-frame") }
+            }
+    }
 
     @ViewBuilder
-    private var detailView: some View {
-        // 2026-12-14：锚点改 detailPage（比 page 晚一拍，见其注释）
-        switch detailPage {
+    private var content: some View {
+        switch selection {
         case .overview: OverviewView()
         case .performance: MonitorView()
         case .health: HealthCheckView()
@@ -1284,24 +1341,9 @@ private struct SidebarFooter: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.42))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.16), Color.white.opacity(0.03)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
-                )
-        )
-        .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
-        .padding(.horizontal, 18)
+        // 2026-12-18：去掉左下角状态模块的独立底板/描边/阴影，直接融入侧栏背景
+        .padding(.horizontal, 10)
         .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
     }
 }

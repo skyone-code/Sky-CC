@@ -23,7 +23,7 @@ struct OverviewView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if !backend.kextLoaded { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 机型 hero 条（2026-11-14 用户要求：放在页标题之下、身份卡之上）
@@ -33,7 +33,7 @@ struct OverviewView: View {
                 // 2026-12-14（用户要求）：风扇 / 电池两卡迁去「性能监测」页，本页只剩存储
                 diskCard
             }
-            .padding(22)
+            .padding(16)
         }
         .pageToolbarHeader(title: "设备概览", sub: "设备 · 存储", icon: "gauge") {
             LiveBadge(connected: store.connected,

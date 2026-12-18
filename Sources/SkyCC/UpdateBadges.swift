@@ -45,13 +45,15 @@ final class UpdateBadgeCenter: ObservableObject {
 
     @Published private(set) var nvidiaHasUpdate = false
     @Published private(set) var networkHasUpdate = false
+    /// 三个独立组件（userland / llama / pytorch，2026-12-13 三独立发版）任一有更新
+    @Published private(set) var componentsHaveUpdate = false
     @Published private(set) var appHasUpdate = false
 
     func hasUpdate(_ kind: UpdateBadgeKind) -> Bool {
         switch kind {
         case .nvidia:   return nvidiaHasUpdate
         case .network:  return networkHasUpdate
-        case .drivers:  return nvidiaHasUpdate || networkHasUpdate
+        case .drivers:  return nvidiaHasUpdate || networkHasUpdate || componentsHaveUpdate
         case .app:      return appHasUpdate
         }
     }
@@ -111,6 +113,15 @@ final class UpdateBadgeCenter: ObservableObject {
             // 缓存 1 分钟过期：同 tag 补拉的详情到了，徽标状态跟着刷新
             DispatchQueue.main.async { self.refreshNetwork() }
         }
+        // 三个组件各自独立 release（2026-12-13）：各查各的，任一有更新都亮「驱动组件」徽标
+        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch] {
+            group.enter()
+            ComponentReleaseStore.fetchLatest(spec) { result in
+                if case .failure = result { failed = true }
+                DispatchQueue.main.async { self.refreshComponents() }
+                group.leave()
+            }
+        }
         // 直接强引用 self：本中心是单例，闭包又是一次性的，不存在循环引用
         group.notify(queue: .main) {
             Self.mark(failed: failed)
@@ -138,15 +149,23 @@ final class UpdateBadgeCenter: ObservableObject {
         }
     }
 
+    /// 组件（Hackintosh-cuda-userland / llama / pytorch）：任一组件 available 才亮；
+    /// 没装 / 没查过不亮（口径与网卡一致：不是最新版本才提示）
+    func refreshComponents() {
+        let specs = [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch]
+        componentsHaveUpdate = specs.contains { ComponentUpdate.stateFromCache($0).hasUpdate }
+    }
+
     /// App 自更新：AppUpdater 拿到新版本信息后亮（手动/静默检查完成都会回调这里）
     func refreshApp() {
         appHasUpdate = AppUpdater.shared.updateInfo != nil
     }
 
-    /// 三个都按本地缓存刷新（启动时先摆一次）
+    /// 全部按本地缓存刷新（启动时先摆一次）
     func refreshFromCache() {
         refreshNvidia()
         refreshNetwork()
+        refreshComponents()
         refreshApp()
     }
 }

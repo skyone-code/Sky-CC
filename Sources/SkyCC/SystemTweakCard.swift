@@ -30,11 +30,21 @@ struct MiscToggleRow: View {
     /// 行内警告（2026-11-18 用户要求）：跟在标题后方、开关之前的琥珀色小字。
     /// 原来是卡片底部独立警告条，现在内联到对应开关行（目前只有 Win 键锁定用）。
     var note: String? = nil
+    var icon: String = "switch.2"
+    var tint: Color = Theme.blue
     /// 2.8.9：副标题默认隐藏（实验性页放行）
     @Environment(\.hideCardSubs) private var hideCardSubs
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(tint.opacity(0.16))
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title).font(.system(size: 13, weight: .medium))
@@ -65,6 +75,9 @@ struct MiscToggleRow: View {
             .tint(Theme.blue)
             .labelsHidden()
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .skyMSInnerPanel(radius: Tile.radius)
     }
 }
 
@@ -126,92 +139,100 @@ struct SystemTweakSection: View {
         _acAutoBoot = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.acAutoBoot) ?? false)
     }
 
-    var body: some View {
-        Card(title: "系统调整 · 原厂 FastSwitch 页") {
-            if !kextOK { KextRequiredHint(text: "Win 键锁定要 SkyCCEC.kext") }
-            VStack(alignment: .leading, spacing: 11) {
-                // 2026-11-16（用户要求）：挂载 EFI 放本卡第一位（显示屏上面）——
-                // 1401 方案定位本机 OpenCore 所在的 EFI 分区并挂载。
-                GroupTitle(text: "EFI 分区", sub: "1401 方案定位 · 机型校验")
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("挂载 EFI").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        if !hideCardSubs {
-                            Text("按 boot-path → 启动盘兜底定位 OpenCore 的 EFI 分区（校验机型，不会挂错救援盘），挂载后打开访达窗口。需要管理员授权。")
-                                .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    SecondaryButton(title: efiMounting ? "挂载中…" : "挂载",
-                                    icon: "externaldrive", tint: Theme.cyan,
-                                    width: 104) {
-                        mountEFI()
-                    }
-                    .disabled(efiMounting)
-                }
-
-                Divider().overlay(Theme.line)
-
-                GroupTitle(text: "显示屏", sub: "不经 EC")
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("显示屏电源").font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        if !hideCardSubs {
-                            Text("单击关闭内屏，动鼠标或按任意键恢复")
-                                .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    SecondaryButton(title: "关屏", icon: "moon.zzz", tint: Theme.purple,
-                                    width: 104) {
-                        Task { await displaySleep() }
+    /// 卡片内容（从 body 拆出，body 只剩 Card 外壳 + 生命周期回调）
+    @ViewBuilder
+    private var tweakBody: some View {
+        if !kextOK { KextRequiredHint(text: "Win 键锁定要 SkyCCEC.kext") }
+        VStack(alignment: .leading, spacing: 11) {
+            // 2026-11-16（用户要求）：挂载 EFI 放本卡第一位（显示屏上面）——
+            // 1401 方案定位本机 OpenCore 所在的 EFI 分区并挂载。
+            GroupTitle(text: "EFI 分区", sub: "1401 方案定位 · 机型校验")
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("挂载 EFI").font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                    if !hideCardSubs {
+                        Text("按 boot-path → 启动盘兜底定位 OpenCore 的 EFI 分区（校验机型，不会挂错救援盘），挂载后打开访达窗口。需要管理员授权。")
+                            .font(.system(size: 11)).foregroundStyle(Theme.dim2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-
-                Divider().overlay(Theme.line)
-
-                GroupTitle(text: "其他设置", sub: "0x767 触发位 / 0x74E bit4")
-                MiscToggleRow(title: "触控板",
-                              sub: "关闭后系统收不到触摸输入；双击触控板左上角也可切换",
-                              on: $trackpadOn) {
-                    Task { await applyTrackpad(trackpadOn) }
+                Spacer(minLength: 4)
+                SecondaryButton(title: efiMounting ? "挂载中…" : "挂载",
+                                icon: "externaldrive", tint: Theme.cyan,
+                                width: 104) {
+                    mountEFI()
                 }
-
-                MiscToggleRow(title: "Fn 锁",
-                              sub: "",
-                              on: $fnLock) {
-                    Task { await applyFnLock(fnLock) }
-                }
-                .kextGated(kextOK)
-
-                // 2026-11-17（用户要求）：接电自动开机，放 Win 键锁定上方
-                MiscToggleRow(title: "接电自动开机",
-                              sub: "",
-                              on: $acAutoBoot) {
-                    Task { await applyAcAutoBoot(acAutoBoot) }
-                }
-                .kextGated(kextOK)
-
-                MiscToggleRow(title: "Win 键锁定",
-                              sub: "0x767 bit0 触发 → 0x768 bit0 回读，状态 ~600ms 才跟上",
-                              on: $winLock,
-                              action: {
-                    Task { await applySystem("win_lock", winLock, "Win 键锁定") }
-                },
-                              note: "会触发睡眠，目前有BUG")
-                .kextGated(kextOK)
-
-                // 2026-11-18（用户定稿文案）：警告内联在标题后方，措辞去掉「属于 EC 副作用」。
-                // 成因备注（留档）：EC 响应 0x767 bit0 时会额外抛一次 PWRBTN 固定事件，macOS 直接当
-                // 「电源键」消费 → 关屏 / 睡眠。锁功能本身不受影响（0x768 bit0 回读正常）。
-
-                // 2026-11-17（用户要求）：显卡路由段已从本卡拆出，
-                // 独立成卡放「设备控制」页（见 ControlView.swift 的 gpuCard）。
+                .disabled(efiMounting)
             }
+
+            Divider().overlay(Theme.line)
+
+            GroupTitle(text: "显示屏", sub: "不经 EC")
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("显示屏电源").font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                    if !hideCardSubs {
+                        Text("单击关闭内屏，动鼠标或按任意键恢复")
+                            .font(.system(size: 11)).foregroundStyle(Theme.dim2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 4)
+                SecondaryButton(title: "关屏", icon: "moon.zzz", tint: Theme.purple,
+                                width: 104) {
+                    Task { await displaySleep() }
+                }
+            }
+
+            Divider().overlay(Theme.line)
+
+            GroupTitle(text: "其他设置", sub: "0x767 触发位 / 0x74E bit4")
+            MiscToggleRow(title: "触控板",
+                          sub: "关闭后系统收不到触摸输入；双击触控板左上角也可切换",
+                          on: $trackpadOn,
+                          action: { Task { await applyTrackpad(trackpadOn) } },
+                          icon: "hand.tap.fill", tint: Theme.cyan)
+
+            MiscToggleRow(title: "Fn 锁",
+                          sub: "",
+                          on: $fnLock,
+                          action: { Task { await applyFnLock(fnLock) } },
+                          icon: "keyboard.fill", tint: Theme.purple)
+            .kextGated(kextOK)
+
+            // 2026-11-17（用户要求）：接电自动开机，放 Win 键锁定上方
+            MiscToggleRow(title: "接电自动开机",
+                          sub: "",
+                          on: $acAutoBoot,
+                          action: { Task { await applyAcAutoBoot(acAutoBoot) } },
+                          icon: "power", tint: Theme.green)
+            .kextGated(kextOK)
+
+            MiscToggleRow(title: "Win 键锁定",
+                          sub: "0x767 bit0 触发 → 0x768 bit0 回读，状态 ~600ms 才跟上",
+                          on: $winLock,
+                          action: { Task { await applySystem("win_lock", winLock, "Win 键锁定") } },
+                          note: "会触发睡眠，目前有BUG",
+                          icon: "lock.fill", tint: Theme.amber)
+            .kextGated(kextOK)
+
+            // 2026-11-18（用户定稿文案）：警告内联在标题后方，措辞去掉「属于 EC 副作用」。
+            // 成因备注（留档）：EC 响应 0x767 bit0 时会额外抛一次 PWRBTN 固定事件，macOS 直接当
+            // 「电源键」消费 → 关屏 / 睡眠。锁功能本身不受影响（0x768 bit0 回读正常）。
+
+            // 2026-11-17（用户要求）：显卡路由段已从本卡拆出，
+            // 独立成卡放「设备控制」页（见 ControlView.swift 的 gpuCard）。
+    }
+    }
+
+
+    var body: some View {
+        Card(title: "系统调整", icon: "switch.2", tint: Theme.amber, contentPadding: 12, trailing: {
+            Chip(text: "FastSwitch", color: Theme.dim2)
+        }) {
+            tweakBody
         }
         .onAppear {
             // 迁来本页后自己读一次当前设置（只这一次，不轮询）——

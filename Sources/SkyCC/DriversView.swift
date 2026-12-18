@@ -94,14 +94,7 @@ struct DriversView: View {
     // if-else，三张卡起改走 spec.id → 状态辅助方法 + InstallCenter 槽位方法，
     // 以后加第四张组件卡只需扩 ComponentSpec + Kind 映射 + 这里两个 switch）
 
-    /// spec → 组件卡状态（读）
-    private func componentState(_ spec: ComponentSpec) -> NetworkUpdateState {
-        switch spec.id {
-        case "userland": return userlandState
-        case "pytorch":  return torchState
-        default:         return llamaState   // llama 兜底
-        }
-    }
+
 
     /// spec → 组件卡状态（写）
     private func setComponentState(_ spec: ComponentSpec, _ st: NetworkUpdateState) {
@@ -118,28 +111,59 @@ struct DriversView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
-                // 驱动编组：NVIDIA + 网卡两张更新卡
-                GroupTitle(text: "驱动")
-                // NVIDIA：版本对照 + 安装/卸载（更新说明并卡，与网卡卡同款）
-                nvidiaHeroCard
-                // 网卡：二合一包更新
-                networkUpdateCard
+                // 2026-12-19 改版（分组列表，方案 A）：每段一张玻璃卡（与 Card 同一套
+                // GlassCardSurface 底板），一项一行、行间内缩细线；版本对照 / 状态 / 操作
+                // 全部收进这一行，页头右上角只留「检查全部 + 整体状态胶囊」。
+                driverSectionHeader("驱动", icon: "shippingbox.fill", count: 2)
+                DriverGroupCard {
+                    nvidiaRow
+                    DriverRowDivider()
+                    networkRow
+                }
                 // 组件编组：三张组件卡（各自独立 release 发版）；
                 // userland 是 CUDA 底座（llama/pytorch 链接它），排第一（2026-12-14 用户定）
-                GroupTitle(text: "组件")
-                componentCard(for: ComponentUpdate.userland, state: userlandState,
-                       phase: userlandPhase, log: userlandLog)
-                componentCard(for: ComponentUpdate.llama, state: llamaState,
-                       phase: llamaPhase, log: llamaLog)
-                componentCard(for: ComponentUpdate.pytorch, state: torchState,
-                       phase: torchPhase, log: torchLog)
+                driverSectionHeader("组件", icon: "square.stack.3d.up.fill", count: 3)
+                    .padding(.top, 6)
+                DriverGroupCard {
+                    componentRow(for: ComponentUpdate.userland,
+                                 state: userlandState, phase: userlandPhase, log: userlandLog)
+                    DriverRowDivider()
+                    componentRow(for: ComponentUpdate.llama,
+                                 state: llamaState, phase: llamaPhase, log: llamaLog)
+                    DriverRowDivider()
+                    componentRow(for: ComponentUpdate.pytorch,
+                                 state: torchState, phase: torchPhase, log: torchLog)
+                }
             }
-            .padding(22)
+            .padding(16)
         }
-        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver")
+        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
+            HStack(spacing: 8) {
+                Button {
+                    checkAllNow()
+                } label: {
+                    Group {
+                        if anyChecking {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .frame(width: 20, height: 18)
+                }
+                .buttonStyle(SkyMSLookHeaderButtonStyle())
+                .disabled(anyChecking)
+                .help("检查全部更新")
+
+                StatusPill(text: updateCount > 0 ? "\(updateCount) 项可更新" : "全部最新",
+                           color: updateCount > 0 ? Theme.blue : Theme.green,
+                           dot: true)
+            }
+        }
         .onAppear(perform: refresh)
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in
@@ -148,18 +172,32 @@ struct DriversView: View {
             userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
             llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
             torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+            UpdateBadgeCenter.shared.refreshNvidia()
+            UpdateBadgeCenter.shared.refreshComponents()
         }
         .onChange(of: networkPhase) { _, new in
-            if case .succeeded = new { refreshNetwork() }
+            if case .succeeded = new {
+                refreshNetwork()
+                UpdateBadgeCenter.shared.refreshNetwork()
+            }
         }
         .onChange(of: userlandPhase) { _, new in
-            if case .succeeded = new { userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland) }
+            if case .succeeded = new {
+                userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
+                UpdateBadgeCenter.shared.refreshComponents()
+            }
         }
         .onChange(of: llamaPhase) { _, new in
-            if case .succeeded = new { llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama) }
+            if case .succeeded = new {
+                llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
+                UpdateBadgeCenter.shared.refreshComponents()
+            }
         }
         .onChange(of: torchPhase) { _, new in
-            if case .succeeded = new { torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch) }
+            if case .succeeded = new {
+                torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+                UpdateBadgeCenter.shared.refreshComponents()
+            }
         }
         .confirmationDialog("确认卸载 NVIDIA 驱动？", isPresented: $showUninstallConfirm,
                             titleVisibility: .visible) {
@@ -201,11 +239,21 @@ struct DriversView: View {
     }
 
     private func refresh() {
+        // 2026-12-18 性能：stateFromCache 会 stat 已安装包的 Info.plist / 读发布缓存，
+        // 四次同步读盘放在主线程里会让「点驱动页」第一帧卡一下。整批挪到后台，
+        // 读完一次性回主线程，和体检中心 refreshDriverComponents 的做法一致。
         refreshNvidia()
         refreshNetwork()
-        userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
-        llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
-        torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+        Task.detached(priority: .userInitiated) {
+            let ul = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
+            let ll = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
+            let pt = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+            await MainActor.run {
+                userlandState = ul
+                llamaState = ll
+                torchState = pt
+            }
+        }
         // 2026-11-14（用户要求）：去掉每 6 小时自动检查更新机制 ——
         // 只保留手动「检查更新」按钮，进页不再自动发请求。
     }
@@ -256,6 +304,8 @@ struct DriversView: View {
                     installed: ComponentUpdate.installedVersion(spec) ?? "—",
                     message: error.localizedDescription))
             }
+            // 手动检查完刷新侧边栏「有更新」胶囊（成败都刷新）
+            UpdateBadgeCenter.shared.refreshComponents()
         }
     }
 
@@ -353,181 +403,191 @@ struct DriversView: View {
         }
     }
 
-    // MARK: - NVIDIA 版本对照（hero 卡）
+    private func driverSectionHeader(_ title: String, icon: String, count: Int) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.dim)
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Theme.dim)
+            Text("\(count) 项")
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.dim2)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
+        .padding(.top, 2)
+    }
 
-    private var nvidiaHeroCard: some View {
-        Card(title: uninstallDone ? "NVIDIA 驱动 · 已卸载，重启后生效"
-             : (nvidiaState.hasUpdate ? "NVIDIA 驱动 · 有新版本 \(nvidiaState.latestVersion ?? "")" : "NVIDIA 驱动"),
-             trailing: {
-                // 状态胶囊挪到卡片标题行右上角（2026-12-12 用户改版）
-                HStack(spacing: 7) {
-                    Chip(text: uninstallDone ? "已卸载" : nvidiaState.statusLabel,
-                         color: uninstallDone ? Theme.amber : nvidiaState.statusColor,
-                         filled: nvidiaState.hasUpdate)
-                    // 刷新图标：检查更新收到右上角胶囊旁（2026-12-12 用户改版）
-                    Button {
-                        checkNvidiaNow()
-                    } label: {
-                        Group {
-                            if nvidiaState.isChecking {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                        }
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SkyMSLookHeaderButtonStyle())
-                    .disabled(nvidiaState.isChecking || installPhase.isBusy)
-                    .help("检查更新")
-                }
-            }) {
-            VStack(alignment: .leading, spacing: 8) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
-                HStack(alignment: .center, spacing: 14) {
-                    // NVIDIA 绿眼 logo（用户要求，原页面没有图标）
-                    if let logo = NvidiaBrandIcon.image {
-                        Image(nsImage: logo)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: 32, height: 32)
-                    }
-                    HStack(alignment: .center, spacing: 10) {
-                        versionBlock(title: "已安装",
-                                     version: uninstallDone ? "已卸载"
-                                              : (nvidiaState.installedVersion ?? "—"),
-                                     sub: uninstallDone ? "重启后生效"
-                                          : (nvidiaState.installedVersion == nil ? "未检测到驱动" : ""),
-                                     color: uninstallDone ? Theme.amber : Theme.txt)
+// MARK: - 页头状态（分组列表改版，2026-12-19 方案 A）
 
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                            .frame(width: 16)
+    /// 五个条目里处于「有更新」状态的个数（页头胶囊用）
+    private var updateCount: Int {
+        var n = 0
+        if nvidiaState.hasUpdate { n += 1 }
+        if networkState.hasUpdate { n += 1 }
+        if userlandState.hasUpdate { n += 1 }
+        if llamaState.hasUpdate { n += 1 }
+        if torchState.hasUpdate { n += 1 }
+        return n
+    }
 
-                        versionBlock(title: "最新",
-                                     version: nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—",
-                                     color: nvidiaState.hasUpdate ? Theme.amber : Theme.txt)
-                    }
+    private var anyChecking: Bool {
+        nvidiaState.isChecking || networkState.isChecking || userlandState.isChecking
+            || llamaState.isChecking || torchState.isChecking
+    }
 
-                    Spacer(minLength: 12)
-
-                    // 操作按钮组：右对齐（2026-12-12 用户改版）
-                    nvidiaButtons
-                }
-
-                identityLine("NullMoth 第三方驱动 fork 修改版", "NVRM / NVAccel / NVMTLDriver.bundle")
-
-                if case .failed(_, let message) = nvidiaState, !uninstallDone {
-                    Text("检查失败：\(message)。版本号取自本地，不影响驱动本身。")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.red.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                // 更新说明并卡（2026-12-11 用户要求：与网卡卡一致，不再单独一张卡）。
-                // 2026-12-13 三独立 release 后不再拆块——驱动 release 的 body 本来
-                // 就是驱动一块，全文直显
-                if let notes = nvidiaRelease?.notes, !notes.isEmpty {
-                    CollapsibleNotes(title: "更新说明", markdown: notes)
-                }
-
-                if installPhase != .idle {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if installPhase.isBusy { ProgressView().controlSize(.small) }
-                            Text(phaseText)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(installPhase.isFailed ? Theme.red : Theme.dim)
-                        }
-                        // 下载进度条（212 MB 离线包 / 首次安装 550 MB 固件包）
-                        if let p = installPhase.progress {
-                            ProgressView(value: p)
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        } else if installPhase.isDownloading {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        }
-                        if case .downloadingFirmware = installPhase {
-                            Text("首次安装要从 NVIDIA 官方驱动包里取 GPU 固件（约 550 MB），下完逐个文件校验 SHA-256，只保留 4 个固件文件；已装过的固件会直接复用，不再下载。")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if !installLog.isEmpty {
-                            Text(installLog)
-                                .font(.system(size: 9.5).monospaced())
-                                .foregroundStyle(Theme.dim2)
-                                .textSelection(.enabled)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if case .installing = installPhase {
-                            Text(isUninstall
-                                 ? "卸载过程会移除驱动组件并重建内核缓存，可能需要几分钟，期间请勿关机。日志：/tmp/mc-nvidia-uninstall.log"
-                                 : "安装过程会替换 /Library/Extensions 驱动并重建内核缓存，可能需要几分钟，期间请勿关机。日志：\(DriverInstaller.logPath)")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.top, 2)
-                }
-            }
+    private func componentState(for spec: ComponentSpec) -> NetworkUpdateState {
+        switch spec.id {
+        case "userland": return userlandState
+        case "pytorch":  return torchState
+        default:         return llamaState
         }
     }
 
-    /// NVIDIA 卡操作按钮组：右对齐、与版本对照行垂直居中（2026-12-12 改版）
+    /// 页头刷新按钮：五个条目各查各的（驱动 / 组件独立 release，互不联动）
+    private func checkAllNow() {
+        if !nvidiaState.isChecking { checkNvidiaNow() }
+        if !networkState.isChecking { checkNetworkNow() }
+        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch] {
+            if !componentState(for: spec).isChecking { checkComponentNow(spec) }
+        }
+    }
+
+    /// 版本列颜色：有更新 → 琥珀；已装且最新 → 绿；其余（未安装 / 未检查）→ 灰
+    private func latestColor(installed: Bool, hasUpdate: Bool) -> Color {
+        if hasUpdate { return Theme.amber }
+        return installed ? Theme.green : Theme.dim2
+    }
+
+    /// 检查中的小指示（版本列右边，替换状态胶囊）
+    private var checkingIndicator: some View {
+        HStack(spacing: 5) {
+            ProgressView().controlSize(.mini)
+            Text("检查中…")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.dim)
+        }
+    }
+
+    /// 行尾「⋯」菜单（低频操作：检查更新 / 重新安装 / 卸载），外观对齐卡片标题栏图标按钮
     @ViewBuilder
-    private var nvidiaButtons: some View {
-        if uninstallDone {
-            Text("卸载完成，重启后独显将回到纯核显状态")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Theme.amber)
+    private func rowMenu<M: View>(@ViewBuilder content: () -> M) -> some View {
+        Menu {
+            content()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.72))
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.055))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    /// 行下方的说明 / 报错小字（带底边距，与进度块同节距）
+    private func detailText(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+    }
+
+    // MARK: - 驱动段：NVIDIA 行 + 网卡行
+
+    private var nvidiaRow: some View {
+        let installed = uninstallDone ? "已卸载" : (nvidiaState.installedVersion ?? "—")
+        let latest = nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—"
+        let isInstalled = nvidiaState.installedVersion != nil && !uninstallDone
+        let notes = nvidiaRelease?.notes
+        return DriverRowView(
+            title: "NVIDIA 驱动",
+            desc: "NullMoth 第三方驱动 fork 修改版 · NVRM / NVAccel / NVMTLDriver",
+            installed: installed,
+            latest: latest,
+            latestColor: uninstallDone ? Theme.amber
+                : latestColor(installed: isInstalled, hasUpdate: nvidiaState.hasUpdate),
+            notes: (notes?.isEmpty == false) ? notes : nil,
+            icon: { nvidiaIcon },
+            trailing: { nvidiaTrailing },
+            detail: { nvidiaDetail }
+        )
+    }
+
+    @ViewBuilder
+    private var nvidiaIcon: some View {
+        if let logo = NvidiaBrandIcon.image {
+            Image(nsImage: logo)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 30, height: 30)
+        } else {
+            IconGlyph(icon: "cpu", tint: Theme.purple, size: 34, corner: 9)
+        }
+    }
+
+    @ViewBuilder
+    private var nvidiaTrailing: some View {
+        if nvidiaState.isChecking {
+            checkingIndicator
+        } else if uninstallDone {
+            StatusPill(text: "已卸载 · 重启生效", color: Theme.amber, dot: true)
         } else if nvidiaState.hasUpdate || nvidiaState.installedVersion == nil {
             // 2026-11-22（用户报 bug）：全新机器（没装过驱动、又没检测到新版本）
             // 界面上不能只剩「检查更新」——未安装时主按钮就是「安装」。
-            // 2026-12-12 改版：检查更新收进右上角刷新图标，按钮组只留安装/重装/卸载
+            // 失败后就地变成「重试」：安装流程已停住、系统一个字节都没改
             Button {
                 beginNvidiaInstall()
             } label: {
-                // 失败后就地变成「重试」：安装流程已停住、系统一个字节都没改
                 Text(installPhase.isBusy && !isUninstall
                      ? installPhase.shortLabel
                      : (installPhase.isFailed && !isUninstall
                         ? "重试"
                         : (nvidiaState.hasUpdate
-                           ? "下载并安装 \(nvidiaState.latestVersion ?? "")"
+                           ? "更新到 \(nvidiaState.latestVersion ?? "")"
                            : (nvidiaState.latestVersion.map { "安装驱动 \($0)" } ?? "安装驱动"))))
             }
             .buttonStyle(SkyMSLookPrimaryButtonStyle())
-            .tint(Theme.amber)
             .disabled(installPhase.isBusy)
+        } else {
+            StatusPill(text: nvidiaState.statusLabel, color: nvidiaState.statusColor, dot: true)
         }
-
-        // 重新安装 / 卸载：本机装过驱动（installedVersion 有记录）才出现，
-        // 合并为一个带下拉小三角的菜单按钮（2026-12-12 用户要求）
-        if nvidiaState.installedVersion != nil, !installPhase.isBusy {
-            Menu {
-                Button("重新安装") {
-                    beginNvidiaInstall()
-                }
-                .disabled(nvidiaState.isChecking)
+        rowMenu {
+            Button("检查更新") { checkNvidiaNow() }
+                .disabled(nvidiaState.isChecking || installPhase.isBusy)
+            if nvidiaState.installedVersion != nil, !installPhase.isBusy, !uninstallDone {
                 Divider()
-                Button("卸载驱动…", role: .destructive) {
-                    showUninstallConfirm = true
-                }
-            } label: {
-                Text("重新安装")
+                Button("重新安装") { beginNvidiaInstall() }
+                    .disabled(nvidiaState.isChecking)
+                Button("卸载驱动…", role: .destructive) { showUninstallConfirm = true }
             }
-            .menuStyle(.borderedButton)
-            .fixedSize()
         }
+    }
+
+    @ViewBuilder
+    private var nvidiaDetail: some View {
+        if case .failed(_, let message) = nvidiaState, !uninstallDone {
+            detailText("检查失败：\(message)。版本号取自本地，不影响驱动本身。",
+                       color: Theme.red.opacity(0.9))
+        }
+        nvidiaInstallProgress
     }
 
     /// 卸载流程复用 DriverInstallPhase，把「安装」字样的文案替换掉
@@ -540,120 +600,171 @@ struct DriversView: View {
             .replacingOccurrences(of: "失败：安装", with: "失败：卸载")
     }
 
-    // MARK: - 网卡更新卡（单张，二合一包）
-
-    private var networkUpdateCard: some View {
-        let rel = networkRelease
-
-        return Card(title: NetworkPackage.title,
-                    trailing: {
-                        // 状态胶囊挪到卡片标题行右上角（2026-12-12 用户改版）
-                        HStack(spacing: 7) {
-                            Chip(text: networkState.statusLabel,
-                                 color: networkState.statusColor,
-                                 filled: networkState.hasUpdate)
-                            // 刷新图标：检查更新收到右上角胶囊旁（2026-12-12 用户改版）
-                            Button {
-                                checkNetworkNow()
-                            } label: {
-                                Group {
-                                    if networkState.isChecking {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "arrow.clockwise")
-                                            .font(.system(size: 11, weight: .semibold))
-                                    }
-                                }
-                                .frame(width: 20, height: 18)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(SkyMSLookHeaderButtonStyle())
-                            .disabled(networkState.isChecking || networkPhase.isBusy)
-                            .help("检查更新")
-                        }
-                    }) {
-            VStack(alignment: .leading, spacing: 8) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
-                HStack(alignment: .center, spacing: 14) {
-                    Image(systemName: "wifi")
-                        .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(Theme.cyan)
-                        .frame(width: 32, height: 32)
-
-                    HStack(alignment: .center, spacing: 10) {
-                        versionBlock(title: "已装包版本",
-                                     version: networkState.installedVersion ?? NetworkUpdate.installedTag ?? "—",
-                                     sub: NetworkUpdate.installedTag == nil ? "未通过 App 安装过（未记录）" : "")
-
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                            .frame(width: 16)
-
-                        versionBlock(title: "最新",
-                                     version: networkState.latestVersion ?? rel?.tag ?? "—",
-                                     color: networkState.hasUpdate ? Theme.amber : Theme.txt)
-                    }
-
-                    Spacer(minLength: 12)
-
-                    // 操作按钮组：右对齐（2026-12-12 用户改版）
-                    networkButtons
-                }
-
-                identityLine("Wi-Fi + 蓝牙二合一驱动包", "AirportItlwm + BlueToolFixup")
-
-                if case .failed(_, let message) = networkState {
-                    Text("检查失败：\(message)。")
+    /// NVIDIA 安装/卸载进度块（行内联展开，不推高整行）
+    @ViewBuilder
+    private var nvidiaInstallProgress: some View {
+        if installPhase != .idle {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if installPhase.isBusy { ProgressView().controlSize(.small) }
+                    Text(phaseText)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.red.opacity(0.9))
+                        .foregroundStyle(installPhase.isFailed ? Theme.red : Theme.dim)
+                }
+                // 下载进度条（212 MB 离线包 / 首次安装 550 MB 固件包）
+                if let p = installPhase.progress {
+                    ProgressView(value: p)
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                } else if installPhase.isDownloading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                }
+                if case .downloadingFirmware = installPhase {
+                    Text("首次安装要从 NVIDIA 官方驱动包里取 GPU 固件（约 550 MB），下完逐个文件校验 SHA-256，只保留 4 个固件文件；已装过的固件会直接复用，不再下载。")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
-                // 更新说明（release body 全文直接显示；老 release 没 body 不显示）
-                if let notes = rel?.notes, !notes.isEmpty {
-                    CollapsibleNotes(title: "更新说明", markdown: notes)
+                if !installLog.isEmpty {
+                    Text(installLog)
+                        .font(.system(size: 9.5).monospaced())
+                        .foregroundStyle(Theme.dim2)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                if case .installing = installPhase {
+                    Text(isUninstall
+                         ? "卸载过程会移除驱动组件并重建内核缓存，可能需要几分钟，期间请勿关机。日志：/tmp/mc-nvidia-uninstall.log"
+                         : "安装过程会替换 /Library/Extensions 驱动并重建内核缓存，可能需要几分钟，期间请勿关机。日志：\(DriverInstaller.logPath)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 11)
+        }
+    }
 
-                if networkPhase != .idle {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if networkPhase.isBusy { ProgressView().controlSize(.small) }
-                            Text(networkPhase.label)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(isFailed(networkPhase) ? Theme.red : Theme.dim)
-                        }
-                        if let p = networkPhase.progress {
-                            ProgressView(value: p)
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        } else if networkPhase.isDownloading {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        }
-                        if !networkLog.isEmpty {
-                            Text(networkLog)
-                                .font(.system(size: 9.5).monospaced())
-                                .foregroundStyle(Theme.dim2)
-                                .textSelection(.enabled)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if case .installing = networkPhase {
-                            Text("安装由包内脚本执行（备份 / 替换 / 校验均由脚本负责），完成后需要重启生效。日志：\(NetworkInstaller.logPath)")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+    private var networkRow: some View {
+        let rel = networkRelease
+        let installed = networkState.installedVersion ?? NetworkUpdate.installedTag
+        let latest = networkState.latestVersion ?? rel?.tag
+        let notes = rel?.notes
+        return DriverRowView(
+            title: NetworkPackage.title,
+            desc: "Wi-Fi + 蓝牙二合一驱动包 · AirportItlwm + BlueToolFixup",
+            installed: installed ?? "—",
+            latest: latest ?? "—",
+            latestColor: latestColor(installed: installed != nil, hasUpdate: networkState.hasUpdate),
+            notes: (notes?.isEmpty == false) ? notes : nil,
+            icon: { networkIcon },
+            trailing: { networkTrailing },
+            detail: { networkDetail }
+        )
+    }
+
+    private var networkIcon: some View {
+        Image(systemName: "wifi")
+            .font(.system(size: 21, weight: .medium))
+            .foregroundStyle(Theme.cyan)
+            .frame(width: 34, height: 34)
+    }
+
+    @ViewBuilder
+    private var networkTrailing: some View {
+        if networkState.isChecking {
+            checkingIndicator
+        } else if networkState.hasUpdate || NetworkUpdate.installedTag == nil {
+            // 2026-11-22（用户报 bug）：未记录安装时主按钮就是「安装驱动」
+            Button {
+                beginNetworkInstall()
+            } label: {
+                Text(networkPhase.isBusy
+                     ? networkPhase.shortLabel
+                     : (networkPhase.isFailed
+                        ? "重试"
+                        : (networkState.hasUpdate
+                           ? "更新到 \(networkState.latestVersion ?? "")"
+                           : (networkState.latestVersion.map { "安装驱动 \($0)" } ?? "安装驱动"))))
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(networkPhase.isBusy)
+        } else {
+            StatusPill(text: networkState.statusLabel, color: networkState.statusColor, dot: true)
+        }
+        rowMenu {
+            Button("检查更新") { checkNetworkNow() }
+                .disabled(networkState.isChecking || networkPhase.isBusy)
+            // 重新安装 / 卸载：只有通过 App 装过一次（installedTag 有记录）才出现；
+            // 网卡二合一包不支持单独卸载，菜单项置灰保持与 NVIDIA/组件菜单一致
+            if NetworkUpdate.installedTag != nil, !networkPhase.isBusy {
+                Divider()
+                Button("重新安装") {
+                    if let tag = networkState.latestVersion ?? networkRelease?.tag {
+                        runNetworkInstall(tag: tag)
+                    } else {
+                        checkNetworkNow()
                     }
-                    .padding(.top, 2)
                 }
+                Button("卸载驱动…", role: .destructive) {}
+                    .disabled(true)
             }
         }
     }
 
-    // MARK: - 组件卡（Hackintosh CUDA sm_75 可选包，各自独立 release 发版）
+    @ViewBuilder
+    private var networkDetail: some View {
+        if case .failed(_, let message) = networkState {
+            detailText("检查失败：\(message)。", color: Theme.red.opacity(0.9))
+        }
+        networkInstallProgress
+    }
+
+    /// 网卡安装进度块（行内联）
+    @ViewBuilder
+    private var networkInstallProgress: some View {
+        if networkPhase != .idle {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if networkPhase.isBusy { ProgressView().controlSize(.small) }
+                    Text(networkPhase.label)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isFailed(networkPhase) ? Theme.red : Theme.dim)
+                }
+                if let p = networkPhase.progress {
+                    ProgressView(value: p)
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                } else if networkPhase.isDownloading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                }
+                if !networkLog.isEmpty {
+                    Text(networkLog)
+                        .font(.system(size: 9.5).monospaced())
+                        .foregroundStyle(Theme.dim2)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if case .installing = networkPhase {
+                    Text("安装由包内脚本执行（备份 / 替换 / 校验均由脚本负责），完成后需要重启生效。日志：\(NetworkInstaller.logPath)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 11)
+        }
+    }
+
+    // MARK: - 组件段（Hackintosh CUDA sm_75 可选包，各自独立 release 发版）
 
     /// AI 卡的状态签文案（复用 NetworkUpdateState，但「未加载」在这里应是「未安装」）
     private func componentStatus(_ s: NetworkUpdateState) -> (String, Color) {
@@ -695,182 +806,134 @@ struct DriversView: View {
         }
     }
 
-    /// 网卡卡操作按钮组：右对齐、与版本对照行垂直居中（2026-12-12 改版）
-    @ViewBuilder
-    private var networkButtons: some View {
-        if networkState.hasUpdate || NetworkUpdate.installedTag == nil {
-            // 2026-11-22（用户报 bug）：未记录安装时主按钮就是「安装驱动」
-            // 2026-12-12 改版：检查更新收进右上角刷新图标，按钮组只留安装/重装
-            Button {
-                beginNetworkInstall()
-            } label: {
-                Text(networkPhase.isBusy
-                     ? networkPhase.shortLabel
-                     : (networkPhase.isFailed
-                        ? "重试"
-                        : (networkState.hasUpdate
-                           ? "下载并安装 \(networkState.latestVersion ?? "")"
-                           : (networkState.latestVersion.map { "安装驱动 \($0)" } ?? "安装驱动"))))
-            }
-            .buttonStyle(SkyMSLookPrimaryButtonStyle())
-            .tint(Theme.amber)
-            .disabled(networkPhase.isBusy)
-        }
-
-        // 重新安装 / 卸载：只有通过 App 装过一次（installedTag 有记录）才出现；
-        // 网卡二合一包不支持单独卸载，菜单项置灰保持与 NVIDIA/组件菜单一致
-        if NetworkUpdate.installedTag != nil, !networkPhase.isBusy {
-            Menu {
-                Button("重新安装") {
-                    if let tag = networkState.latestVersion ?? networkRelease?.tag {
-                        runNetworkInstall(tag: tag)
-                    } else {
-                        checkNetworkNow()
-                    }
-                }
-                Divider()
-                Button("卸载驱动…", role: .destructive) {}
-                    .disabled(true)
-            } label: {
-                Text("重新安装")
-            }
-            .menuStyle(.borderedButton)
-            .fixedSize()
-        }
-    }
-
-    private func componentCard(for spec: ComponentSpec,
-                        state: NetworkUpdateState,
-                        phase: DriverInstallPhase,
-                        log: String) -> some View {
-        let componentStatusPair = componentStatus(state)
+    private func componentRow(for spec: ComponentSpec,
+                              state: NetworkUpdateState,
+                              phase: DriverInstallPhase,
+                              log: String) -> some View {
         // 组件独立 release（2026-12-13 三独立发版定案）：组件查自己的 tag
         let compRel = ComponentReleaseStore.cachedRelease(spec)
-        let hasAsset = !(compRel?.assetURL ?? "").isEmpty
+        let installed = state.installedVersion ?? ComponentUpdate.installedVersion(spec)
         // 「最新」显示的是资产名里的组件版本（如 b12921 / 2.8.0），不是 release tag
-        let latestDisplay = state.latestVersion ?? compRel?.version ?? "—"
+        let latest = state.latestVersion ?? compRel?.version
+        let notes = compRel?.notes
+        return DriverRowView(
+            title: spec.title,
+            desc: spec.entrySub,
+            installed: installed ?? "—",
+            latest: latest ?? "—",
+            latestColor: latestColor(installed: installed != nil, hasUpdate: state.hasUpdate),
+            notes: (notes?.isEmpty == false) ? notes : nil,
+            icon: { componentIcon(for: spec).frame(width: 34, height: 34) },
+            trailing: { componentTrailing(for: spec, state: state, phase: phase) },
+            detail: { componentDetail(for: spec, state: state, phase: phase, log: log) }
+        )
+    }
 
-        return Card(title: spec.title,
-                    trailing: {
-                        // 状态胶囊挪到卡片标题行右上角（2026-12-12 用户改版）
-                        HStack(spacing: 7) {
-                            Chip(text: componentStatusPair.0,
-                                 color: componentStatusPair.1,
-                                 filled: state.hasUpdate)
-                            // 刷新图标：检查更新收进右上角胶囊旁（组件独立 release，各查各的）
-                            Button {
-                                checkComponentNow(spec)
-                            } label: {
-                                Group {
-                                    if state.isChecking {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "arrow.clockwise")
-                                            .font(.system(size: 11, weight: .semibold))
-                                    }
-                                }
-                                .frame(width: 20, height: 18)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(SkyMSLookHeaderButtonStyle())
-                            .disabled(state.isChecking || phase.isBusy)
-                            .help("检查更新")
-                        }
-                    }) {
-            VStack(alignment: .leading, spacing: 8) {
-                // 版本对照与操作按钮同一行，按钮右对齐、行内垂直居中；紧凑卡片行
-                HStack(alignment: .center, spacing: 14) {
-                    componentIcon(for: spec)
+    @ViewBuilder
+    private func componentTrailing(for spec: ComponentSpec,
+                                   state: NetworkUpdateState,
+                                   phase: DriverInstallPhase) -> some View {
+        let compRel = ComponentReleaseStore.cachedRelease(spec)
+        let hasAsset = !(compRel?.assetURL ?? "").isEmpty
+        let installed = ComponentUpdate.installedVersion(spec)
 
-                    HStack(alignment: .center, spacing: 10) {
-                        versionBlock(title: "已装版本",
-                                     version: state.installedVersion ?? ComponentUpdate.installedVersion(spec) ?? "—",
-                                     sub: ComponentUpdate.installedVersion(spec) == nil
-                                          ? "未安装（/Library/SkyOneCode 下未检测到）" : "")
+        if state.isChecking {
+            checkingIndicator
+        } else if hasAsset, state.hasUpdate || installed == nil {
+            Button {
+                if let tag = compRel?.tag {
+                    requestComponentInstall(spec, tag: tag)
+                } else {
+                    checkComponentNow(spec)   // 没有版本缓存就先查一次（组件独立 release）
+                }
+            } label: {
+                Text(phase.isBusy
+                     ? phase.shortLabel
+                     : (phase.isFailed
+                        ? "重试"
+                        : (state.hasUpdate
+                           ? "更新到 \(state.latestVersion ?? "")"
+                           : "立即安装")))
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(phase.isBusy)
+        } else {
+            let pair = componentStatus(state)
+            StatusPill(text: pair.0, color: pair.1, dot: true)
+        }
 
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                            .frame(width: 16)
-
-                        versionBlock(title: "最新",
-                                     version: latestDisplay,
-                                     color: state.hasUpdate ? Theme.amber : Theme.txt)
+        rowMenu {
+            Button("检查更新") { checkComponentNow(spec) }
+                .disabled(state.isChecking || phase.isBusy)
+            if installed != nil, !phase.isBusy {
+                Divider()
+                Button("重新安装") {
+                    if let tag = compRel?.tag {
+                        requestComponentInstall(spec, tag: tag)
+                    } else {
+                        checkComponentNow(spec)
                     }
-
-                    Spacer(minLength: 12)
-
-                    // 操作按钮组：右对齐（2026-12-12 用户改版）
-                    componentButtons(for: spec, state: state, phase: phase, hasAsset: hasAsset)
                 }
-
-                // 组件条目身份：收成一行辅助说明，避免把卡片撑高
-                HStack(spacing: 6) {
-                    Text(spec.entryName)
-                        .font(.system(size: 10.5, weight: .medium).monospaced())
-                        .foregroundStyle(Theme.dim)
-                        .textSelection(.enabled)
-                    Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2)
-                    Text(spec.entrySub)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                }
-
-                // 更新说明（2026-12-13 三独立 release：组件 release 的 body 全文直显，
-                // 不再拆块；没查过 = 不显示）
-                if let notes = compRel?.notes, !notes.isEmpty {
-                    CollapsibleNotes(title: "更新说明", markdown: notes)
-                }
-
-                if case .failed(_, let message) = state {
-                    // failed 现在只会来自「尚无版本缓存」（2026-12-13 起
-                    // release 未附带组件资产不再走 failed，直接按无更新处理）
-                    Text(message)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.amber.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if phase != .idle {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if phase.isBusy { ProgressView().controlSize(.small) }
-                            Text(phase.label)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(isFailed(phase) ? Theme.red : Theme.dim)
-                        }
-                        if let p = phase.progress {
-                            ProgressView(value: p)
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        } else if phase.isDownloading {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                                .tint(Theme.blue)
-                        }
-                        if !log.isEmpty {
-                            Text(log)
-                                .font(.system(size: 9.5).monospaced())
-                                .foregroundStyle(Theme.dim2)
-                                .textSelection(.enabled)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if case .installing = phase {
-                            Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 /Library/SkyOneCode），日志：\(spec.logPath)")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Theme.dim2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                .disabled(state.isChecking)
+                Button("卸载组件…", role: .destructive) {
+                    switch spec.id {
+                    case "pytorch":  showTorchUninstallConfirm = true
+                    case "userland": showUserlandUninstallConfirm = true
+                    default:         showLlamaUninstallConfirm = true
                     }
-                    .padding(.top, 2)
                 }
             }
         }
     }
 
-    /// 组件卡图标：llama / pytorch / userland 各用品牌 logo，未知组件走通用符号（2026-12-13 用户定）
+    @ViewBuilder
+    private func componentDetail(for spec: ComponentSpec,
+                                 state: NetworkUpdateState,
+                                 phase: DriverInstallPhase,
+                                 log: String) -> some View {
+        if case .failed(_, let message) = state {
+            // failed 现在只会来自「尚无版本缓存」（2026-12-13 起
+            // release 未附带组件资产不再走 failed，直接按无更新处理）
+            detailText(message, color: Theme.amber.opacity(0.9))
+        }
+        if phase != .idle {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if phase.isBusy { ProgressView().controlSize(.small) }
+                    Text(phase.label)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isFailed(phase) ? Theme.red : Theme.dim)
+                }
+                if let p = phase.progress {
+                    ProgressView(value: p)
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                } else if phase.isDownloading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Theme.blue)
+                }
+                if !log.isEmpty {
+                    Text(log)
+                        .font(.system(size: 9.5).monospaced())
+                        .foregroundStyle(Theme.dim2)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if case .installing = phase {
+                    Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 /Library/SkyOneCode），日志：\(spec.logPath)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 11)
+        }
+    }
+
+    /// 组件图标：llama / pytorch / userland 各用品牌 logo，未知组件走通用符号（2026-12-13 用户定）
     @ViewBuilder
     private func componentIcon(for spec: ComponentSpec) -> some View {
         if spec.id == "pytorch", let logo = PyTorchBrandIcon.image {
@@ -897,106 +960,137 @@ struct DriversView: View {
         }
     }
 
-    // MARK: - 通用
-
-    /// 组件卡操作按钮组：右对齐、与版本对照行垂直居中（2026-12-12 改版）
-    @ViewBuilder
-    private func componentButtons(for spec: ComponentSpec,
-                           state: NetworkUpdateState,
-                           phase: DriverInstallPhase,
-                           hasAsset: Bool) -> some View {
-        let compRel = ComponentReleaseStore.cachedRelease(spec)
-        let installed = ComponentUpdate.installedVersion(spec)
-
-        if hasAsset, state.hasUpdate || installed == nil {
-            // 2026-12-12 改版：检查更新收进右上角刷新图标，按钮组只留安装/重装/卸载
-            Button {
-                if let tag = compRel?.tag {
-                    requestComponentInstall(spec, tag: tag)
-                } else {
-                    checkComponentNow(spec)   // 没有版本缓存就先查一次（组件独立 release）
-                }
-            } label: {
-                Text(phase.isBusy
-                     ? phase.shortLabel
-                     : (phase.isFailed
-                        ? "重试"
-                        : (state.hasUpdate
-                           ? "下载并安装 \(state.latestVersion ?? "")"
-                           : "立即安装")))
-            }
-            .buttonStyle(SkyMSLookPrimaryButtonStyle())
-            .tint(Theme.amber)
-            .disabled(phase.isBusy)
-        }
-
-        // 重新安装 / 卸载组件：本机装过才出现，合并为一个带下拉小三角的菜单按钮
-        if installed != nil, !phase.isBusy {
-            Menu {
-                Button("重新安装") {
-                    if let tag = compRel?.tag {
-                        requestComponentInstall(spec, tag: tag)
-                    } else {
-                        checkComponentNow(spec)
-                    }
-                }
-                .disabled(state.isChecking)
-                Divider()
-                Button("卸载组件…", role: .destructive) {
-                    switch spec.id {
-                    case "pytorch":  showTorchUninstallConfirm = true
-                    case "userland": showUserlandUninstallConfirm = true
-                    default:         showLlamaUninstallConfirm = true
-                    }
-                }
-            } label: {
-                Text("重新安装")
-            }
-            .menuStyle(.borderedButton)
-            .fixedSize()
-        }
-    }
-
     private func isFailed(_ phase: DriverInstallPhase) -> Bool {
         if case .failed = phase { return true }
         return false
     }
+}
 
-    private func versionBlock(title: String, version: String, sub: String = "",
-                              color: Color = Theme.txt) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
-            Text(version)
-                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(color)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            if !sub.isEmpty {
-                Text(sub)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(Theme.dim2)
-                    .lineLimit(1)
-            }
+// MARK: - 分组列表基元（2026-12-19 驱动页方案 A）
+
+/// 分组卡：与 Card 同一套玻璃底板（GlassCardSurface / 圆角 22），内容行自带内边距，
+/// 行间用 DriverRowDivider 内缩细线分隔。
+private struct DriverGroupCard<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
         }
-        .frame(alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
+                                   tint: SkyCCMTheme.accent))
+    }
+}
+
+/// 行间分隔线：从标题文字起始处（14 内距 + 34 图标 + 12 间距）开始，不顶到图标下面
+private struct DriverRowDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.07))
+            .frame(height: 0.7)
+            .padding(.leading, 60)
+            .padding(.trailing, 14)
+    }
+}
+
+/// 分组列表的一行：图标 ｜ 名称 + 一行说明 ｜ 等宽版本列（已装 → 最新）｜ 更新说明胶囊 ｜ 操作区
+/// 更新说明点开后在行下方内联展开（行内不常驻占高）；detail 也内联在行下方（进度 / 报错）。
+private struct DriverRowView<Icon: View, Trailing: View, Detail: View>: View {
+    let title: String
+    let desc: String
+    let installed: String
+    let latest: String
+    let latestColor: Color
+    let notes: String?
+    let icon: Icon
+    let trailing: Trailing
+    let detail: Detail
+
+    @State private var showNotes = false
+    @State private var hovering = false
+
+    init(title: String, desc: String, installed: String, latest: String, latestColor: Color,
+         notes: String? = nil,
+         @ViewBuilder icon: () -> Icon,
+         @ViewBuilder trailing: () -> Trailing,
+         @ViewBuilder detail: () -> Detail) {
+        self.title = title
+        self.desc = desc
+        self.installed = installed
+        self.latest = latest
+        self.latestColor = latestColor
+        self.notes = notes
+        self.icon = icon()
+        self.trailing = trailing()
+        self.detail = detail()
     }
 
-    /// 驱动卡第二行身份说明（和组件卡的「条目名 · 说明」同节奏，填补空旷感）。
-    private func identityLine(_ primary: String, _ secondary: String) -> some View {
-        HStack(spacing: 6) {
-            Text(primary)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Theme.dim)
-                .lineLimit(1)
-            Text("·").font(.system(size: 10)).foregroundStyle(Theme.dim2)
-            Text(secondary)
-                .font(.system(size: 10))
-                .foregroundStyle(Theme.dim2)
-                .lineLimit(1)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                icon
+                    .frame(width: 34, height: 34)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    Text(desc)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 10)
+
+                // 版本列：等宽字右对齐，五行纵向对齐
+                HStack(spacing: 6) {
+                    Text(installed)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.txt)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                    Text(latest)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(latestColor)
+                }
+                .frame(width: 148, alignment: .trailing)
+                .textSelection(.enabled)
+
+                if let notes {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showNotes.toggle() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("更新说明")
+                            Image(systemName: showNotes ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                    }
+                    .buttonStyle(SkyMSLookCompactButtonStyle())
+                    .help(notes.isEmpty ? "" : "展开 / 收起更新说明")
+                }
+
+                trailing
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(hovering ? Color.primary.opacity(0.035) : Color.clear)
+            .onHover { hovering = $0 }
+
+            if showNotes, let notes {
+                ReleaseNotesBlock(markdown: notes)
+                    .padding(.leading, 60)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            detail
         }
     }
 }

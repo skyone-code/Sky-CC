@@ -35,20 +35,20 @@ struct HealthCheckView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 overviewRow
                 // 设计稿定稿：核显（NativeVT）与独显（NVDEC）并列，CUDA 单独一列全宽
-                HStack(alignment: .top, spacing: 14) {
-                    vtCard.frame(maxWidth: .infinity, alignment: .topLeading)
-                    nvdecCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                EqualHeightHStack(spacing: 10) {
+                    vtCard
+                    nvdecCard
                 }
                 cudaCard
                 wirelessCard
                 driverComponentsCard
                 footer
             }
-            .padding(22)
+            .padding(16)
         }
         .pageToolbarHeader(title: "体检中心", sub: "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权", icon: "stethoscope") {
             headerButtons
@@ -63,9 +63,20 @@ struct HealthCheckView: View {
     // MARK: 驱动组件卡（原 NVIDIA/网卡驱动页的状态卡移入；实时状态展示，不参与体检计分）
 
     private func refreshDriverComponents() {
-        nvidiaComps = NvidiaUpdate.components()
-        for spec in NetworkUpdate.specs {
-            networkComps[spec.id] = NetworkUpdate.component(spec)
+        // 2026-12-18 性能：NvidiaUpdate.components() 首次会同步跑
+        // `/usr/bin/kmutil showloaded` 并 waitUntilExit，之前放在 onAppear 主线程里，
+        // 切到体检中心时会被这条命令卡住一截。改到后台任务里读，读完整批回主线程更新。
+        Task.detached(priority: .userInitiated) {
+            let nv = NvidiaUpdate.components()
+            let net: [String: NvidiaUpdate.Component] = Dictionary(
+                uniqueKeysWithValues: NetworkUpdate.specs.compactMap { spec in
+                    NetworkUpdate.component(spec).map { (spec.id, $0) }
+                }
+            )
+            await MainActor.run {
+                nvidiaComps = nv
+                networkComps = net
+            }
         }
     }
 
@@ -98,7 +109,7 @@ struct HealthCheckView: View {
     }
 
     private var driverComponentsCard: some View {
-        Card(title: "驱动组件", trailing: {
+        Card(title: "驱动组件", icon: "shippingbox.fill", tint: SkyCCMTheme.accent, contentPadding: 12, trailing: {
             Text("NVIDIA + 网卡 · 实时状态（不计分）")
                 .font(.system(size: 10)).foregroundStyle(Theme.dim2)
         }) {
@@ -186,14 +197,11 @@ struct HealthCheckView: View {
     private var overviewRow: some View {
         HStack(spacing: 14) {
             ring
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(overallText)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(overallColor)
-                Text(statLine)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.dim)
-                    .lineLimit(1)
+                statChips
                     .help(statLine)
             }
             Spacer(minLength: 8)
@@ -206,10 +214,44 @@ struct HealthCheckView: View {
                     .font(.system(size: 10)).foregroundStyle(Theme.dim2)
             }
         }
-        .padding(14)
-        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Theme.line, lineWidth: 1))
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(GlassCardSurface(shape: RoundedRectangle(cornerRadius: 22, style: .continuous)))
+    }
+
+    /// 四态统计胶囊（与概览/性能页的新卡片语言一致；未启用/不适用只计数不计红）
+    private var statCounts: [(String, Int, Color)] {
+        var c: [CheckState: Int] = [:]
+        for card in engine.cards { for it in card.items { c[it.state, default: 0] += 1 } }
+        var out: [(String, Int, Color)] = []
+        if let n = c[.pass], n > 0 { out.append(("通过", n, Theme.green)) }
+        if let n = c[.fail], n > 0 { out.append(("失败", n, Theme.red)) }
+        if let n = c[.notEnabled], n > 0 { out.append(("未启用", n, Theme.amber)) }
+        if let n = c[.notApplicable], n > 0 { out.append(("不适用", n, Theme.dim2)) }
+        if let n = c[.info], n > 0 { out.append(("信息", n, Theme.dim2)) }
+        if let n = c[.skipped], n > 0 { out.append(("跳过", n, Theme.dim2)) }
+        if let n = c[.pending], n > 0 { out.append(("待检", n, Theme.dim2)) }
+        return out
+    }
+
+    private var statChips: some View {
+        let counts = statCounts
+        return HStack(spacing: 6) {
+            if counts.isEmpty {
+                Text("—").font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+            } else {
+                ForEach(Array(counts.enumerated()), id: \.offset) { _, entry in
+                    Text("\(entry.1) \(entry.0)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(entry.2)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(entry.2.opacity(0.14)))
+                        .overlay(Capsule().strokeBorder(entry.2.opacity(0.28), lineWidth: 0.8))
+                }
+            }
+        }
     }
 
     private var ring: some View {
@@ -313,13 +355,6 @@ struct HealthCheckView: View {
         }
     }
 
-    private func stateText(_ s: CheckState) -> String? {
-        switch s {
-        case .notEnabled: return "未启用"
-        case .notApplicable: return "不适用"
-        default: return nil
-        }
-    }
 
     private struct CheckRow: View {
         let item: CheckItem
@@ -330,7 +365,7 @@ struct HealthCheckView: View {
                 HStack(spacing: 8) {
                     StateDot(state: item.state)
                     Text(item.name)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(item.state == .fail ? Theme.txt : Theme.dim)
                     if let t = hcStateText(item.state) {
                         Text(t).font(.system(size: 10)).foregroundStyle(Theme.dim2)
@@ -359,10 +394,10 @@ struct HealthCheckView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .skyMSInnerPanel(radius: 10)
+                        .skyMSInnerPanel(radius: Tile.panelRadius)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 5)
         }
 
         private func toggle() {
@@ -382,8 +417,8 @@ struct HealthCheckView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .skyMSInnerPanel(radius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
+        .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
             .strokeBorder(tint.opacity(0.25), lineWidth: 0.8))
     }
 
@@ -395,8 +430,11 @@ struct HealthCheckView: View {
                 if let d = card.deviceInfo {
                     deviceBar(d, tint: Theme.blue)
                 }
-                ForEach(card.items) { item in
+                ForEach(Array(card.items.enumerated()), id: \.element.id) { idx, item in
                     CheckRow(item: item, expanded: $expanded)
+                    if idx < card.items.count - 1 {
+                        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                    }
                 }
             }
         }
@@ -411,8 +449,12 @@ struct HealthCheckView: View {
                     deviceBar(d, tint: Theme.green)
                 }
                 // GPU 前提是引擎内部判定项（设备条已展示 GPU 身份），不在卡上显示
-                ForEach(card.items.filter { $0.id != "nvdec.gpu" }) { item in
+                let rows = card.items.filter { $0.id != "nvdec.gpu" }
+                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, item in
                     CheckRow(item: item, expanded: $expanded)
+                    if idx < rows.count - 1 {
+                        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                    }
                 }
             }
         }
@@ -505,7 +547,8 @@ struct HealthCheckView: View {
             Text(value)
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.txt)
-                .lineLimit(1)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
             // 明细在当前块内展开（2026-12-11 用户定：不是全堆在卡片最下方）
             if isExpanded {
@@ -518,10 +561,10 @@ struct HealthCheckView: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(10)
+        .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .skyMSInnerPanel(radius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
+        .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
             .strokeBorder(isExpanded ? SkyCCMTheme.accent.opacity(0.45) : .clear, lineWidth: 0.8))
         .contentShape(Rectangle())
         .onTapGesture {
@@ -532,21 +575,282 @@ struct HealthCheckView: View {
         }
     }
 
-    // MARK: 无线生态卡（两列信息格，点格子展开明细）
+    // MARK: 无线生态卡（Next：结构化链路摘要 + 统一对齐的 2×2 状态格）
+
+    private struct WFMetric { let caption: String; let value: String; let tint: Color? }
+
+    private func wfStateColor(_ state: CheckState) -> Color {
+        switch state {
+        case .pass: return Theme.green
+        case .fail: return Theme.red
+        case .notEnabled: return Theme.amber
+        case .info: return Theme.cyan
+        default: return Theme.dim2
+        }
+    }
+
+    private func wfValueText(_ item: CheckItem?) -> String {
+        guard let item, item.state != .pending else { return "等待体检" }
+        return firstLine(item.detail, fallback: "—")
+    }
+
+    /// 把引擎的链路摘要（Status/PHY Mode/Channel/Transmit Rate 用 · 连接）拆成等宽指标，
+    /// 原摘要只放在 `.help` 与展开明细里；解析不到就退回整句状态，不让布局失衡。
+    private func parseWFLink(_ item: CheckItem?) -> [WFMetric] {
+        guard let item, item.state != .pending else {
+            return [
+                WFMetric(caption: "状态", value: "待检", tint: Theme.dim2),
+                WFMetric(caption: "PHY 模式", value: "—", tint: Theme.dim2),
+                WFMetric(caption: "信道", value: "—", tint: Theme.dim2),
+                WFMetric(caption: "频段", value: "—", tint: Theme.dim2),
+                WFMetric(caption: "速率", value: "—", tint: Theme.dim2),
+            ]
+        }
+        let line = firstLine(item.detail, fallback: "—")
+        var status = "—", phy = "—", channel = "—", band = "—", rate = "—"
+        var parsed = false
+        for seg in line.components(separatedBy: " · ") {
+            guard let r = seg.range(of: ":") else { continue }
+            let k = seg[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+            var v = seg[r.upperBound...].trimmingCharacters(in: .whitespaces)
+            switch k {
+            case "Status":
+                parsed = true
+                if v == "Connected" { v = "已连接" }
+                else if v.contains("Not Associated") { v = "未连接" }
+                status = v
+            case "PHY Mode":
+                parsed = true; phy = v
+            case "Channel":
+                parsed = true
+                if let lp = v.firstIndex(of: "("), let rp = v.lastIndex(of: ")"), lp < rp {
+                    channel = String(v[..<lp]).trimmingCharacters(in: .whitespaces)
+                    band = String(v[v.index(after: lp)..<rp])
+                        .replacingOccurrences(of: ",", with: " ·")
+                        .replacingOccurrences(of: "  ", with: " ")
+                        .trimmingCharacters(in: .whitespaces)
+                } else {
+                    channel = v
+                }
+            case "Transmit Rate":
+                parsed = true; rate = v
+                if Double(v) != nil { rate += " Mbps" }
+            default:
+                break
+            }
+        }
+        if !parsed { status = line }
+        let statusTint: Color = (status == "已连接" || status == "Connected") ? Theme.green : Theme.dim
+        return [
+            WFMetric(caption: "状态", value: status, tint: statusTint),
+            WFMetric(caption: "PHY 模式", value: phy, tint: nil),
+            WFMetric(caption: "信道", value: channel, tint: nil),
+            WFMetric(caption: "频段", value: band, tint: nil),
+            WFMetric(caption: "速率", value: rate, tint: nil),
+        ]
+    }
+
+    private func wfMetricCell(_ m: WFMetric) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(m.caption)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
+            Text(m.value)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(m.tint ?? Theme.txt)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func toggleWFItem(_ id: String) {
+        withAnimation(.easeOut(duration: 0.15)) {
+            if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        }
+    }
+
+    /// Wi-Fi 链路：整条全宽的摘要条，5 个等宽指标基线对齐，不再挤在半个 tile 里换行。
+    private func wirelessLinkHero(_ it: CheckItem?) -> some View {
+        let state = it?.state ?? .pending
+        let hasDetail = !(it?.detail.isEmpty ?? true) && !detailRemainder(it?.detail ?? "").isEmpty
+        let isExpanded = hasDetail && expanded.contains("wf.link")
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.cyan.opacity(0.16))
+                    Image(systemName: "wifi")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.cyan)
+                }.frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(it?.name ?? "Wi-Fi 链路")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                    Text(state == .pending ? "等待体检" : "实时链路摘要")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                }
+                Spacer(minLength: 4)
+                if hasDetail {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+            }
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(Array(parseWFLink(it).enumerated()), id: \.offset) { i, m in
+                    if i > 0 {
+                        Rectangle().fill(Color.primary.opacity(0.09))
+                            .frame(width: 1, height: 27)
+                            .padding(.horizontal, 9)
+                    }
+                    wfMetricCell(m)
+                }
+            }
+            .padding(.top, 2)
+            if isExpanded {
+                Text(detailRemainder(it?.detail ?? ""))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
+        .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
+            .strokeBorder(isExpanded ? SkyCCMTheme.accent.opacity(0.45) : .clear, lineWidth: 0.8))
+        .contentShape(Rectangle())
+        .onTapGesture { guard hasDetail else { return }; toggleWFItem("wf.link") }
+        .help(it?.detail ?? "")
+    }
+
+    /// Wi-Fi 驱动在位：全宽单行条（与 2×2 状态格同一套图标/内距）。
+    private func wirelessDriverRow(_ it: CheckItem?) -> some View {
+        let state = it?.state ?? .pending
+        let hasDetail = !(it?.detail.isEmpty ?? true) && !detailRemainder(it?.detail ?? "").isEmpty
+        let isExpanded = hasDetail && expanded.contains(it?.id ?? "wf.driver")
+        let tint = wfStateColor(state)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.16))
+                    Image(systemName: "wifi")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tint)
+                }.frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(it?.name ?? "Wi-Fi 驱动在位")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                    Text(wfValueText(it))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(state == .pending ? Theme.dim2 : Theme.txt)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if hasDetail {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+            }
+            if isExpanded {
+                Text(detailRemainder(it?.detail ?? ""))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
+        .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
+            .strokeBorder(isExpanded ? SkyCCMTheme.accent.opacity(0.45) : .clear, lineWidth: 0.8))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard hasDetail else { return }
+            toggleWFItem(it?.id ?? "wf.driver")
+        }
+    }
+
+    /// 统一尺寸的状态格：图标、标题、摘要起始位置与行高全部固定，四格 2×2 严格对齐。
+    private func wirelessStatTile(_ it: CheckItem?, icon: String) -> some View {
+        let state = it?.state ?? .pending
+        let id = it?.id ?? ""
+        let hasDetail = !(it?.detail.isEmpty ?? true) && !detailRemainder(it?.detail ?? "").isEmpty
+        let isExpanded = hasDetail && expanded.contains(id)
+        let tint = wfStateColor(state)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                IconGlyph(icon: icon, tint: tint, size: 26, strength: 0.14)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(it?.name ?? "")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.dim2)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if hasDetail {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(Theme.dim2)
+                        }
+                    }
+                    Text(wfValueText(it))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(state == .pending ? Theme.dim2 : Theme.txt)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if isExpanded {
+                Text(detailRemainder(it?.detail ?? ""))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+        .tileShell(v: 9)
+        .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
+            .strokeBorder(isExpanded ? SkyCCMTheme.accent.opacity(0.45) : .clear, lineWidth: 0.8))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard hasDetail else { return }
+            toggleWFItem(id)
+        }
+    }
 
     private var wirelessCard: some View {
         cardShell("wireless") { card in
+            let link = item(card, "wf.link")
+            let driver = item(card, "wf.driver")
+            let bt = item(card, "bt.fw")
+            let awdl = item(card, "wf.awdl")
+            let airdrop = item(card, "wf.airdrop")
+            let handoff = item(card, "handoff.preq")
             VStack(alignment: .leading, spacing: 8) {
                 if let d = card.deviceInfo {
                     deviceBar(d, tint: Theme.cyan)
                 }
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], spacing: 8) {
-                    ForEach(card.items) { it in
-                        tile(id: it.id, label: it.name,
-                             value: firstLine(it.detail, fallback: "—"),
-                             // 引擎约定：detail 首行是格子摘要，展开显首行之后的部分
-                             detail: detailRemainder(it.detail), item: it)
-                    }
+                wirelessLinkHero(link)
+                wirelessDriverRow(driver)
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading),
+                                    GridItem(.flexible(), alignment: .topLeading)], spacing: 8) {
+                    wirelessStatTile(bt, icon: "wave.3.right")
+                    wirelessStatTile(awdl, icon: "antenna.radiowaves.left.and.right")
+                    wirelessStatTile(airdrop, icon: "square.and.arrow.up")
+                    wirelessStatTile(handoff, icon: "link")
                 }
             }
         }
@@ -572,12 +876,22 @@ struct HealthCheckView: View {
     private func cardShell<Content: View>(_ id: String,
                                           @ViewBuilder content: (CheckCard) -> Content) -> some View {
         if let card = engine.cards.first(where: { $0.id == id }) {
-            Card(title: card.title, badge: { gpuBadge(card) }, trailing: {
+            Card(title: card.title, icon: cardSymbol(id).0, tint: cardSymbol(id).1, contentPadding: 12, badge: { gpuBadge(card) }, trailing: {
                 // 2026-12-11 用户定：胶囊旁的副标题小字不要，只留聚合态胶囊
                 aggregateCapsule(card)
             }) {
                 content(card)
             }
+        }
+    }
+
+    private func cardSymbol(_ id: String) -> (String, Color) {
+        switch id {
+        case "nativevt": return ("display", Theme.blue)
+        case "nvdec": return ("play.rectangle.fill", Theme.green)
+        case "cuda": return ("cpu", Theme.cyan)
+        case "wireless": return ("wifi", Theme.cyan)
+        default: return ("shippingbox.fill", SkyCCMTheme.accent)
         }
     }
 
@@ -620,17 +934,14 @@ struct HealthCheckView: View {
     // MARK: 底栏
 
     private var footer: some View {
-        HStack(spacing: 14) {
-            let (p, all) = scored()
-            Text("本轮统计：\(all == 0 ? "—" : "\(p)/\(all) 项计分通过")")
-            Text("·")
-            Text("全部检测用户域零提权（无 sudo / 无内核操作）")
-            Text("·")
+        let (p, all) = scored()
+        return VStack(alignment: .leading, spacing: 3) {
+            Text("本轮统计：\(all == 0 ? "—" : "\(p)/\(all) 项计分通过") · 全部检测用户域零提权（无 sudo / 无内核操作）")
             Text("v1：能力 / 会话级检测；实解往返与深测在 v2")
-            Spacer(minLength: 0)
         }
         .font(.system(size: 10))
         .foregroundStyle(Theme.dim2)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 报告导出
