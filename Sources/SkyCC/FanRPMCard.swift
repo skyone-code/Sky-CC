@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 风扇卡片：两路全宽风扇行（圆环 + 实时转速 / 占空比），右侧大号数据右对齐。
 struct FanRPMCard: View {
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     var body: some View {
         let avail = BackendService.bool(store.fan, "available") ?? false

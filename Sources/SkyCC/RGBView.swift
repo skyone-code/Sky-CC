@@ -16,7 +16,7 @@ import SwiftUI
 
 struct RGBView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     /// 逐键矩阵规格（与芯片一致：6 行 × 21 列 = 126 个位置）
     private static let keyRows = 6

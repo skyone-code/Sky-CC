@@ -170,8 +170,9 @@ enum NvidiaUpdate {
             let v = s.trimmingCharacters(in: .whitespacesAndNewlines)
             if looksLikeVersion(v) { return v }
         }
-        // 3) 已加载的 kext（kmutil showloaded，普通用户可跑）
-        for line in kextList.split(separator: "\n") where line.contains("com.nullmoth.NVRM") {
+        // 3) 已加载的 kext（仅用已有缓存 —— 这里可能在主线程/视图初始化里被调用，
+        //    绝不能在缓存为空时同步起 `kmutil showloaded` 把主线程卡几百毫秒）
+        for line in (_kextListCache ?? "").split(separator: "\n") where line.contains("com.nullmoth.NVRM") {
             if let open = line.firstIndex(of: "("), let close = line.firstIndex(of: ")"),
                open < close {
                 let v = String(line[line.index(after: open)..<close])

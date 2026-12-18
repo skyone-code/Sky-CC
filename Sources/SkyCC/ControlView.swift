@@ -22,7 +22,7 @@ import AppKit
 ///   「性能」，进页面就凭空写一次 EC。分段的 selection 全部换成自定义 Binding。
 struct ControlView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     // 散热模式：1 性能 / 2 标准 / 3 安静（EC 0x7AB 低半字节）
     @State private var thermal: String = "2"

@@ -338,7 +338,7 @@ struct SkyCCEntry {
 struct SkyCCApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var backend = BackendService.shared
-    @StateObject private var store = MonitorStore.shared
+    @State private var store = MonitorStore.shared
     // 皮肤中心（2026-11-15）：页面背景更换，设置页改配色/图片后全页面即时跟随
     @StateObject private var skin = SkinCenter.shared
 
@@ -360,10 +360,10 @@ struct SkyCCApp: App {
         MenuBarExtra {
             MenuBarView()
                 .environmentObject(backend)
-                .environmentObject(store)
+                .environment(store)
         } label: {
+            // MenuBarLabel 只订阅 ConnectionFlag，不需要注入 MonitorStore
             MenuBarLabel()
-                .environmentObject(store)
         }
         // window 风格：面板是独立小窗口，SwiftUI 控件原生渲染。
         // 默认 .menu 风格把控件强行压成 NSMenuItem——Slider 缩成一截、
@@ -390,7 +390,7 @@ struct SkyCCApp: App {
         Window("Sky CC", id: "main") {
             RootView()
                 .environmentObject(backend)
-                .environmentObject(store)
+                .environment(store)
                 .environmentObject(skin)
                 .frame(minWidth: 1020, minHeight: 660)
                 .onAppear {
@@ -576,7 +576,7 @@ struct MenuSegmented<T: Hashable>: View {
 // 「系统功耗设置」（原「整机性能档」，三档按钮；2.7.10 按原厂 Windows 术语改名）。
 struct MenuBarView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
     @Environment(\.openWindow) private var openWindow
 
     // 2.7.10：与原厂术语对齐 —— 散热模式 1 性能 / 2 标准 / 3 安静，基准模式独立开关
@@ -950,11 +950,11 @@ struct RootView: View {
     private func route(to p: Page) {
         guard p != (page) else { return }
         SwitchTrace.begin(p.rawValue)
+        // 2026-12-19 性能：原来分两拍（先 page 侧栏翻色、下一拍再 detailPage 换页），
+        // 一次点击要跑两轮 SwiftUI 更新 + 两轮布局；现在同一笔事务里一起改，
+        // SwiftUI 会合并成一次更新，切页更跟手。
         page = p
-        DispatchQueue.main.async {
-            guard page == p else { return }
-            detailPage = p
-        }
+        detailPage = p
     }
 
     var body: some View {
@@ -1139,6 +1139,7 @@ private struct SidebarPanel: View {
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+                    .animation(.easeInOut(duration: 0.12), value: selected)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -1152,7 +1153,8 @@ private struct SidebarPanel: View {
         .accessibilityLabel(Text(p.title))
         .accessibilityHint(Text(p.subtitle))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .animation(.easeInOut(duration: 0.15), value: selected)
+        // 2026-12-19 性能：原来 .animation 挂在整行上，选中态变化会把整行（含
+        // 文字字重、图标、阴影）都拉进动画事务；现在只让选中胶囊底色做淡入淡出。
     }
 
     /// 侧边栏顶部：横版 lockup（2026-11-18 定稿：再放大 + 去掉版本号）

@@ -85,7 +85,7 @@ struct MiscToggleRow: View {
 
 struct SystemTweakSection: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
     @Environment(\.hideCardSubs) private var hideCardSubs
 
     // 系统调整（原厂 FastSwitch 页）：Win 键锁定 + Fn 锁（用户要求删 OSD / 安静模式 / 保持唤醒）

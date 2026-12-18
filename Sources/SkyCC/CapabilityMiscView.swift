@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 ///   独立成卡放到「设备控制」页、散热模式上方 —— 本页不再含显卡内容。）
 struct MiscView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
     // 皮肤（2026-11-15）：页面背景更换（预设配色 / 自定义图片）
     @EnvironmentObject private var skin: SkinCenter
     @Environment(\.hideCardSubs) private var hideCardSubs

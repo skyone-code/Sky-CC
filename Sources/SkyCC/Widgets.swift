@@ -248,10 +248,16 @@ struct StatusPill: View {
 ///
 /// 组包耗时是这一版特意露出来的：1 秒轮询下它稳定在 40–60ms，
 /// 一旦哪天涨到几百毫秒，一眼就能看出是后端退化了而不是界面卡。
+/// 页头右上角「实时 · N ms · HH:mm」胶囊。
+/// 2026-12-19 性能：自己从环境读 MonitorStore（@Observable 逐属性追踪），
+/// 调用方 body 不再读 connected/updatedAt/snapshotMs —— 每拍更新时
+/// 只有这颗胶囊重算，整页 body 不跟着重建。
 struct LiveBadge: View {
-    var connected: Bool
-    var updatedAt: Date?
-    var ms: Int
+    @Environment(MonitorStore.self) private var store
+
+    private var connected: Bool { store.connected }
+    private var updatedAt: Date? { store.updatedAt }
+    private var ms: Int { store.snapshotMs }
 
     private var dotColor: Color { connected ? Theme.green : Theme.red }
 

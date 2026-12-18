@@ -77,7 +77,7 @@ private enum Lapqc71Variant {
 // MARK: - 性能页顶部的 hero 条（原概览页 hero 的精简版）
 
 struct MonitorHeroBar: View {
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     var body: some View {
         // 2026-12-18：hero 条始终单行（用户要求最窄宽度也不折成两行）。
@@ -240,7 +240,7 @@ struct MonitorHeroBar: View {
 // MARK: - 设备身份两卡（概览页顶部）
 
 struct SystemIdentitySection: View {
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     /// system_profiler 一次性探测（序列号 / 内存条），nil = 还没读到
     @State private var serial: String?
@@ -523,7 +523,7 @@ struct SystemIdentitySection: View {
 // MARK: - 系统与启动参数（原身份区第三卡，2026-11-14 用户要求迁去「设置」页底部）
 
 struct BootArgsCard: View {
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     var body: some View {
         Card(title: "系统与启动参数", icon: "terminal.fill", tint: Theme.cyan,

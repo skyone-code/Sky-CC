@@ -15,7 +15,7 @@ import AppKit
 
 struct AllDataView: View {
 
-    @EnvironmentObject private var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     @State private var query = ""
     @State private var showRawJSON = false

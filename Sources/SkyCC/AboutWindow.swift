@@ -9,7 +9,7 @@ import AppKit
 // CommandGroup(replacing: .appInfo) 接入（见 SkyCCApp.commands）。
 
 struct AboutView: View {
-    @ObservedObject private var store = MonitorStore.shared
+    private let store = MonitorStore.shared
     @ObservedObject private var updater = AppUpdater.shared
 
     private static let logo: NSImage? =

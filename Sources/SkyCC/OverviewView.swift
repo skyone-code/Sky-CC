@@ -19,7 +19,7 @@ import SwiftUI
 
 struct OverviewView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     var body: some View {
         ScrollView {
@@ -36,9 +36,7 @@ struct OverviewView: View {
             .padding(16)
         }
         .pageToolbarHeader(title: "设备概览", sub: "设备 · 存储", icon: "gauge") {
-            LiveBadge(connected: store.connected,
-                      updatedAt: store.updatedAt,
-                      ms: store.snapshotMs)
+            LiveBadge()
         }
 
         .onAppear {

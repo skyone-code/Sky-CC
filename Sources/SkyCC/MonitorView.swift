@@ -40,7 +40,7 @@ struct HistoryCurve: View {
 
 struct MonitorView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
 
     /// 网络卡「全部接口」浮层开关（不改变卡片高度）
     @State private var showAllInterfaces = false
@@ -81,9 +81,7 @@ struct MonitorView: View {
             .padding(16)
         }
         .pageToolbarHeader(title: "性能监测", sub: "每 1 秒刷新 · 一次快照取全", icon: "waveform.path.ecg") {
-            LiveBadge(connected: store.connected,
-                      updatedAt: store.updatedAt,
-                      ms: store.snapshotMs)
+            LiveBadge()
         }
 
         .onAppear {

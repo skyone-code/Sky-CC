@@ -146,7 +146,7 @@ struct FanCurveGraph: View {
 /// mode=curve 激活。曲线运行中改草稿时控制器继续按旧配置跑，确认后切换。
 struct FanCurveView: View {
     @EnvironmentObject var backend: BackendService
-    @EnvironmentObject var store: MonitorStore
+    @Environment(MonitorStore.self) var store
     /// 本地草稿：进入页面时从磁盘上的运行配置拷贝，所有编辑只改它
     @State private var draft: FanCurveConfig = FanCurveStore.load() ?? .default
     /// 草稿相对运行配置有未应用改动

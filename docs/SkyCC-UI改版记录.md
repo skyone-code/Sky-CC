@@ -457,3 +457,23 @@
   `runNetworkChecks()` 补三个 `ComponentReleaseStore.fetchLatest`（共用失败标记，24h 节流 / 失败 2h 重试）。
 - `DriversView.swift`：`checkComponentNow()` 完成回调刷 `refreshComponents()`；驱动/网卡/三组件安装成功 `onChange` 里同步刷新对应徽标。
 - 验证：build34 `BUILD_EXIT=0`；启动后概览页截图侧边栏「驱动组件」已显示琥珀色「有更新」胶囊（当前 userland 有更新）。
+
+## 2.30 build35 — 性能专项（A/B/C/D）：@Observable 细粒度 + 清主线程阻塞 + 合并切页事务
+
+用户反馈改版后「切换标签页还是有点卡」。`top`/`sample` 实测：静置 idle CPU 约 9~13%，热点在 SwiftUI AttributeGraph 刷 body + AppKit 重排。四项一起落地：
+
+- **A. MonitorStore：ObservableObject → @Observable（Observation 逐属性追踪）**
+  - 删掉全部 `@Published`；任意字段赋值不再 objectWillChange 广播全页——只让真正读了该属性的视图 body 重算。
+  - 全部视图从 `@EnvironmentObject var store: MonitorStore` 统一改成 `@Environment(MonitorStore.self) var store`；`SkyCCApp` 用 `@State private var store = MonitorStore.shared` + `.environment(store)`；`MenuBarExtra` 同上；`MenuBarLabel` 上多余的 store 注入删除（它只订阅 ConnectionFlag）。
+  - `AboutWindow` / `MenuBarStatusView` 的 `@ObservedObject private var store` → `private let store = MonitorStore.shared`（Observation 照常追踪 body 内读取）。
+  - `LiveBadge` 改成自己从环境读 `connected/updatedAt/snapshotMs`（不再由页面 body 传参读值）；概览 `LiveBadge()`、性能 `LiveBadge()`。每拍 updatedAt/snapshotMs 变化只重算这颗胶囊，不再牵动整页。
+- **B. 静态页去整对象订阅**：随 A 自动解决——灯效/控制/设置/体检/全数据/状态栏只追踪自己读到的属性。
+- **C. 清主线程同步阻塞**
+  - 驱动页 `DriversView`：`nvidiaState/nvidiaRelease` 初始值改为静态快照（`lastNvidiaState/lastNvidiaRelease` 只读一次缓存），`refresh()` 把 NVIDIA/网卡/三组件共 6 项 `stateFromCache` 全部挪进一个 `Task.detached` 一次读完再回主线程回填；`refreshNvidia/refreshNetwork/refreshComponent` 全部后台化；检查/安装/卸载成功回调都改走这三个 helper（不再在主线程 `stateFromCache`）。
+  - `NvidiaUpdate.installedVersion()` 第 3 步兜底不再主动起 `kmutil showloaded`（只用已有 `_kextListCache`）——之前未装驱动/无缓存时点驱动页会在主线程同步跑 `kmutil`（本机 0.4s+）。`components()`/`kextList` 仍由体检中心后台任务按需触发。
+- **D. 切页与侧栏动画**
+  - `RootView.route(to:)`：合并两拍事务（原来先 `page` 再下一拍 `detailPage`，一次点击两轮 SwiftUI 更新 + 两轮布局）→ 同一事务里一起改，SwiftUI 合并为一次更新。
+  - `SidebarPanel.navRow`：`.animation(.easeInOut)` 从整行收窄到选中胶囊底色（0.12s），不再把整行字重/图标/阴影拉进动画事务。
+
+### 验证
+`swiftc -typecheck` 0 error；`build-swift.sh` → BUILD_EXIT=0，DMG 校验通过（build35）。实机：各页切页渲染正常（概览/性能/体检/状态栏/控制/灯效/驱动/设置），驱动页版本/更新状态回填无闪动；`top` 静置 CPU：概览页 ~2%（原 9~13%）、设置页 ~0%（原 9~13%）。

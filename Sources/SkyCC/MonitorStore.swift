@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Observation
 
 /// 全局轮询 Store：所有页面共享一份后端快照。
 ///
@@ -61,24 +62,34 @@ final class ConnectionFlag: ObservableObject {
     private init() {}
 }
 
+// MARK: - MonitorStore（2026-12-19 性能：ObservableObject → @Observable）
+//
+// 旧实现每个字段一个 @Published：任意一个赋值（比如每拍的 updatedAt /
+// snapshotMs / overview）都会发 objectWillChange，把所有挂 @EnvironmentObject
+// store 的页面整页标脏重算——哪怕那个页面根本没读这个字段。
+// 改成 Observation 后，SwiftUI 按「视图 body 实际读了哪些属性」逐属性追踪：
+//   · LiveBadge 只读 updatedAt / snapshotMs / connected → 只有它自己重算；
+//   · 灯效 / 控制 / 设置等页面只读自己那几块数据 → 别的字段变化不再带动它；
+//   · 不再需要 @EnvironmentObject，统一 @Environment(MonitorStore.self)。
 @MainActor
-final class MonitorStore: ObservableObject {
+@Observable
+final class MonitorStore {
     /// 单例：与 BackendService.shared 配对，app 启动即挂上轮询（不等主窗口出现）。
     static let shared = MonitorStore()
 
-    @Published var overview: [String: Any] = [:]
-    @Published var sensors: [String: Any] = [:]
-    @Published var battery: [String: Any] = [:]
-    @Published var disks: [[String: Any]] = []
-    @Published var processes: [[String: Any]] = []
-    @Published var fan: [String: Any] = [:]
-    @Published var volume: [String: Any] = [:]
-    @Published var rgb: [String: Any] = [:]
-    @Published var lightbar: [String: Any] = [:]
-    @Published var connected = false
-    @Published var updatedAt: Date?
+    var overview: [String: Any] = [:]
+    var sensors: [String: Any] = [:]
+    var battery: [String: Any] = [:]
+    var disks: [[String: Any]] = []
+    var processes: [[String: Any]] = []
+    var fan: [String: Any] = [:]
+    var volume: [String: Any] = [:]
+    var rgb: [String: Any] = [:]
+    var lightbar: [String: Any] = [:]
+    var connected = false
+    var updatedAt: Date?
     /// 后端组包耗时（毫秒），显示在监控页头部，方便一眼看出性能有没有退化
-    @Published var snapshotMs: Int = 0
+    var snapshotMs: Int = 0
     /// 快照计数：低频面（灯效）用它做分频。
     /// 2026-11-08：不再是 @Published —— 它每秒都变，却没人在界面上读它，
     /// 白白让所有订阅者重建一次视图。

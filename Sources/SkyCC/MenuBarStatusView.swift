@@ -229,7 +229,7 @@ struct MenuBarToggleTile: View {
 
 /// 硬盘分组：只让这个小视图订阅监视快照，磁盘列表变化不会把整页磁贴一起重算。
 private struct MenuBarDiskSection: View {
-    @ObservedObject private var store = MonitorStore.shared
+    private let store = MonitorStore.shared
 
     private struct DiskRow { let bsd: String; let model: String }
 

@@ -55,8 +55,14 @@ struct DriversView: View {
     @ObservedObject private var center = DriverInstallCenter.shared
 
     // NVIDIA 侧状态
-    @State private var nvidiaState: NvidiaUpdateState = NvidiaUpdate.stateFromCache()
-    @State private var nvidiaRelease: NvidiaRelease? = NvidiaUpdate.cachedRelease
+    // 2026-12-19 性能：初始值取「上次读到的快照」（静态只算一次），避免每次
+    // View struct 重建都去读盘；进入页面后 refresh() 在后台重读并回填。
+    // NvidiaUpdate.installedVersion 的兜底 kmutil 已改为只用缓存，静态初始化
+    // 本身也不会再起子进程。
+    private static var lastNvidiaState: NvidiaUpdateState = NvidiaUpdate.stateFromCache()
+    private static var lastNvidiaRelease: NvidiaRelease? = NvidiaUpdate.cachedRelease
+    @State private var nvidiaState: NvidiaUpdateState = DriversView.lastNvidiaState
+    @State private var nvidiaRelease: NvidiaRelease? = DriversView.lastNvidiaRelease
     @State private var showUninstallConfirm = false
     @State private var showLlamaUninstallConfirm = false
     @State private var showTorchUninstallConfirm = false
@@ -168,10 +174,7 @@ ScrollView {
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in
             guard case .succeeded = new else { return }
-            nvidiaState = NvidiaUpdate.stateFromCache()   // 卸载干净时它自己会给 .notInstalled
-            userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
-            llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
-            torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+            refresh()   // 后台重读状态（卸载干净时 stateFromCache 自己会给 .notInstalled）
             UpdateBadgeCenter.shared.refreshNvidia()
             UpdateBadgeCenter.shared.refreshComponents()
         }
@@ -183,19 +186,19 @@ ScrollView {
         }
         .onChange(of: userlandPhase) { _, new in
             if case .succeeded = new {
-                userlandState = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
+                refreshComponent(ComponentUpdate.userland)
                 UpdateBadgeCenter.shared.refreshComponents()
             }
         }
         .onChange(of: llamaPhase) { _, new in
             if case .succeeded = new {
-                llamaState = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
+                refreshComponent(ComponentUpdate.llama)
                 UpdateBadgeCenter.shared.refreshComponents()
             }
         }
         .onChange(of: torchPhase) { _, new in
             if case .succeeded = new {
-                torchState = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+                refreshComponent(ComponentUpdate.pytorch)
                 UpdateBadgeCenter.shared.refreshComponents()
             }
         }
@@ -239,16 +242,25 @@ ScrollView {
     }
 
     private func refresh() {
-        // 2026-12-18 性能：stateFromCache 会 stat 已安装包的 Info.plist / 读发布缓存，
-        // 四次同步读盘放在主线程里会让「点驱动页」第一帧卡一下。整批挪到后台，
-        // 读完一次性回主线程，和体检中心 refreshDriverComponents 的做法一致。
-        refreshNvidia()
-        refreshNetwork()
+        // 2026-12-19 性能：stateFromCache 会读磁盘上的 Info.plist / 版本文件 / 发布
+        // 缓存，NVIDIA 在未装驱动时还会兜底跑 `kmutil showloaded`（数百 ms）。
+        // 全部挪到后台线程一次读完，再整批回主线程赋值 —— 切到驱动页时主线程
+        // 第一帧不再被同步 IO 卡住。
         Task.detached(priority: .userInitiated) {
+            let nv = NvidiaUpdate.stateFromCache()
+            let nvRel = NvidiaUpdate.cachedRelease
+            let net = NetworkUpdate.stateFromCache()
+            let netRel = NetworkUpdate.cachedRelease()
             let ul = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
             let ll = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
             let pt = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
             await MainActor.run {
+                DriversView.lastNvidiaState = nv
+                DriversView.lastNvidiaRelease = nvRel
+                nvidiaState = nv
+                nvidiaRelease = nvRel
+                networkState = net
+                networkRelease = netRel
                 userlandState = ul
                 llamaState = ll
                 torchState = pt
@@ -259,13 +271,32 @@ ScrollView {
     }
 
     private func refreshNvidia() {
-        nvidiaState = NvidiaUpdate.stateFromCache()
-        nvidiaRelease = NvidiaUpdate.cachedRelease
+        Task.detached(priority: .userInitiated) {
+            let st = NvidiaUpdate.stateFromCache()
+            let rel = NvidiaUpdate.cachedRelease
+            await MainActor.run {
+                nvidiaState = st
+                nvidiaRelease = rel
+            }
+        }
     }
 
     private func refreshNetwork() {
-        networkState = NetworkUpdate.stateFromCache()
-        networkRelease = NetworkUpdate.cachedRelease()
+        Task.detached(priority: .userInitiated) {
+            let st = NetworkUpdate.stateFromCache()
+            let rel = NetworkUpdate.cachedRelease()
+            await MainActor.run {
+                networkState = st
+                networkRelease = rel
+            }
+        }
+    }
+
+    private func refreshComponent(_ spec: ComponentSpec) {
+        Task.detached(priority: .userInitiated) {
+            let st = ComponentUpdate.stateFromCache(spec)
+            await MainActor.run { setComponentState(spec, st) }
+        }
     }
 
     // MARK: - NVIDIA 检查/安装/卸载
@@ -276,7 +307,7 @@ ScrollView {
             switch result {
             case .success(let rel):
                 nvidiaRelease = rel
-                nvidiaState = NvidiaUpdate.stateFromCache()
+                refreshNvidia()
                 // 2026-12-13 三独立 release：组件各查各的，驱动检查不再联动组件状态
             case .failure(let error):
                 nvidiaState = .failed(installed: NvidiaUpdate.installedVersion() ?? "—",
@@ -286,7 +317,7 @@ ScrollView {
             UpdateBadgeCenter.shared.refreshNvidia()
         } onEnrich: { rel in
             nvidiaRelease = rel
-            nvidiaState = NvidiaUpdate.stateFromCache()
+            refreshNvidia()
             UpdateBadgeCenter.shared.refreshNvidia()
         }
     }
@@ -298,7 +329,7 @@ ScrollView {
         ComponentReleaseStore.fetchLatest(spec) { result in
             switch result {
             case .success:
-                self.setComponentState(spec, ComponentUpdate.stateFromCache(spec))
+                self.refreshComponent(spec)
             case .failure(let error):
                 self.setComponentState(spec, .failed(
                     installed: ComponentUpdate.installedVersion(spec) ?? "—",
@@ -319,7 +350,7 @@ ScrollView {
                 switch result {
                 case .success(let rel):
                     nvidiaRelease = rel
-                    nvidiaState = NvidiaUpdate.stateFromCache()
+                    refreshNvidia()
                     runNvidiaInstall(tag: rel.tag)
                 case .failure(let error):
                     center.nvidia.phase = .failed("获取最新版本号失败：\(error.localizedDescription)")
@@ -358,7 +389,7 @@ ScrollView {
             switch result {
             case .success(let rel):
                 networkRelease = rel
-                networkState = NetworkUpdate.stateFromCache()
+                refreshNetwork()
             case .failure(let error):
                 networkState = .failed(installed: NetworkUpdate.installedTag ?? "未记录",
                                        message: error.localizedDescription)
@@ -367,7 +398,7 @@ ScrollView {
         } onEnrich: { rel in
             // 缓存 1 分钟过期：同 tag 后台补拉的详情到了要刷新 UI（资产地址可能变了）
             networkRelease = rel
-            networkState = NetworkUpdate.stateFromCache()
+            refreshNetwork()
         }
     }
 
@@ -383,7 +414,7 @@ ScrollView {
             switch result {
             case .success(let rel):
                 networkRelease = rel
-                networkState = NetworkUpdate.stateFromCache()
+                refreshNetwork()
                 runNetworkInstall(tag: rel.tag)
             case .failure(let error):
                 center.network.phase = .idle
