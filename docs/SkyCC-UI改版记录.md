@@ -498,3 +498,12 @@
 
 ### 验证
 `swiftc -typecheck` 0 error；build37/38 均 `BUILD_EXIT=0`，DMG 校验通过；实机灯光页：展开 15 种灯效后右侧海岸灯 / AP 心跳保持自然高度、整页无滚动条、右边距一致；设置页同样无滚动条。
+
+## 2.33 build39 — 灯光页收起对齐 + 安装器三件套 Next 视觉重做
+
+- **灯光页收起态底边对齐（Layout.swift / RGBView.swift）**：`RGBRowLayout` 新增 `alignBottoms` 参数，`RGBView` 传 `alignBottoms: !effectsExpanded`；收起时左列「键盘灯效」与右列「AP 心跳」底边像素齐平，展开 15 种灯效时右列保持自然高度、不拉高、不出现滚动条。
+- **自研安装器 app（Sources/InstallerApp/InstallerApp.swift）**：整页重写为 Next 深色玻璃风（背景晕染、skyCard 圆角 18、渐变主按钮、header 应用图标 62pt + 版本/机型胶囊 + 状态胶囊、idle 四宫格 + 本次更新卡、installing 进度卡 6 步 + 日志卡、done/failed 页）。build39 已编译进 DMG，首屏实机验证正常。
+- **DMG 重设计（Tools/make_dmg_assets.swift、build-swift.sh 第 8 段）**：新增 660×420 背景生成器（深冷色底 + 蓝紫晕染 + 淡点阵 + 顶部字标 + 机型副标 + 底部胶囊提示 + 两块浅色名牌底板）；Finder 排版固定卷名 `Sky CC 安装器`、图标 104、POSIX alias 背景；「Sky CC 安装器」/「卸载 Sky CC」名牌与 Finder 标签横纵居中（像素回测：白底 118×22 / 103×22，文字边距 L/R≈21~23、T/B=5/6）。
+  - 踩坑：macOS 26 Finder 图标视图 `background picture` 只认 PNG（TIFF 不显示）；必须用 POSIX alias 而非 HFS 冒号路径；Finder 深色 DMG 中标签文字为黑色，需垫浅色名牌底板；`set position` 返回值含 +13 网格偏移，标签以图标视觉中心为轴居中对齐。
+- **卸载脚本包成 App（Tools/make_uninstall_icon.swift、templates/UninstallApp/）**：`卸载 Sky CC.app` Icon 为红橙渐变圆角方块 + 纯 NSBezierPath 手绘白色垃圾桶（inset=196，主体占比 0.616），launcher 在新 Terminal 运行原 `uninstall.command`。用户确认仅缩小卸载 App、不动安装器；本机系统图标缓存导致旧路径仍显大图标（文件本身已缩小）。
+- **pkg 外壳重做（Tools/make_installer_assets.swift）**：背景改 Next 冷色调 + 晕染 + 点阵 + 横版品牌标；welcome/conclusion/license 三页改为 Installer HTML 视图可用的极简排版（仅字体/颜色/表格/圆点列表，无 CSS 变量/flex/背景盒/圆角），紧凑无滚动条，`__VERSION__` 注入版本；重新套壳产出正式 `Sky CC-3.3.4-LAPQC71x.pkg`。踩坑：macOS Installer 的 HTML 视图不支持 CSS 变量、flex、box 背景/圆角、渐变字，会渲染成白方块/竖向蓝条/选中高亮条。

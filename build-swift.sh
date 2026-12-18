@@ -537,14 +537,20 @@ echo "==> 7.5/8 套安装器外壳（背景图 / 欢迎 / 许可 / 完成页，�
 #   · license.html                          开源组件声明（GPL-2.0 署名，必须同意）
 # 素材由 Tools/make_installer_assets.swift 生成（已提交仓库，不需要每次重生成）；
 # distribution.xml 里的 __VERSION__ 在这里替换成真实版本号。
-DISTXML="$PKGSCRIPTS/distribution.xml"
-sed "s/__VERSION__/$VERSION/g" "$BUILD/templates/installer-assets/distribution.xml" > "$DISTXML"
+# Next 视觉更新（2026-12）：resources 先复制到临时目录，把 __VERSION__ 同时
+# 注入 distribution.xml 与 welcome / conclusion 等 HTML 里，再交给 productbuild。
+rm -rf "$PKGSCRIPTS/resources"
+cp -R "$BUILD/templates/installer-assets" "$PKGSCRIPTS/resources"
+for rf in "$PKGSCRIPTS/resources"/*.html "$PKGSCRIPTS/resources"/distribution.xml; do
+  [ -f "$rf" ] && sed -i '' "s/__VERSION__/$VERSION/g" "$rf"
+done
+DISTXML="$PKGSCRIPTS/resources/distribution.xml"
 # distribution 里 pkg-ref 引用的组件包名必须与 --package-path 下的文件名一致
 [[ -f "$STAGE/SkyCC-stripped.pkg" ]] || { echo "错误：剥离后的组件包缺失" >&2; exit 1; }
 rm -f "$PKGOUT"
 productbuild --distribution "$DISTXML" \
              --package-path "$STAGE" \
-             --resources "$BUILD/templates/installer-assets" \
+             --resources "$PKGSCRIPTS/resources" \
              "$PKGOUT" > /dev/null
 
 # 终检：payload 文件数与组件包一致、app 在位、外壳里确实带了 license/背景
@@ -582,8 +588,23 @@ chmod -R a+rX,go-w "$DMGROOT/Sky CC 安装器.app"
 # 2.8.12（用户要求）：kext 与「安装散热控制.command」不再放 DMG 顶层 ——
 # kext 本体已经在 app 的 Contents/Resources/native/ 里，缺 kext 时 app 内
 # 点「立即安装」即可，用户不需要在磁盘映像里找文件。
-cp "$BUILD/templates/卸载.command" "$DMGROOT/卸载Sky CC.command"
-chmod 755 "$DMGROOT/卸载Sky CC.command"
+# Next 视觉：卸载脚本包成带品牌图标的「卸载 Sky CC.app」（Finder 里不再是白纸文档图标）
+UNINST_APP="$DMGROOT/卸载 Sky CC.app"
+mkdir -p "$UNINST_APP/Contents/MacOS" "$UNINST_APP/Contents/Resources"
+cp "$BUILD/templates/卸载.command" "$UNINST_APP/Contents/Resources/uninstall.command"
+chmod 755 "$UNINST_APP/Contents/Resources/uninstall.command"
+cp "$BUILD/templates/UninstallApp/AppIcon.icns" "$UNINST_APP/Contents/Resources/AppIcon.icns"
+chmod 644 "$UNINST_APP/Contents/Resources/AppIcon.icns"
+sed "s/__VERSION__/$VERSION/g" "$BUILD/templates/UninstallApp/Info.plist" > "$UNINST_APP/Contents/Info.plist"
+chmod 644 "$UNINST_APP/Contents/Info.plist"
+cat > "$UNINST_APP/Contents/MacOS/launcher" <<'UNINSTLAUNCH'
+#!/bin/zsh
+# 双击后在新终端窗口里运行卸载脚本
+DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
+exec /usr/bin/open -a Terminal "$DIR/uninstall.command"
+UNINSTLAUNCH
+chmod 755 "$UNINST_APP/Contents/MacOS/launcher"
+chmod -R a+rX,go-w "$UNINST_APP"
 # 2026-11-16：说明.txt 已被用户从仓库删除（网页端提交）——有就放、没有就清掉，
 # 否则 set -euo pipefail 会在 cp 这行断掉，pkg 出了 DMG 却永远是旧文件
 if [ -f "$BUILD/templates/说明.txt" ]; then
@@ -602,10 +623,93 @@ if [[ "${MC_SKIP_DMG:-0}" == "1" ]]; then
   exit 0
 fi
 
-echo "==> 8/8 打 DMG"
-hdiutil create -volname "Sky CC安装器" -srcfolder "$DMGROOT" -ov -format UDZO \
-  "$BUILD/$PKGBASE.dmg" | tail -1
-hdiutil verify "$BUILD/$PKGBASE.dmg" >/dev/null && echo "DMG 校验通过"
+echo "==> 8/8 打 DMG（Next 视觉：自定义窗口背景 / 图标布局 / 卷图标）"
+# 说明.txt 已删除；DMGROOT 已在开头清空，这里只放三样东西：
+#   安装器 app + 卸载脚本 + 隐藏的 .background/background.tiff
+DMG_VOLNAME="Sky CC 安装器"
+DMG_RW="$STAGE/SkyCC-rw.dmg"
+DMG_MNT="/Volumes/$DMG_VOLNAME"
+DMG_BG_DIR="$BUILD/templates/dmg-assets"
+DMG_LAYOUT_OK=0
+rm -f "$BUILD/$PKGBASE.dmg" "$DMG_RW"
+# 同名旧卷若还挂着，先摘掉（否则新卷会变成「Sky CC 安装器 1」导致 Finder 脚本找不到）
+if mount | grep -q "on /Volumes/$DMG_VOLNAME "; then
+  hdiutil detach "$DMG_MNT" -quiet >/dev/null 2>&1 || hdiutil detach "$DMG_MNT" -force -quiet >/dev/null 2>&1 || true
+fi
+
+if [[ -f "$DMG_BG_DIR/background.png" ]]; then
+  mkdir -p "$DMGROOT/.background"
+  cp "$DMG_BG_DIR/background.png" "$DMGROOT/.background/background.png"
+  # 2x 版同名 @2x 供 HiDPI 屏幕自动选用（实测 Finder 背景用 PNG 可靠，TIFF 不显示）
+  [[ -f "$DMG_BG_DIR/background@2x.png" ]] && cp "$DMG_BG_DIR/background@2x.png" "$DMGROOT/.background/background@2x.png"
+  # 卷图标（挂载后 Finder 显示的磁盘图标）
+  cp "$BUILD/icons/AppIcon.icns" "$DMGROOT/.VolumeIcon.icns"
+  chmod 644 "$DMGROOT/.background/"*.png "$DMGROOT/.VolumeIcon.icns"
+fi
+
+if hdiutil create -volname "$DMG_VOLNAME" -srcfolder "$DMGROOT" -ov -format UDRW \
+     "$DMG_RW" >/dev/null 2>&1; then
+  # 按卷名默认挂载到 /Volumes/<卷名>（Finder 的 disk 名 = 卷名）
+  if hdiutil attach "$DMG_RW" -nobrowse -noautoopen >/dev/null 2>&1; then
+    # 卷自定义图标标志位；清掉可能残留的窗口视图记录
+    SetFile -a C "$DMG_MNT" >/dev/null 2>&1 || true
+    rm -f "$DMG_MNT/.DS_Store"
+    if [[ -f "$DMG_BG_DIR/background.png" ]]; then
+      # Finder 窗口排版：内容区 660×420（窗口 bounds 含标题栏，故高 +28）
+      if osascript - "$DMG_VOLNAME" <<'APPLESCRIPT' >/dev/null 2>&1
+on run argv
+    set volName to item 1 of argv
+    with timeout of 25 seconds
+        tell application "Finder"
+            tell disk volName
+                open
+                set current view of container window to icon view
+                set toolbar visible of container window to false
+                set statusbar visible of container window to false
+                set the bounds of container window to {120, 120, 780, 568}
+                set vo to icon view options of container window
+                set arrangement of vo to not arranged
+                set icon size of vo to 104
+                set text size of vo to 11
+                set label position of vo to bottom
+                set background picture of vo to (POSIX file ("/Volumes/" & volName & "/.background/background.png") as alias)
+                set position of item "Sky CC 安装器.app" of container window to {330, 186}
+                set position of item "卸载 Sky CC.app" of container window to {82, 300}
+                update without registering applications
+                delay 1.2
+                close
+            end tell
+            delay 0.6
+        end tell
+    end timeout
+end run
+APPLESCRIPT
+      then
+        DMG_LAYOUT_OK=1
+      else
+        echo "    !! Finder 排版脚本执行失败，降级为未排版 DMG（不影响安装）" >&2
+      fi
+    fi
+    sync
+    hdiutil detach "$DMG_MNT" -quiet >/dev/null 2>&1 || hdiutil detach "$DMG_MNT" -force -quiet >/dev/null 2>&1 || true
+  fi
+  if hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$BUILD/$PKGBASE.dmg" >/dev/null 2>&1; then
+    rm -f "$DMG_RW"
+    if [[ "$DMG_LAYOUT_OK" == "1" ]]; then
+      echo "    DMG 窗口排版已写入（背景 / 图标位置 / 卷图标）"
+    fi
+  else
+    echo "    !! UDZO 转换失败，回退为直接打包" >&2
+    rm -f "$DMG_RW"
+    hdiutil create -volname "$DMG_VOLNAME" -srcfolder "$DMGROOT" -ov -format UDZO \
+      "$BUILD/$PKGBASE.dmg" | tail -1
+  fi
+else
+  echo "    !! 可写 DMG 创建失败，回退为直接打包" >&2
+  hdiutil create -volname "$DMG_VOLNAME" -srcfolder "$DMGROOT" -ov -format UDZO \
+    "$BUILD/$PKGBASE.dmg" | tail -1
+fi
+hdiutil verify "$BUILD/$PKGBASE.dmg" >/dev/null 2>&1 && echo "DMG 校验通过"
 
 echo
 echo "完成：$BUILD/$PKGBASE.dmg（自研安装器 app）"

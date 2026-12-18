@@ -1,21 +1,112 @@
-<html>
-<head><meta charset="utf-8">
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>欢迎安装 Sky CC</title>
 <style>
-    body { font-family: -apple-system, "PingFang SC", sans-serif;
-           font-size: 13px; margin: 0; padding: 0; }
-    h1   { font-size: 22px; font-weight: 700; margin: 0 0 18px 0; }
-</style></head>
-<body>
-<h1>欢迎使用「Sky CC」安装器</h1>
-<p style="margin:2px 0 0 0">Intel® NUC 9 Extreme Laptop Kit 控制中心</p>
-<p style="margin:14px 0 0 0"></p>
-<p style="margin:2px 0 0 0">本安装器将把 Sky CC 安装到「应用程序」文件夹，并配置所需的</p>
-<p style="margin:2px 0 0 0">后台组件（EC 内核扩展 SkyCCEC.kext、风扇守护进程与 GPU 路由库）。</p>
-<p style="margin:14px 0 0 0"></p>
-<p style="margin:2px 0 0 0">升级用户无需先卸载旧版：安装器会自动清理旧版本遗留的内核扩展、</p>
-<p style="margin:2px 0 0 0">后台守护与登录项，风扇曲线等个人设置会原样保留。</p>
-<p style="margin:14px 0 0 0"></p>
-<p style="margin:4px 0 0 0; font-weight:600">安装过程需要输入管理员密码。</p>
+    body {
+        font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+        font-size: 12.5px;
+        line-height: 1.6;
+        margin: 0;
+        padding: 0;
+    }
+    .eyebrow {
+        color: #3d7bf5;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        margin-bottom: 3px;
+    }
+    h1 {
+        font-size: 23px;
+        font-weight: 700;
+        margin: 0 0 4px 0;
+    }
+    .accent { color: #3d7bf5; }
+    .lead {
+        margin: 0 0 11px 0;
+        color: #808b9c;
+        font-size: 12px;
+    }
+    table.feature { border-collapse: collapse; margin: 0 0 6px 0; }
+    td.dot {
+        color: #3d7bf5;
+        font-size: 10px;
+        padding: 3px 9px 0 0;
+        vertical-align: top;
+    }
+    .feature b {
+        display: block;
+        font-size: 12.5px;
+        font-weight: 600;
+        line-height: 1.4;
+    }
+    .feature .sub {
+        display: block;
+        color: #8a94a6;
+        font-size: 11.5px;
+        line-height: 1.45;
+    }
+    .note {
+        margin: 10px 0 0 0;
+        color: #c07a00;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .doneBadge {
+        color: #3d7bf5;
+        font-size: 30px;
+        font-weight: 700;
+        line-height: 1.1;
+        margin-bottom: 2px;
+    }
+    .thanks {
+        margin: 10px 0 0 0;
+        color: #3d7bf5;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .license h1 { font-size: 20px; margin-bottom: 8px; }
+    .license h2 {
+        color: #3d7bf5;
+        font-size: 13.5px;
+        font-weight: 600;
+        margin: 13px 0 4px 0;
+    }
+    .license p { margin: 5px 0; }
+    .license a { color: #3d7bf5; text-decoration: none; }
+    .license .mono {
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 11.5px;
+        color: #3d7bf5;
+    }
+</style>
+</head>
+<body class="">
+<div class="eyebrow">SKY CC · __VERSION__</div>
+<h1>欢迎安装 <span class="accent">Sky CC</span></h1>
+<p class="lead">Intel® NUC 9 Extreme Laptop Kit 控制中心</p>
 
+<table class="feature" width="100%">
+  <tr>
+    <td class="dot">●</td>
+    <td><b>安装到「应用程序」</b><span class="sub">自动替换旧版本，无需手动卸载</span></td>
+  </tr>
+</table>
+<table class="feature" width="100%">
+  <tr>
+    <td class="dot">●</td>
+    <td><b>配置后台组件</b><span class="sub">EC 内核扩展、风扇守护进程与 GPU 路由库</span></td>
+  </tr>
+</table>
+<table class="feature" width="100%">
+  <tr>
+    <td class="dot">●</td>
+    <td><b>保留个人设置</b><span class="sub">风扇曲线、灯效与软件记忆原样保留</span></td>
+  </tr>
+</table>
+
+<p class="note">🔒 安装过程需要输入一次管理员密码。</p>
 </body>
 </html>

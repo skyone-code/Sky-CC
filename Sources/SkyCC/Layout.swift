@@ -52,6 +52,9 @@ struct RGBRowLayout: Layout {
     /// 改成按比例分配（默认左右等宽），卡片宽度随页面宽度自适应。
     var trailingFraction: CGFloat = 0.5
     var spacing: CGFloat = 10
+    /// 2026-12-19 用户反馈：收起态左右两列底边要对齐（取两列较大高度同时提给两列），
+    /// 展开灯效列表时则各列保持自然高度，避免把右列（海岸灯 / AP 心跳）一起撑高。
+    var alignBottoms: Bool = true
 
     private func widths(for total: CGFloat) -> (left: CGFloat, right: CGFloat) {
         let usable = max(0, total - spacing)
@@ -81,17 +84,17 @@ struct RGBRowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
         let split = widths(for: bounds.width)
-        // 2026-12-19 修复：原来把 max(leftH, rightH) 同时提给左右两列，左列「键盘灯效」
-        // 点「展开全部」变高后，右列的 海岸灯 / AP 心跳 卡片也被按这个高度撑开（卡片
-        // 内部 Spacer 跟着分空间），看起来像整页都被拉高。改为各列只拿自己的自然高，
-        // 容器总高仍是两者最大值（底部留空、不再拉伸兄弟卡）。
+        // 2026-12-19：收起态两列取公共最大高度（底边对齐）；展开态各列只拿自己的
+        // 自然高度，左列变高不再把右列卡片一起撑开。
         let leftH = subviews[0].sizeThatFits(
             ProposedViewSize(width: split.left, height: nil)).height
         let rightH = subviews[1].sizeThatFits(
             ProposedViewSize(width: split.right, height: nil)).height
+        let hL = alignBottoms ? max(leftH, rightH) : leftH
+        let hR = alignBottoms ? max(leftH, rightH) : rightH
         subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
-                          proposal: ProposedViewSize(width: split.left, height: leftH))
+                          proposal: ProposedViewSize(width: split.left, height: hL))
         subviews[1].place(at: CGPoint(x: bounds.maxX - split.right, y: bounds.minY),
-                          proposal: ProposedViewSize(width: split.right, height: rightH))
+                          proposal: ProposedViewSize(width: split.right, height: hR))
     }
 }

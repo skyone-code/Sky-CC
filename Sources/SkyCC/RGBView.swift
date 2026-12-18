@@ -211,7 +211,7 @@ struct RGBView: View {
                         // 直接量自然高，无状态、无回路；2026-11-18 三次修正：量高
                         // 改按实际摆放宽（LazyVGrid 在 unspecified 宽下会量出
                         // 一列竖排的离谱高值，展开灯效列表后卡内空一大块）。
-                        RGBRowLayout(trailingFraction: 0.5, spacing: 10) {
+                        RGBRowLayout(trailingFraction: 0.5, spacing: 10, alignBottoms: !effectsExpanded) {
                             effectCard
                             VStack(spacing: 10) {
                                 lightbarCard
