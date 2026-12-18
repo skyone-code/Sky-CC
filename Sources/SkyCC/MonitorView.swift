@@ -404,13 +404,21 @@ struct MonitorView: View {
     private var gpuPanels: some View {
         let gr = store.dgpuUtil
         return HStack(alignment: .top, spacing: 10) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
-                                GridItem(.flexible(), spacing: 14)],
-                      spacing: 8) {
-                engineCell("GR 3D", gr, Theme.amber)
-                engineCell("FB/Copy", store.dgpuFb, Theme.cyan)
-                engineCell("ENC", store.dgpuEnc, Theme.purple)
-                engineCell("DEC", store.dgpuDec, Theme.green)
+            // 2026-12-19 对齐修正：原来用 LazyVGrid，行高只按内容算（引擎格比右侧
+            // 遥测格矮 ~4pt/行），固定 78 高下面会剩一条空带。改成两行 HStack 各
+            // 占满一半高度，engineCell 内部 Spacer 把进度条压到行底 —— 两行起止
+            // 位置与右侧遥测面板逐行对齐。
+            VStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 14) {
+                    engineCell("GR 3D", gr, Theme.amber)
+                    engineCell("FB/Copy", store.dgpuFb, Theme.cyan)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                HStack(alignment: .top, spacing: 14) {
+                    engineCell("ENC", store.dgpuEnc, Theme.purple)
+                    engineCell("DEC", store.dgpuDec, Theme.green)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
@@ -467,8 +475,10 @@ struct MonitorView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            Spacer(minLength: 0)
             MiniBar(value: v / 100, color: color, height: 5, gradient: true)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func telemetryCell(_ key: String, _ value: String) -> some View {

@@ -477,3 +477,14 @@
 
 ### 验证
 `swiftc -typecheck` 0 error；`build-swift.sh` → BUILD_EXIT=0，DMG 校验通过（build35）。实机：各页切页渲染正常（概览/性能/体检/状态栏/控制/灯效/驱动/设置），驱动页版本/更新状态回填无闪动；`top` 静置 CPU：概览页 ~2%（原 9~13%）、设置页 ~0%（原 9~13%）。
+
+## 2.31 build36 — 修正：GPU 卡片引擎面板底部留白 / 两列未对齐
+
+用户截图反馈性能页 GPU 卡「GR 3D / FB·Copy / ENC / DEC」左侧面板底部空一截，与右侧遥测面板（核心频率…JPEG 引擎）不对齐。
+
+- 根因：左列原来用 `LazyVGrid` 2×2，行高按内容算（引擎格=标签+进度条比右侧遥测格矮 ~4pt/行），外框又固定 78 高 + `.top` 对齐，剩余高度全堆在底部。
+- `MonitorView.gpuPanels`：左列改为 `VStack(spacing: 8)` 包两行 `HStack(spacing: 14)`，每行 `.frame(maxHeight: .infinity)` 平分高度；`engineCell` 内部加 `Spacer(minLength: 0)` 把 `MiniBar` 压到行底并 `.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)`。
+- 效果：两列第 1 行标签、第 2 行标签、第 2 行底部逐行齐平，左列底部不再留空带；面板高度仍 78、卡片高度不变。
+
+### 验证
+`swiftc -typecheck` 0 error；build36 `BUILD_EXIT=0`，DMG 校验通过；实机性能页截图：GPU 面板左右两列上下行对齐，进度条贴行底。
