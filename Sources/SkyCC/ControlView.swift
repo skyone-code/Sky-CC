@@ -85,7 +85,6 @@ struct ControlView: View {
             }
             .padding(16)
         }
-        .scrollIndicators(.never)
         .pageToolbarHeader(title: "设备控制",
                            sub: "连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读", icon: "slider.horizontal.3") {
             HStack(spacing: 6) {

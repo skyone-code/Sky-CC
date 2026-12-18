@@ -27,7 +27,6 @@ struct MenuBarStatusView: View {
             }
             .padding(16)
         }
-        .scrollIndicators(.never)
         .pageToolbarHeader(title: "状态栏", sub: "监控项逐项开关 · 按盘显示", icon: "menubar.dock.rectangle") {
             StatusPill(text: "已启用 \(enabledCount) 项", color: Theme.green, dot: true)
         }

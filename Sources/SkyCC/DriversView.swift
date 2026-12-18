@@ -146,7 +146,6 @@ ScrollView {
             }
             .padding(16)
         }
-        .scrollIndicators(.never)
         .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
             HStack(spacing: 8) {
                 Button {

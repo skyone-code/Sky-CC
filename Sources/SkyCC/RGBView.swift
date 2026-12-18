@@ -233,8 +233,7 @@ struct RGBView: View {
             // 16pt 边距吃掉。用 .never 彻底不画滚动指示器（实测本机 macOS 26 上
             // .hidden 仍会画原生 scroller，.never 才隐藏），展开/收起时内容宽度与
             // 右侧边距保持恒定（滚轮/触控板滚动不受影响）。
-            .scrollIndicators(.never)
-        }
+            }
         .pageToolbarHeader(title: "灯光矩阵",
                            sub: "键盘 RGB · ITE 8291 · USB HID 直写 / 海岸灯 · EC 0x0748-0x074B", icon: "keyboard") {
             HStack(spacing: 6) {

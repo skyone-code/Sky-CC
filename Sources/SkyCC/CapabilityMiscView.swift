@@ -48,7 +48,6 @@ struct MiscView: View {
             }
             .padding(16)
         }
-        .scrollIndicators(.never)
         .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数", icon: "gearshape") {
             StatusPill(text: "Build \(AppVersion.build)", color: Theme.dim2)
         }

@@ -35,7 +35,6 @@ struct OverviewView: View {
             }
             .padding(16)
         }
-        .scrollIndicators(.never)
         .pageToolbarHeader(title: "设备概览", sub: "设备 · 存储", icon: "gauge") {
             LiveBadge()
         }
