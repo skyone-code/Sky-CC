@@ -143,3 +143,12 @@
 - [x] 侧边栏页面名与页头标题逐字一致。
 - [x] 1020×820 最小宽度下主要页面无标签重叠、按钮截断或布局空洞（已截图验证人声分离/歌声转换/一键翻唱/歌曲改词/音源/模型训练/模型管理/小工具/环境依赖）。
 - [x] 未改动 Bundle ID、应用名、启动脚本、引擎路径与业务逻辑。
+## 7. 2026-12-19 对齐 SkyCC Next（已落地）
+
+- 卡片表面：`SkyMSCardModifier` 改为 18 continuous 圆角、单层半透底（mistTint 0.38/0.66）+ 柔光（黑 0.06 / 白 0.16）+ 统一提亮（白 0.065/0.04）+ 轻描边（white 0.20/0.68），去掉多层渐变与大阴影；内嵌面板改 12 圆角、2.5%/4.8% 底 + 7%/8% 描边。
+- 卡片标题栏：`SectionBox` 28×28 图标块/3×14 渐变竖条 + 14.5 semibold 标题 + 13pt 内容间距，统一 16 内边距。
+- 侧栏：底色与卡片同一套参数（mistTint 0.38/0.66 + 柔光 0.06/0.16）；新增 `SkyMSSidebarChromeClearer` 清理 macOS 26 `NSBlurryAlleywayView` / `NSContainerConcentricGlassEffectView` 附加壳；底部状态条去掉独立底板，与页面底色一致。
+- 紧凑密度：各页内容区统一 `.padding(16)`，RunProgress/CompactLog 横向 16，去掉全局大范围 `withAnimation` 展开动画。
+- 性能：`Backend` / `AppState` 迁 `@Observable`，日志/进度刷新只重算读取该属性的小块；侧栏底部状态抽成独立 `SidebarStatusFooter`，不再带着根视图重算。
+- 验证：`scripts/build_app.sh` 构建成功，1020×732 实机检查人声分离/歌声转换/模型管理/歌曲改词页面：半透卡片、侧栏亮度、紧凑边距与页头模糊正常。
+- SkyMS 提交：分支 `ui/apple-design`（gitee 已推送，github 网络超时）。
