@@ -11,7 +11,7 @@
 #   1/6 停止旧进程          （app / helper，新旧两代进程名）
 #   2/6 清理旧版本残留      （旧 app / 旧 kext / 旧守护 / 旧登录项 / 旧工具）
 #   3/6 安装主程序          （内嵌的 Sky CC.app → /Applications）
-#   4/6 配置 GPU 路由库     （/Library/GPUBundles + /usr/local/lib 软链）
+#   4/6 配置注入库          （/Library/GPUBundles + 连续互通库 + /usr/local/lib 软链）
 #   5/6 安装内核扩展        （复用 app 内置的 install-kext.sh，含旧 kext 摘除）
 #   6/6 收尾                （属主权限、安装摘要）
 #
@@ -38,6 +38,29 @@ exec > >(tee -a "$LOG") 2>&1
 echo "===== Sky CC 安装 $(date '+%Y-%m-%d %H:%M:%S') ====="
 
 step() { echo "STEP $1/6 $2"; }
+
+# 安装注入库：绝不对既有文件原地覆盖（cp -f 会保留 inode、刷新 mtime，但内核里
+# 该 vnode 的 AMFI code-signing 缓存仍是旧 mtime，后续进程会在 dyld 加载阶段被
+# SIGKILL）。这里先在同目录写临时文件、签名并校验，再原子 mv 换新 inode。
+install_signed_dylib() {
+  local src="$1" dst="$2" mode="${3:-644}"
+  local dir="${dst:h}" tmp="${dst}.new.$$"
+  [[ -f "$src" ]] || { echo "错误：找不到 $src" >&2; return 2; }
+  /bin/mkdir -p "$dir" || return 2
+  /bin/rm -f "$tmp"
+  /usr/bin/ditto "$src" "$tmp" || { /bin/rm -f "$tmp"; return 2; }
+  /usr/sbin/chown root:wheel "$tmp" || { /bin/rm -f "$tmp"; return 2; }
+  /bin/chmod "$mode" "$tmp" || { /bin/rm -f "$tmp"; return 2; }
+  /usr/bin/codesign --force --sign - "$tmp" \
+    || { echo "错误：$dst 代码签名失败" >&2; /bin/rm -f "$tmp"; return 2; }
+  /usr/bin/codesign --verify --strict "$tmp" \
+    || { echo "错误：$dst 代码签名校验失败" >&2; /bin/rm -f "$tmp"; return 2; }
+  /bin/mv -f "$tmp" "$dst" \
+    || { echo "错误：无法替换 $dst" >&2; /bin/rm -f "$tmp"; return 2; }
+  /usr/bin/codesign --verify --strict "$dst" \
+    || { echo "错误：$dst 落地后签名校验失败" >&2; return 2; }
+  return 0
+}
 
 # ---------------------------------------------------------------- 1 停旧进程
 step 1 "停止旧版进程"
@@ -113,13 +136,28 @@ DYLD="$DST_APP/Contents/Resources/gpu-router.dylib"
 LIBDIR=/Library/GPUBundles
 [[ -f "$DYLD" ]] || { echo "错误：主程序里没有 gpu-router.dylib" >&2; exit 2; }
 /bin/mkdir -p "$LIBDIR"
-/bin/cp -f "$DYLD" "$LIBDIR/gpu-router.dylib"
-/usr/sbin/chown root:wheel "$LIBDIR" "$LIBDIR/gpu-router.dylib"
-/bin/chmod 755 "$LIBDIR" && /bin/chmod 644 "$LIBDIR/gpu-router.dylib"
+/usr/sbin/chown root:wheel "$LIBDIR"
+/bin/chmod 755 "$LIBDIR"
+install_signed_dylib "$DYLD" "$LIBDIR/gpu-router.dylib" 644 \
+  || { echo "错误：gpu-router.dylib 安装或签名校验失败" >&2; exit 2; }
 /bin/mkdir -p /usr/local/lib
 /bin/ln -sfn "$LIBDIR/gpu-router.dylib" /usr/local/lib/gpu-router.dylib
 /usr/sbin/chown -h root:wheel /usr/local/lib/gpu-router.dylib 2>/dev/null || true
 echo "    已安装 $LIBDIR/gpu-router.dylib（沙箱 app 可读）"
+
+# 连续互通注入库（与显卡路由解耦，但同样走临时文件 + 签名 + 原子替换，
+# 避免未来原地覆盖导致 AMFI 拒绝映射）
+CC_SRC="$DST_APP/Contents/Resources/skycc-continuity.dylib"
+CCDIR="/Library/Application Support/SkyCC/Continuity"
+CCDYLD="$CCDIR/skycc-continuity.dylib"
+[[ -f "$CC_SRC" ]] || { echo "错误：主程序里没有 skycc-continuity.dylib" >&2; exit 2; }
+/bin/mkdir -p "$CCDIR"
+/usr/sbin/chown root:wheel "$CCDIR"
+/bin/chmod 755 "$CCDIR"
+/bin/rm -f "$LIBDIR/skycc-continuity.dylib" 2>/dev/null || true
+install_signed_dylib "$CC_SRC" "$CCDYLD" 644 \
+  || { echo "错误：skycc-continuity.dylib 安装或签名校验失败" >&2; exit 2; }
+echo "    已安装 $CCDYLD"
 
 # -------------------------------------------------------- 5 内核扩展
 step 5 "安装内核扩展（SkyCCEC.kext）"
@@ -154,7 +192,9 @@ if [[ -d "$USER_SUPPORT" && -n "$CONSOLE_USER" ]]; then
 fi
 {
   echo "== 安装摘要 $(/bin/date '+%Y-%m-%d %H:%M:%S') =="
-  /bin/ls -d "$DST_APP" "$LIBDIR/gpu-router.dylib" /Library/Extensions/SkyCCEC.kext 2>&1
+  /bin/ls -d "$DST_APP" "$LIBDIR/gpu-router.dylib" \
+    "/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib" \
+    /Library/Extensions/SkyCCEC.kext 2>&1
 } >> "$LOG"
 echo "ALL DONE"
 exit 0

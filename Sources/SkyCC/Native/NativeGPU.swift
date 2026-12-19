@@ -7,6 +7,8 @@
 //
 //  2026-11-24（用户拍板）白名单化：开关只管「注不注入」，策略只有
 //  mode=whitelist + include 名单 —— 名单内的 app 默认拿独显，其余一律跟随系统。
+//  2026-12-19：白名单进程同时接管 Metal 设备枚举与 VideoToolbox NVDEC/NVENC；
+//  系统关键进程仍由 dylib 内置保护，Apple GUI 应用可由用户显式加入名单。
 //  动机：全局模式下 /Applications 里每个 app 都被注入且都付 ~390ms Mesa 带起，
 //  而真正需要独显的就那几个；白名单把注入的崩溃/兼容面收敛到用户主动选择的范围。
 //
@@ -76,41 +78,89 @@ enum NativeGPU {
         dylibCandidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// 注入时只能选系统落点里「签名有效且（有包内副本时）内容一致」的那一份。
+    /// 不能直接用 dylibURL：优先路径可能是残留的旧/未签名文件，而实际可用副本在回退路径。
+    private static func installedSystemDylibURL() -> URL? {
+        let srcData = bundledURL.flatMap { try? Data(contentsOf: $0) }
+        for dst in systemURLs {
+            guard signatureValid(at: dst) else { continue }
+            if let s = srcData, let d = try? Data(contentsOf: dst), d != s { continue }
+            return dst
+        }
+        return nil
+    }
+
     /// 当前选中的注入路径是否沙箱 app 可读（决定 QQ / 微信能否被注入）
     static var sandboxVisible: Bool {
         FileManager.default.fileExists(atPath: sandboxSafeURL.path)
     }
 
+    /// 对目标 dylib 做一次本地重签并校验；写入新文件后必须通过这一步才允许使用。
+    private static func signAndVerifyDylib(at url: URL) -> Bool {
+        let path = url.path
+        let (_, signed) = NativeProc.runCapture("/usr/bin/codesign",
+                                                ["--force", "--sign", "-", path])
+        guard signed else { return false }
+        let (_, verified) = NativeProc.runCapture("/usr/bin/codesign",
+                                                  ["--verify", "--strict", path])
+        return verified
+    }
+
+    private static func signatureValid(at url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        return NativeProc.runCapture("/usr/bin/codesign",
+                                     ["--verify", "--strict", url.path]).ok
+    }
+
     /// 把包内 dylib 装到系统路径：优先 /Library/GPUBundles（root 权限，通常由安装器完成），
-    /// 退而写 /usr/local/lib（admin 组可写）。两处内容过期都会覆盖。
+    /// 退而写 /usr/local/lib（admin 组可写）。两处内容过期或签名失效都会覆盖/重签。
     static func ensureSystemDylib() -> String? {
         let fm = FileManager.default
         guard let src = bundledURL else {
-            // 没有包内副本：系统上只要有一份能用的就算成功
-            if systemURLs.contains(where: { fm.fileExists(atPath: $0.path) }) { return nil }
-            return "找不到 gpu-router.dylib（系统路径与 app 包内都没有）"
+            // 没有包内副本：系统上只要有一份签名有效的就算成功
+            if systemURLs.contains(where: { signatureValid(at: $0) }) { return nil }
+            return "找不到可用的 gpu-router.dylib（系统路径与 app 包内都没有）"
         }
         let srcData = try? Data(contentsOf: src)
         var installed: [String] = []
         var failures: [String] = []
         for dst in systemURLs {
             let dir = dst.deletingLastPathComponent()
-            if let d = try? Data(contentsOf: dst), let s = srcData, d == s {
-                installed.append(dst.path)          // 已是最新
+            let sameData: Bool = {
+                guard let d = try? Data(contentsOf: dst), let s = srcData else { return false }
+                return d == s
+            }()
+            if sameData && signatureValid(at: dst) {
+                installed.append(dst.path)          // 内容与签名都正常
                 continue
             }
             // 目录不可写就别硬试：/Library/GPUBundles 是 root:wheel 755
             guard fm.isWritableFile(atPath: dir.path) else {
-                if fm.fileExists(atPath: dst.path) { installed.append(dst.path) }
-                failures.append("\(dir.path) 需要 root 权限")
+                if fm.fileExists(atPath: dst.path) {
+                    failures.append(sameData
+                        ? "\(dst.path) 签名校验失败且 \(dir.path) 需要 root 权限"
+                        : "\(dst.path) 内容过期且 \(dir.path) 需要 root 权限")
+                } else {
+                    failures.append("\(dir.path) 需要 root 权限")
+                }
                 continue
             }
+            // 先写同目录临时文件、签名并校验，再原子换入；失败不毁掉旧副本。
+            let tmp = dir.appendingPathComponent(".gpu-router.dylib.new-\(ProcessInfo.processInfo.processIdentifier)")
             do {
+                try? fm.removeItem(at: tmp)
+                try fm.copyItem(at: src, to: tmp)
+                try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tmp.path)
+                guard signAndVerifyDylib(at: tmp) else {
+                    try? fm.removeItem(at: tmp)
+                    failures.append("\(dst.path): 代码签名或校验失败")
+                    continue
+                }
                 if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-                try fm.copyItem(at: src, to: dst)
-                try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dst.path)
+                try fm.moveItem(at: tmp, to: dst)
                 installed.append(dst.path)
             } catch {
+                try? fm.removeItem(at: tmp)
                 failures.append("\(dst.path): \(error.localizedDescription)")
             }
         }
@@ -132,6 +182,35 @@ enum NativeGPU {
         if (out["mode"] as? String) != "whitelist" { out["mode"] = "whitelist" }
         if out["include"] as? [String] == nil { out["include"] = [String]() }
         return out
+    }
+
+    /// 沙箱 app 读不到 ~/Library/Application Support/SkyCC/gpu-policy.json，
+    /// 因此同一份策略还要写进 launchd 环境变量，让注入的 gpu-router 直接继承读取。
+    static let policyEnvKey = "SKYCC_GPU_ROUTER_POLICY"
+
+    /// 文件写入与变量同步分开返回，调用方可区分「策略文件写入失败」和
+    /// 「launchd 环境变量同步失败」两类原因。
+    @discardableResult
+    static func syncPolicyEnv(_ p: [String: Any]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        guard let d = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]),
+              let json = String(data: d, encoding: .utf8) else { return false }
+        proc.arguments = ["setenv", policyEnvKey, json]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do { try proc.run(); proc.waitUntilExit() } catch { return false }
+        return proc.terminationStatus == 0
+    }
+
+    static func clearPolicyEnv() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = ["unsetenv", policyEnvKey]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
     }
 
     @discardableResult
@@ -231,6 +310,7 @@ enum NativeGPU {
             if isInjected() {
                 return ["ok": false, "error": "launchctl 摘除注入条目失败"]
             }
+            clearPolicyEnv()
             return ["ok": true, "mode": "off",
                     "note": "显卡路由已关闭，名单内 app 不再被接管"]
         }
@@ -242,16 +322,21 @@ enum NativeGPU {
         if let err = ensureSystemDylib() {
             return ["ok": false, "error": err]
         }
-        guard let dylib = dylibURL else {
+        guard let dylib = installedSystemDylibURL() else {
             return ["ok": false,
-                    "error": "找不到 gpu-router.dylib（应随 app 打包在 Contents/Resources）"]
+                    "error": "找不到可用的 gpu-router.dylib（系统落点均缺失或签名无效）"]
         }
 
         // 策略先落盘，再注入：反过来的话，先启动的 app 会读到旧策略。
         // 2026-11-24 白名单化：注入开启 ≠ 全局独显，只有 include 名单里的 app 被接管
-        var p = readPolicy()
+        let oldPolicy = readPolicy()
+        var p = oldPolicy
         p["mode"] = "whitelist"
-        _ = writePolicy(p)
+        guard writePolicy(p) else { return ["ok": false, "error": "写入策略文件失败"] }
+        guard syncPolicyEnv(p) else {
+            _ = writePolicy(oldPolicy)
+            return ["ok": false, "error": "同步策略到 launchd 环境变量失败"]
+        }
 
         // 只替换自己的旧条目，其余（用户手工加的等）原样保留，追加选中路径
         var list = entriesWithoutOwn(currentEntries())
@@ -259,7 +344,7 @@ enum NativeGPU {
         guard setEnv(list) else {
             return ["ok": false, "error": "launchctl setenv 失败"]
         }
-        var note = "注入已启用：白名单内的 app 默认使用独显，其余跟随系统；已在运行的 app 需重启才生效"
+        var note = "注入已启用：白名单内的 app 会把 Metal 与 VideoToolbox 硬件编解码路由到独显，其余跟随系统；已在运行的 app 需重启才生效"
         if includeList().isEmpty {
             note += "；当前白名单为空，暂时不会有 app 被接管"
         }
@@ -275,10 +360,10 @@ enum NativeGPU {
     static func setInclude(_ bundleID: String, on: Bool) -> [String: Any] {
         let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return ["ok": false, "error": "bundle id 为空"] }
-        guard !id.hasPrefix("com.apple.") else {
-            return ["ok": false, "error": "系统 app 本来就不会被接管，无需加入"]
-        }
-        var p = readPolicy()
+        // Apple GUI app 可以显式加入；WindowServer/后台 daemon 等关键进程由
+        // dylib 内置保护名单跳过。带 library validation 的 app 仍可能拒绝注入。
+        let oldPolicy = readPolicy()
+        var p = oldPolicy
         var inc = (p["include"] as? [String]) ?? []
         if on {
             if !inc.contains(id) { inc.append(id) }
@@ -287,6 +372,10 @@ enum NativeGPU {
         }
         p["include"] = inc.sorted()
         guard writePolicy(p) else { return ["ok": false, "error": "写入策略文件失败"] }
+        guard syncPolicyEnv(p) else {
+            _ = writePolicy(oldPolicy)   // 环境同步失败则回滚文件，避免 UI 与注入策略不一致
+            return ["ok": false, "error": "同步策略到 launchd 环境变量失败"]
+        }
         return ["ok": true, "include": p["include"] as? [String] ?? []]
     }
 
@@ -323,7 +412,7 @@ enum NativeGPU {
             "policyPath": policyURL.path,
             // 说明性字段，UI 直接展示，避免前端再拼字符串
             "effective": on
-                ? "白名单路由生效（\((p["include"] as? [String] ?? []).count) 个 app）"
+                ? "白名单路由生效（Metal + VideoToolbox；\((p["include"] as? [String] ?? []).count) 个 app）"
                 : "未注入（系统默认）",
         ]
         if let f = frontAppBundleID() { out["frontApp"] = f }

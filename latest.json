@@ -1,12 +1,12 @@
 {
-  "tag": "4.0.0",
-  "version": "4.0.0",
-  "dmg_name": "Sky CC-4.0.0-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.0/Sky%20CC-4.0.0-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-4.0.0-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.0/Sky%20CC-4.0.0-LAPQC71x.pkg",
-  "size": 10797679,
-  "sha256": "e4b032df517151f93ae1f627b9852a6f6b55ff4ddbbe29f707b813814d4a81d6",
-  "published_at": "2026-12-19T06:06:23+08:00",
-  "notes": "4.0.0 · 2026-12-19\n\n界面（Next 全量改版）\n- 蓝紫渐变主题、半透模糊侧边栏与统一卡片底板；概览 / 性能 / 体检 / 状态栏 / 控制 / 灯光 / 驱动 / 设置逐页重构\n- 概览 KPI、性能 CPU/GPU/内存/风扇卡重排；GPU 引擎面板两行等分、左右逐行对齐\n- 驱动组件改分组列表：保留各组件原品牌图标，统一版本对照与主操作按钮，更新说明行内展开\n- 灯光页收起态底边对齐；展开 15 种灯效不再拉高右列，右侧滚动指示器隐藏后保持固定边距\n- 页头胶囊统一，性能页页头滚动边缘模糊恢复；修复组件有更新时侧边栏徽标不亮\n- 性能优化：MonitorStore 改 @Observable 逐属性追踪、驱动页读盘移出主线程、切页合并事务\n\n安装与卸载\n- 自研 SwiftUI 安装器 Next 视觉重做：深色玻璃、6 步进度、更新说明卡\n- DMG 重新设计：自定义背景、图标布局与卷图标；「卸载 Sky CC」封装为品牌图标 App\n- pkg 外壳欢迎 / 许可 / 完成页与深浅色背景统一 Next 视觉\n\n修复\n- 安装器步骤日志解析错误导致进度条与步骤索引一直停在 0，现可正确推进 1→6\n- 组件版本比较支持逐段 semver，避免本机版本较新时误报可更新\n- 组件 release 查询为空时清理旧缓存，避免残留旧版更新徽标\n- 更新检查并发失败标记改为加锁写入，避免数据竞争\n- 主窗口隐藏时后端断连也正确更新连接状态\n- 体检中心 CUDA L4：rmmsgctl 超时状态不再被驱动版本判断覆盖"
+  "tag": "4.0.1",
+  "version": "4.0.1",
+  "dmg_name": "Sky CC-4.0.1-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.1/Sky%20CC-4.0.1-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-4.0.1-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.1/Sky%20CC-4.0.1-LAPQC71x.pkg",
+  "size": 10885713,
+  "sha256": "47a668e99615d05e58e5f4e670f15d25e71c345723c94d8907235857743a1e8d",
+  "published_at": "2026-12-20T03:27:56+08:00",
+  "notes": "4.0.1 · 2026-12-20\n\n新增\n\n- 显卡路由新增 VideoToolbox 硬件编解码路由：白名单进程首次使用时加载 libnvencvt.dylib 注册 NVDEC/NVENC，覆盖 H.264/HEVC 硬编硬解及 VP9/MPEG2/MPEG4 硬解\n- Metal 接管扩展至 MTLCopyAllDevices 与带 observer 的设备枚举，默认设备与设备列表统一只返回独显；支持 OPTIMUS_LAUNCH=0/1 单次回退/强制开启\n- Chromium / Electron / WebKit 等嵌套 Helper 自动回溯最外层 .app，白名单与 exclude 同时匹配 Helper 和外层 App Bundle ID；Apple GUI 应用可手动加入白名单，系统后台进程仍受保护\n- 菜单栏弹窗改版：渐变 S 顶栏、连接状态胶囊、打开/退出控制台圆形图标按钮；散热模式与系统功耗独立卡片，显卡路由与基准模式收纳为无标题快捷设置卡\n- 状态栏监控条支持逐项样式（底条 / 竖条 / 填充 / 胶囊 / 阈值）与「统一套用」；填充进度温度按 0–100 映射，网速、频率等无占比项不提供填充样式\n\n修复\n\n- 修复安装时原地覆盖 gpu-router.dylib 导致 AMFI 签名缓存 mtime 失配、全系统新进程被 SIGKILL 的问题：DMG 安装器与 pkg 构建改为临时文件重签并严格校验后原子替换，DMG 安装器补齐 skycc-continuity.dylib 安装\n- 卸载器补齐连续互通注入库、ContinuityCaptureAgent 注入任务还原与 /tmp/skycc-continuity-* 标记清理\n- pkg postinstall 与 app 内 ensureSystemDylib() 改为临时文件签名校验后原子替换；注入前校验系统落点签名与内容，避免首选路径残留旧/未签名副本时被误注入\n- 策略文件写入后若 launchd 环境同步失败则回滚，避免界面名单与实际注入策略不一致\n- 修复显卡路由设备枚举缓存并发读取、多独显误选最后一个设备的问题；状态栏硬盘温度在找不到对应 bsd 时不再回退显示其他硬盘温度"
 }

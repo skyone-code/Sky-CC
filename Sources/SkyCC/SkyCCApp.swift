@@ -548,14 +548,18 @@ struct MenuSegmented<T: Hashable>: View {
                     selection = opt.0
                 } label: {
                     Text(opt.1)
-                        .font(.system(size: 11.5, weight: on ? .semibold : .regular))
+                        .font(.system(size: 11.5, weight: on ? .semibold : .medium))
                         .foregroundStyle(on ? Color.white : Theme.dim)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 22)
+                        .frame(height: 24)
                         .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(on ? Theme.blue : Color.clear)
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.clear))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(on ? 0.24 : 0), lineWidth: 0.7)
                         )
                         .contentShape(Rectangle())
                 }
@@ -564,8 +568,12 @@ struct MenuSegmented<T: Hashable>: View {
         }
         .padding(2)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.primary.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
         )
     }
 }
@@ -589,43 +597,31 @@ struct MenuBarView: View {
     @State private var gpuBusy = false
     @State private var gpuUnavailable = false
 
+    @ObservedObject private var conn = ConnectionFlag.shared
+
+    /// 弹窗顶栏的 S 飘带图标（白底版，从 bundle 读一次并缓存）
+    private static let headerIcon: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "MenuSIconWhite", withExtension: "png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        img.size = NSSize(width: 18, height: 18)
+        return img
+    }()
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Sky CC")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button("打开控制台") {
-                    // 2026-11-16：不再用 noMainWindow 拦 —— Window 场景是单例，
-                    // 已存在时 openWindow 只把它叫到前面，永远安全；靠判定拦反而
-                    // 会因弹窗误判而把 openWindow 跳过（连窗口都不出现的根因）。
-                    openWindow(id: "main")
-                    // 弹窗面板关闭会吞掉激活时机，延后到面板关完再置顶
-                    // （含窗口还没建出来的重试）。
-                    AppPolicy.raiseMainWindow()
-                }
-                .controlSize(.small)
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            header
 
             // 散热模式（= 原厂「散热设置」：0x7AB 低半字节 1/2/3）
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("散热模式")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if benchmark {
-                        Text("基准中")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(Theme.amber)
-                    }
+            popupCard(title: "散热模式", icon: "bell.fill", tint: Theme.blue, trailing: {
+                if benchmark {
+                    Text("基准中")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.horizontal, 6)
+                        .frame(height: 16)
+                        .background(Capsule().fill(Theme.amber.opacity(0.16)))
                 }
-                // 2026-11-07（用户要求，第二次）：**不再用系统 Picker(.segmented)**。
-                // macOS 的 NSSegmentedControl 宽度由「标签文字总宽」决定，
-                // 加 .frame(maxWidth: .infinity) 也不会真的拉伸（它只吃 ideal 宽度），
-                // 所以「性能/标准/安静」永远比「高性能/平衡/节能」窄一截。
-                // 改成自绘分段：每段 frame(maxWidth: .infinity) 等分，
-                // 两组控件因为容器宽度相同而严格等宽、等高、圆角一致。
+            }) {
                 MenuSegmented(options: [("1", "性能"), ("2", "标准"), ("3", "安静")],
                               selection: thermalBinding)
                     .disabled(benchmark)
@@ -633,65 +629,47 @@ struct MenuBarView: View {
             }
 
             // 系统功耗设置（= 原厂同名卡片：0x7AB 高半字节 0x11/0x22/0x33）
-            // 2026-10-25 用户要求：与「散热模式」用同一种控件（分段选择器），
-            // 去掉每档上方的小图标；两段样式因此完全一致。
-            VStack(alignment: .leading, spacing: 6) {
-                Text("系统功耗设置")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            popupCard(title: "系统功耗设置", icon: "bolt.fill", tint: Theme.amber) {
                 MenuSegmented(options: [(0x11, "高性能"), (0x22, "平衡"), (0x33, "节能")],
                               selection: perfBinding)
                     .disabled(benchmark)
                     .opacity(benchmark ? 0.5 : 1)
             }
 
-            // 2026-11-07（用户要求）：把显卡路由开关也放进菜单栏弹窗 ——
-            // 这是最常临时切的一项（想让某个 app 用独显就跑一趟菜单栏）。
-            // 与「设备控制」页里的 GpuRouteSection 共用同一接口 /api/gpu，
-            // 这里只留总闸 + 一行状态，独显白名单仍在「设备控制」页管理。
-            // 2026-11-24 白名单化：开关只管注入总闸，不再是「默认独显」。
-            VStack(alignment: .leading, spacing: 6) {
-                Text("显卡")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Text("启用显卡路由").font(.system(size: 11.5))
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: Binding(get: { gpuOn }, set: { setGpuMode($0) }))
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .controlSize(.mini)
-                        .labelsHidden()
-                        .disabled(gpuBusy || gpuUnavailable)
+            // 快捷设置（用户定案：这不是「显卡」分类，不设标题行；
+            // 启用显卡路由与基准模式两行同构，图标 + 标题 + 开关）
+            VStack(spacing: 0) {
+                quickRow(icon: "memorychip", tint: Theme.blue, title: "启用显卡路由",
+                         isOn: gpuBinding, disabled: gpuBusy || gpuUnavailable)
+                    .help(gpuStatusText)
+                if gpuBusy || gpuUnavailable {
+                    Text(gpuStatusText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(gpuUnavailable ? Theme.red : Theme.dim2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 3)
                 }
-                // 2026-11-18（用户要求）：基准模式行挪到显卡状态提示行下方，
-                // 与「启用显卡路由」行同构 —— 11.5 号文字 + mini 开关右对齐。
-                Text(gpuStatusText)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Text("基准模式").font(.system(size: 11.5))
-                    Spacer(minLength: 4)
-                    Toggle("", isOn: benchmarkBinding)
-                        .toggleStyle(SkyMSLookSwitchStyle())
-                        .controlSize(.mini)
-                        .labelsHidden()
-                }
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+                    .padding(.vertical, 7)
+                quickRow(icon: "fanblades.fill", tint: Theme.amber, title: "基准模式",
+                         isOn: benchmarkBinding)
             }
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button("退出控制台") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .controlSize(.small)
-            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+            )
         }
         .padding(14)
-        .frame(width: 220)
+        .frame(width: 296)
         .background(VisualEffectBackground())
         .onAppear {
             syncFromBackend()
@@ -708,6 +686,156 @@ struct MenuBarView: View {
             for: .skyCCStateChanged)) { _ in
             syncFromBackend()
         }
+    }
+
+    // MARK: 弹窗顶栏（v6：渐变 S 图标 + 标题 + 连接胶囊 + 两个圆形图标按钮）
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(SkyCCMTheme.accentGradient)
+                if let img = Self.headerIcon {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 17, height: 17)
+                } else {
+                    Image(systemName: "fanblades.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: 28, height: 28)
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7))
+
+            Text("Sky CC")
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(Theme.txt)
+
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(conn.connected ? Theme.green : Theme.red)
+                    .frame(width: 5, height: 5)
+                Text(conn.connected ? "已连接" : "连接中断")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(conn.connected ? Theme.green : Theme.red)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 19)
+            .background(Capsule().fill((conn.connected ? Theme.green : Theme.red).opacity(0.14)))
+            .overlay(Capsule().strokeBorder((conn.connected ? Theme.green : Theme.red).opacity(0.20), lineWidth: 0.7))
+
+            Spacer(minLength: 4)
+
+            roundIconButton(symbol: "macwindow", help: "打开控制台", prominent: true) {
+                // 2026-11-16：不再用 noMainWindow 拦 —— Window 场景是单例，
+                // 已存在时 openWindow 只把它叫到前面，永远安全。
+                openWindow(id: "main")
+                AppPolicy.raiseMainWindow()
+            }
+            roundIconButton(symbol: "power", help: "退出控制台", prominent: false) {
+                NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+
+    private func roundIconButton(symbol: String, help: String, prominent: Bool,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(prominent ? AnyShapeStyle(SkyCCMTheme.accentGradient)
+                                    : AnyShapeStyle(Color.primary.opacity(0.06)))
+                Circle()
+                    .strokeBorder(prominent ? Color.white.opacity(0.28) : Color.primary.opacity(0.18),
+                                  lineWidth: 0.8)
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(prominent ? Color.white : Theme.dim)
+            }
+            .frame(width: 27, height: 27)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(Text(help))
+    }
+
+    // MARK: 弹窗卡片
+
+    private func popupCard<Content: View, Trailing: View>(
+        title: String, icon: String, tint: Color,
+        @ViewBuilder trailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tint.opacity(0.18))
+                    Image(systemName: icon)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 20, height: 20)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                Spacer(minLength: 4)
+                trailing()
+            }
+            content()
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+        )
+    }
+
+    private func popupCard<Content: View>(
+        title: String, icon: String, tint: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        popupCard(title: title, icon: icon, tint: tint, trailing: { EmptyView() }, content: content)
+    }
+
+    private func quickRow(icon: String, tint: Color, title: String,
+                          isOn: Binding<Bool>, disabled: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(tint.opacity(0.18))
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 19, height: 19)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.txt)
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .toggleStyle(SkyMSLookSwitchStyle())
+                .controlSize(.mini)
+                .labelsHidden()
+                .disabled(disabled)
+        }
+        .frame(height: 24)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
+    private var gpuBinding: Binding<Bool> {
+        Binding(get: { gpuOn }, set: { setGpuMode($0) })
     }
 
     /// 系统功耗档（0x7AB 高半字节）。与散热模式同一套「软件记忆优先」逻辑：
@@ -728,7 +856,7 @@ struct MenuBarView: View {
     private var gpuStatusText: String {
         if gpuUnavailable { return "缺少显卡路由组件，需重装 app" }
         if gpuBusy { return "正在应用…" }
-        return gpuOn ? "已开启：白名单内的 app 拿到独显，名单管理在控制页"
+        return gpuOn ? "已开启：白名单内 app 的 Metal / 视频编解码走独显，名单在控制页"
                      : "已关闭：不注入任何进程，跟随系统"
     }
 

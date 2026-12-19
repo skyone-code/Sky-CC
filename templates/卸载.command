@@ -29,6 +29,8 @@
 #   ⑩ 旧工具    /usr/local/bin 下 auxbright / pwmwake / fanctl 之类历史残留
 #   ⑪ GPU 路由  /Library/GPUBundles/gpu-router.dylib、/usr/local/lib 软链，
 #               以及指向它的 DYLD_INSERT_LIBRARIES 注入开关
+#   ⑫ 连续互通  /Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib、
+#               ContinuityCaptureAgent 的注入任务（还原为系统原版）与 /tmp 标记
 #
 # 结束时会把「所有应该消失的路径」再扫一遍，列出仍然存在的残留。
 # ============================================================================
@@ -67,6 +69,11 @@ LOADER_OLD="/Library/PrivilegedHelperTools/Mac控制台散热扩展"
 # 会读到孤儿副本。
 GPU_DYLIB="/Library/GPUBundles/gpu-router.dylib"
 GPU_LEGACY="/usr/local/lib/gpu-router.dylib"
+# 连续互通注入库（2026-12-08 解耦到独立系统目录，与 GPUBundles 无关）
+CC_ROOT="/Library/Application Support/SkyCC"
+CC_DYLIB="$CC_ROOT/Continuity/skycc-continuity.dylib"
+CC_AGENT_LABEL="com.apple.cmio.ContinuityCaptureAgent"
+CC_AGENT_PLIST="/System/Library/LaunchAgents/$CC_AGENT_LABEL.plist"
 UID_NUM=$(id -u)
 
 echo "=============================================="
@@ -168,6 +175,19 @@ for LABEL in com.macconsole.helper com.macconsole.autostart com.macconsole.rgbre
   done
 done
 sudo rm -f "/Library/LaunchDaemons/com.macconsole.TongfangFan.plist" 2>/dev/null || true
+
+# 连续互通相机解锁会把 gui 域的 ContinuityCaptureAgent 任务替换成带
+# DYLD_INSERT_LIBRARIES=skycc-continuity 的副本（副本 plist 在 App 数据目录）。
+# 卸载前必须先还原系统原版任务，否则删掉数据目录后 launchd 仍拿着旧定义，
+# 下次拉起 Agent 会去加载不存在的 dylib（甚至反复重启）。
+if launchctl print "gui/$UID_NUM/$CC_AGENT_LABEL" 2>/dev/null | /usr/bin/grep -q "skycc-continuity"; then
+  echo "    检测到连续互通注入任务，还原 ContinuityCaptureAgent 系统原版"
+  for _ in 1 2 3; do
+    launchctl bootout "gui/$UID_NUM/$CC_AGENT_LABEL" >/dev/null 2>&1 || true
+    sleep 0.5
+    launchctl bootstrap "gui/$UID_NUM" "$CC_AGENT_PLIST" >/dev/null 2>&1 && break
+  done
+fi
 
 # ------------------------------------------------------------ ③ kext 与 daemon
 echo "→ 3/9 卸载内核扩展（需要管理员密码）"
@@ -305,6 +325,21 @@ if [[ -e "$GPU_DYLIB" || -L "$GPU_LEGACY" || -e "$GPU_LEGACY" ]]; then
       && echo "    已关闭 GPU 路由注入开关（DYLD_INSERT_LIBRARIES）"
   fi
 fi
+launchctl unsetenv SKYCC_GPU_ROUTER_POLICY 2>/dev/null || true
+
+# 连续互通注入库（系统级安装，随 pkg / DMG 安装器落到独立目录）
+if [[ -e "$CC_DYLIB" || -d "$CC_ROOT" ]]; then
+  sudo -v || echo "    ⚠️ 没拿到管理员权限，连续互通注入库可能删不掉"
+  if [[ -e "$CC_DYLIB" ]]; then
+    sudo rm -f "$CC_DYLIB" && echo "    已删除 $CC_DYLIB"
+  fi
+  sudo rmdir "$CC_ROOT/Continuity" 2>/dev/null || true
+  sudo rmdir "$CC_ROOT/bin" 2>/dev/null || true
+  sudo rmdir "$CC_ROOT" 2>/dev/null || true
+fi
+
+# 连续互通运行期标记（/tmp/skycc-continuity-*）
+/usr/bin/find /private/tmp -maxdepth 1 -name 'skycc-continuity-*' -delete 2>/dev/null || true
 
 echo
 echo "—— 残留自检 ——"
@@ -322,6 +357,11 @@ check "$LOADER_LEGACY"
 check "$LOADER_OLD"
 check "$GPU_DYLIB"
 check "$GPU_LEGACY"
+check "$CC_DYLIB"
+if [[ -d "$CC_ROOT" ]]; then
+  echo "  ✗ 仍存在：$CC_ROOT"
+  LEFT=$((LEFT+1))
+fi
 check "$HOME/Library/Preferences/com.skycc.app.plist"
 check "$HOME/Library/Caches/com.skycc.app"
 check "$HOME/Library/Saved Application State/com.skycc.app.savedState"
@@ -336,6 +376,9 @@ if pgrep -f '/(Sky CC|Mac控制台)\.app/Contents/MacOS/(Sky CC|Mac控制台)$' 
 fi
 if pgrep -f 'SkyCCHelper' >/dev/null 2>&1; then
   echo "  ✗ SkyCCHelper 进程仍在运行"; LEFT=$((LEFT+1))
+fi
+if launchctl print "gui/$UID_NUM/$CC_AGENT_LABEL" 2>/dev/null | /usr/bin/grep -q "skycc-continuity"; then
+  echo "  ✗ ContinuityCaptureAgent 任务里仍带 skycc-continuity 注入"; LEFT=$((LEFT+1))
 fi
 
 echo

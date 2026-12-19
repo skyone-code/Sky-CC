@@ -68,7 +68,30 @@ struct MenuBarStatusView: View {
         }) {
             VStack(alignment: .leading, spacing: 8) {
                 MenuBarMonitorBarPreview()
-                Text("实际渲染在菜单栏上（跟随系统深浅色），此处仅示意内容与顺序；窗口窄时预览自动换行，菜单栏里仍是一行拼接。")
+                // 全局预设（2026-12-19）：一键统一全部监控项样式，逐项仍可在下方卡片里单独覆盖
+                HStack(spacing: 5) {
+                    Text("统一套用")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                    ForEach(MenuBarSegmentStyle.allCases) { st in
+                        Button {
+                            MenuBarMonitors.applyStyleToAll(st)
+                            NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+                        } label: {
+                            Text(st.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Theme.txt)
+                                .padding(.horizontal, 7)
+                                .frame(height: 20)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .help("全部监控项套用「\(st.note)」；无占比语义的项自动回退到底条")
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text("实际渲染在菜单栏上（跟随系统深浅色），此处仅示意内容与顺序；窗口窄时预览自动换行，菜单栏里仍是一行拼接。下方每项启用后可单独选样式。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -87,7 +110,7 @@ struct MenuBarStatusView: View {
                 ForEach(segs) { seg in
                     MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
                                       key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
-                                      tint: Theme.blue)
+                                      tint: Theme.blue, ref: .seg(seg))
                 }
             }
         }
@@ -102,7 +125,7 @@ struct MenuBarStatusView: View {
                 ForEach(segs) { seg in
                     MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
                                       key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
-                                      tint: Theme.purple)
+                                      tint: Theme.purple, ref: .seg(seg))
                 }
             }
         }
@@ -117,7 +140,7 @@ struct MenuBarStatusView: View {
                 ForEach(mem) { seg in
                     MenuBarToggleTile(icon: seg.symbol, title: "内存\(seg.title)", note: seg.source,
                                       key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
-                                      tint: Theme.cyan)
+                                      tint: Theme.cyan, ref: .seg(seg))
                 }
                 MenuBarDiskSection()
             }
@@ -133,7 +156,7 @@ struct MenuBarStatusView: View {
                 ForEach(segs) { seg in
                     MenuBarToggleTile(icon: seg.symbol, title: seg.title, note: seg.source,
                                       key: seg.defaultsKey, defaultOn: seg.defaultEnabled,
-                                      tint: Theme.amber)
+                                      tint: Theme.amber, ref: .seg(seg))
                 }
             }
         }
@@ -149,81 +172,131 @@ struct MenuBarStatusView: View {
 
 /// 状态栏开关磁贴：整块可点，图标、标题、采样来源与开关全部对齐。
 /// 开关视觉与全局 SkyMSLookSwitchStyle 保持一致（蓝紫渐变 + 白色滑块）。
+/// 2026-12-19：启用后在磁贴下方展开该项的样式选择器（逐项可选，非全局统一）。
 struct MenuBarToggleTile: View {
     let icon: String
     let title: String
     let note: String
     let tint: Color
+    var ref: SegmentRef? = nil
     @AppStorage private var on: Bool
 
-    init(icon: String, title: String, note: String, key: String, defaultOn: Bool, tint: Color) {
+    init(icon: String, title: String, note: String, key: String, defaultOn: Bool, tint: Color,
+         ref: SegmentRef? = nil) {
         self.icon = icon
         self.title = title
         self.note = note
         self.tint = tint
+        self.ref = ref
         _on = AppStorage(wrappedValue: defaultOn, key)
     }
 
     var body: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.16)) { on.toggle() }
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { on.toggle() }
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+                }
+            } label: {
+                HStack(spacing: 9) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(on ? tint.opacity(0.20) : Color.primary.opacity(0.06))
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(on ? tint : Theme.dim)
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.txt)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                        Text(note)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(Theme.dim2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    ZStack(alignment: on ? .trailing : .leading) {
+                        Capsule()
+                            .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.22)))
+                        Capsule()
+                            .strokeBorder(on ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 16, height: 16)
+                            .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
+                            .padding(2)
+                    }
+                    .frame(width: 38, height: 20)
+                    .animation(.easeOut(duration: 0.16), value: on)
+                }
+                .contentShape(Rectangle())
             }
-        } label: {
-            HStack(spacing: 9) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(on ? tint.opacity(0.20) : Color.primary.opacity(0.06))
-                    Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(on ? tint : Theme.dim)
-                }
-                .frame(width: 28, height: 28)
+            .buttonStyle(.plain)
+            .help(note)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(on ? "已开启" : "已关闭"))
+            .accessibilityAddTraits(.isButton)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Theme.txt)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    Text(note)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(Theme.dim2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
-                Spacer(minLength: 4)
-
-                ZStack(alignment: on ? .trailing : .leading) {
-                    Capsule()
-                        .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.22)))
-                    Capsule()
-                        .strokeBorder(on ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 16, height: 16)
-                        .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
-                        .padding(2)
-                }
-                .frame(width: 38, height: 20)
-                .animation(.easeOut(duration: 0.16), value: on)
+            if on, let ref {
+                MenuBarStylePicker(ref: ref, tint: tint)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(minHeight: 42)
-            .skyMSInnerPanel(radius: Tile.panelRadius)
-            .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
-                .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(note)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(on ? "已开启" : "已关闭"))
-        .accessibilityAddTraits(.isButton)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(minHeight: 42)
+        .skyMSInnerPanel(radius: Tile.panelRadius)
+        .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
+            .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
+    }
+}
+
+/// 逐项样式选择器（2026-12-19）：横向胶囊按钮，只列该项支持的样式（网速/频率等无占比项不显示「填充」）。
+private struct MenuBarStylePicker: View {
+    let ref: SegmentRef
+    let tint: Color
+    @State private var style: MenuBarSegmentStyle = .bar
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("样式")
+                .font(.system(size: 9.5))
+                .foregroundStyle(Theme.dim2)
+                .padding(.trailing, 1)
+            ForEach(ref.availableStyles) { st in
+                Button {
+                    MenuBarMonitors.setStyle(st, for: ref)
+                    style = st
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+                    }
+                } label: {
+                    Text(st.title)
+                        .font(.system(size: 9.5, weight: st == style ? .semibold : .medium))
+                        .foregroundStyle(st == style ? tint : Theme.dim)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(Capsule().fill(st == style ? tint.opacity(0.20) : Color.primary.opacity(0.05)))
+                        .overlay(Capsule().strokeBorder(st == style ? tint.opacity(0.45) : Color.clear, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .help(st.note)
+            }
+            Spacer(minLength: 0)
+        }
+        .onAppear { style = MenuBarMonitors.style(for: ref) }
+        .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
+            style = MenuBarMonitors.style(for: ref)
+        }
     }
 }
 
@@ -257,7 +330,8 @@ private struct MenuBarDiskSection: View {
                                       note: "SMART · 温度",
                                       key: MenuBarMonitors.diskKey(d.bsd),
                                       defaultOn: false,
-                                      tint: Theme.cyan)
+                                      tint: Theme.cyan,
+                                      ref: .disk(bsd: d.bsd, model: d.model))
                 }
             }
         }

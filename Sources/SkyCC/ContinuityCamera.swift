@@ -132,7 +132,8 @@ enum ContinuityCameraControl {
     static func dylibSignatureValid() -> Bool {
         let path = systemDylib.path
         guard FileManager.default.fileExists(atPath: path) else { return false }
-        let (_, ok) = NativeProc.runCapture("/usr/bin/codesign", ["-v", path])
+        let (_, ok) = NativeProc.runCapture("/usr/bin/codesign",
+                                            ["--verify", "--strict", path])
         return ok
     }
 

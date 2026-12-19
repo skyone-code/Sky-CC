@@ -51,7 +51,7 @@ PROJ="$BUILD/app-resources"
 [ -d "$PROJ" ] || { echo "错误：找不到资源目录 $PROJ" >&2; exit 1; }
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
-VERSION="4.0.0"
+VERSION="4.0.1"
 # 显示版本（侧边栏/设置页文案）：纯数字版本（2026-11-18 用户要求：全 app 去掉
 # 版本号里的机型后缀字样；PKGBASE 文件名里的 LAPQC71x 保留仅作分发区分）
 DISPLAY_VERSION="$VERSION"
@@ -260,11 +260,11 @@ else
   echo "$helper_key" > "$CACHE_DIR/SkyCCHelper.key"
 fi
 
-echo "==> 3.6/8 编译 gpu-router.dylib（GPU 路由：把 Metal 默认设备重定向到独显）"
+echo "==> 3.6/8 编译 gpu-router.dylib（GPU 白名单路由：Metal + VideoToolbox）"
 # 「控制 → 显卡」那个开关就是靠它。缺了它 /api/gpu 会报 dylibPresent=false，
 # 开关点不亮 —— 所以这里失败必须让整个构建失败，不能静默跳过。
 clang -dynamiclib -O2 -fobjc-arc -target x86_64-apple-macosx15.0 \
-  -framework Foundation -framework Metal \
+  -framework Foundation -framework Metal -framework VideoToolbox -framework CoreMedia \
   -o "$RES/gpu-router.dylib" "$SWIFT"/Sources/GPURouter/gpu-router.m
 codesign --force --sign - "$RES/gpu-router.dylib"
 
@@ -386,6 +386,10 @@ PLIST
 #      ~/Library/LaunchAgents 下的旧 plist 与 launchd 残留，卸载器再兜一层。
 # 详情见 Sources/SkyCC/SkyCCApp.swift 的 LegacyAutostart。
 
+# 本机 AMFI 下新编译的未签名二进制会卡在 _dyld_start（状态 U），
+# 而第 5 步冒烟要在第 6 步统一签名之前运行 —— 所以这里先给 mcutil 补 ad-hoc 签名。
+codesign --force --sign - "$APP/Contents/MacOS/mcutil"
+
 echo "==> 5/8 自检（语法 + 助手二进制冒烟）"
 zsh -n "$NATIVE/scripts/ensure-agents.sh"
 zsh -n "$NATIVE/scripts/install-kext.sh"
@@ -460,9 +464,18 @@ mkdir -p "$PKGROOT/Applications" "$PKGROOT/Library/GPUBundles" \
          "$PKGROOT/Library/Application Support/SkyCC/Continuity"
 cp -R "$APP" "$PKGROOT/Applications/"
 install -m 644 "$RES/gpu-router.dylib" "$PKGROOT/Library/GPUBundles/gpu-router.dylib"
+# install 会刷新 staging 副本的 mtime，必须在最终打包位置重新签名并校验，
+# 否则 payload 里的 Mach-O 签名时间与文件时间可能失配（AMFI 会拒绝映射）。
+codesign --force --sign - "$PKGROOT/Library/GPUBundles/gpu-router.dylib"
+codesign --verify --strict "$PKGROOT/Library/GPUBundles/gpu-router.dylib" \
+  || { echo "错误：pkg 内 gpu-router.dylib 签名校验失败" >&2; exit 1; }
 # 连续互通注入库独立落点（2026-12-08 解耦：不再与显卡路由共住 GPUBundles）
 install -m 644 "$RES/skycc-continuity.dylib" \
     "$PKGROOT/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib"
+# 同样在最终打包位置重新签名并校验，避免 install 刷新 mtime 后签名失配。
+codesign --force --sign - "$PKGROOT/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib"
+codesign --verify --strict "$PKGROOT/Library/Application Support/SkyCC/Continuity/skycc-continuity.dylib" \
+  || { echo "错误：pkg 内 skycc-continuity.dylib 签名校验失败" >&2; exit 1; }
 
 # ⚠️ 权限归位（必须）：构建环境的 umask 是 077，staging 里所有文件都是 700 root:wheel。
 # pkgbuild 会把这些权限原样打进 payload，装完普通用户读不到 Contents/Info.plist，

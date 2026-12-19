@@ -4,6 +4,26 @@ Sky CC 的版本变更、升级注意事项与产物校验值。发布渠道：<
 
 ---
 
+## 4.0.1 — 2026-12-20
+
+### 新增
+
+- 显卡路由新增 VideoToolbox 硬件编解码路由：白名单进程首次使用时加载 `libnvencvt.dylib` 注册 NVDEC/NVENC，覆盖 H.264/HEVC 硬编硬解及 VP9/MPEG2/MPEG4 硬解
+- Metal 接管扩展至 `MTLCopyAllDevices` 与带 observer 的设备枚举，默认设备与设备列表统一只返回独显；支持 `OPTIMUS_LAUNCH=0/1` 单次回退/强制开启
+- Chromium / Electron / WebKit 等嵌套 Helper 自动回溯最外层 `.app`，白名单与 exclude 同时匹配 Helper 和外层 App Bundle ID；Apple GUI 应用可手动加入白名单，系统后台进程仍受保护
+- 菜单栏弹窗改版：渐变 S 顶栏、连接状态胶囊、打开/退出控制台圆形图标按钮；散热模式与系统功耗独立卡片，显卡路由与基准模式收纳为无标题快捷设置卡
+- 状态栏监控条支持逐项样式（底条 / 竖条 / 填充 / 胶囊 / 阈值）与「统一套用」；填充进度温度按 0–100 映射，网速、频率等无占比项不提供填充样式
+
+### 修复
+
+- 修复安装时原地覆盖 `gpu-router.dylib` 导致 AMFI 签名缓存 mtime 失配、全系统新进程被 SIGKILL 的问题：DMG 安装器与 pkg 构建改为临时文件重签并严格校验后原子替换，DMG 安装器补齐 `skycc-continuity.dylib` 安装
+- 卸载器补齐连续互通注入库、ContinuityCaptureAgent 注入任务还原与 `/tmp/skycc-continuity-*` 标记清理
+- pkg postinstall 与 app 内 `ensureSystemDylib()` 改为临时文件签名校验后原子替换；注入前校验系统落点签名与内容，避免首选路径残留旧/未签名副本时被误注入
+- 策略文件写入后若 launchd 环境同步失败则回滚，避免界面名单与实际注入策略不一致
+- 修复显卡路由设备枚举缓存并发读取、多独显误选最后一个设备的问题；状态栏硬盘温度在找不到对应 bsd 时不再回退显示其他硬盘温度
+
+---
+
 ## 4.0.0 — 2026-12-19
 
 ### 界面（Next 全量改版）

@@ -152,6 +152,35 @@ enum MenuBarSegment: String, CaseIterable, Identifiable {
     }
 }
 
+/// 单个监控项在菜单栏里的渲染样式（2026-12-19 用户定案：逐项可选，非全局单一）。
+/// 语义约束：fill（背景占比填充）只给有自然 0–100 量纲的项（温度按 °C 直接当百分比、
+/// 占用率取原值）；网速/频率/功耗/转速/显存等无占比语义的项不提供该项。
+enum MenuBarSegmentStyle: String, CaseIterable, Identifiable {
+    case bar, leftBar, fill, chip, minimal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bar: return "底条"
+        case .leftBar: return "竖条"
+        case .fill: return "填充"
+        case .chip: return "胶囊"
+        case .minimal: return "阈值"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .bar: return "双行 + 彩色底条"
+        case .leftBar: return "左侧竖色条 + 双行"
+        case .fill: return "背景占比填充"
+        case .chip: return "彩色胶囊（单行）"
+        case .minimal: return "极简双行，超阈值变色"
+        }
+    }
+}
+
 /// 「状态栏显示」页分组
 enum SegmentGroup: String, CaseIterable {
     case cpu, gpu, mem, disk, net
@@ -207,6 +236,26 @@ enum SegmentRef: Identifiable, Equatable {
         case .seg(let s): return s.menuLabel
         case .disk: return "SSD"
         }
+    }
+
+    /// 是否有自然 0–100 占比语义（决定是否提供「背景占比填充」样式）。
+    /// 温度：°C 数值直接对应百分比（用户定案：0–100 即可，超 100 封顶）。
+    var supportsFill: Bool {
+        switch self {
+        case .disk: return true
+        case .seg(let s):
+            switch s {
+            case .cpuTemp, .gpuTemp, .cpuUsage, .igpuUsage, .gpuUsage, .grUsage, .memUsage:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    /// 该项在「状态栏显示」页可选的样式（按声明顺序）
+    var availableStyles: [MenuBarSegmentStyle] {
+        MenuBarSegmentStyle.allCases.filter { $0 != .fill || supportsFill }
     }
 }
 
@@ -390,6 +439,132 @@ final class MenuBarMonitors: NSObject {
     static func invalidateSegmentCache() {
         enabledSegsValid = false
         diskToggleCache.removeAll()   // 2026-11-18：硬盘段开关缓存一起失效
+        styleCache.removeAll()        // 2026-12-19：逐项样式缓存一起失效
+    }
+
+    // MARK: 逐项样式（2026-12-19：每项独立选渲染样式）
+
+    /// 样式默认键：静态段 `menubar.style.<rawValue>`，硬盘 `menubar.style.disk.<bsd>`
+    static func styleKey(_ ref: SegmentRef) -> String {
+        switch ref {
+        case .seg(let s): return "menubar.style.\(s.rawValue)"
+        case .disk(let bsd, _): return "menubar.style.disk.\(bsd)"
+        }
+    }
+
+    private static var styleCache: [String: MenuBarSegmentStyle] = [:]
+
+    static func style(for ref: SegmentRef) -> MenuBarSegmentStyle {
+        if let cached = styleCache[ref.id] { return cached }
+        let raw = UserDefaults.standard.string(forKey: styleKey(ref)) ?? ""
+        let st = MenuBarSegmentStyle(rawValue: raw) ?? .bar
+        // 兼容检查：历史/手改配置把 fill 写给了不支持项时回退到底条
+        let resolved = (st == .fill && !ref.supportsFill) ? .bar : st
+        styleCache[ref.id] = resolved
+        return resolved
+    }
+
+    static func setStyle(_ style: MenuBarSegmentStyle, for ref: SegmentRef) {
+        let resolved = (style == .fill && !ref.supportsFill) ? .bar : style
+        UserDefaults.standard.set(resolved.rawValue, forKey: styleKey(ref))
+        styleCache[ref.id] = resolved
+    }
+
+    /// 全局预设：全部静态段 + 当前检测到的硬盘段统一套用某样式；
+    /// 没有占比语义的项（网速/频率/功耗/转速/显存等）选「填充」时回退到底条。
+    static func applyStyleToAll(_ style: MenuBarSegmentStyle) {
+        for s in MenuBarSegment.allCases {
+            let ref = SegmentRef.seg(s)
+            setStyle(style, for: ref)
+        }
+        let disks = (BackendService.array(MetricsHub.shared.overview, "smart") as? [[String: Any]]) ?? []
+        for d in disks {
+            let bsd = BackendService.string(d, "bsd") ?? ""
+            guard !bsd.isEmpty else { continue }
+            setStyle(style, for: .disk(bsd: bsd, model: BackendService.string(d, "model") ?? ""))
+        }
+    }
+
+    /// 类别色（菜单栏深浅色各一套，和设计稿一致）
+    static func tint(for ref: SegmentRef) -> Color {
+        let hex: (UInt32, UInt32)
+        switch ref.group {
+        case .cpu: hex = (0x2268D6, 0x7DB8FF)
+        case .gpu: hex = (0x6847C8, 0xBBA4FF)
+        case .mem: hex = (0xB26A00, 0xFFC873)
+        case .disk: hex = (0x0C8C5F, 0x63E0B7)
+        case .net:
+            if case .seg(.netUp) = ref { hex = (0x0C8C5F, 0x6FE3B5) }
+            else { hex = (0x2268D6, 0x7DB8FF) }
+        }
+        return Theme.dyn(light: hex.0, dark: hex.1)
+    }
+
+    /// 0–1 占比（仅 supportsFill 的项有值；温度 = °C/100 封顶，占用率/百分比 = 原值/100）
+    static func fillProgress(for ref: SegmentRef,
+                             overview: [String: Any],
+                             live: [String: Any],
+                             sensors: [String: Any]) -> Double? {
+        guard ref.supportsFill else { return nil }
+        let raw: Double?
+        switch ref {
+        case .disk(_, let bsd):
+            raw = diskTempC(overview: overview, bsd: bsd).map { $0 / 100 }
+        case .seg(let s):
+            switch s {
+            case .cpuTemp: raw = MetricsHub.cpuTempC(sensors, live).map { $0 / 100 }
+            case .gpuTemp: raw = MetricsHub.gpuTempC(sensors, live).map { $0 / 100 }
+            case .cpuUsage: raw = (BackendService.double(overview, "cpu_usage") ?? 0) / 100
+            case .igpuUsage: raw = igpuUsage(overview).map { $0 / 100 }
+            case .gpuUsage: raw = dgpuUsageAvg(overview).map { $0 / 100 }
+            case .grUsage: raw = dgpuUsageInstant(overview).map { $0 / 100 }
+            case .memUsage:
+                let m = BackendService.dict(overview, "memory") ?? [:]
+                raw = (BackendService.double(m, "percent") ?? 0) / 100
+            default: raw = nil
+            }
+        }
+        guard let raw, raw.isFinite, raw > 0 else { return raw == 0 ? 0 : nil }
+        return min(max(raw, 0), 1)
+    }
+
+    /// 阈值等级（minimal 样式超阈值才上色）：0 正常 / 1 警告（橙）/ 2 严重（红）。
+    /// 只对温度（80/95°C）与百分比类（80/92%）生效，其余项保持正常前景色。
+    static func thresholdLevel(for ref: SegmentRef,
+                               overview: [String: Any],
+                               live: [String: Any],
+                               sensors: [String: Any]) -> Int {
+        var value: Double?
+        var warn = 80.0, crit = 92.0
+        switch ref {
+        case .disk(_, let bsd):
+            value = diskTempC(overview: overview, bsd: bsd); crit = 95
+        case .seg(let s):
+            switch s {
+            case .cpuTemp: value = MetricsHub.cpuTempC(sensors, live); crit = 95
+            case .gpuTemp: value = MetricsHub.gpuTempC(sensors, live); crit = 95
+            case .cpuUsage: value = BackendService.double(overview, "cpu_usage")
+            case .igpuUsage: value = igpuUsage(overview)
+            case .gpuUsage: value = dgpuUsageAvg(overview)
+            case .grUsage: value = dgpuUsageInstant(overview)
+            case .memUsage:
+                let m = BackendService.dict(overview, "memory") ?? [:]
+                value = BackendService.double(m, "percent")
+            default: value = nil
+            }
+        }
+        guard let value, value > 0 else { return 0 }
+        if value >= crit { return 2 }
+        if value >= warn { return 1 }
+        return 0
+    }
+
+    /// 硬盘原始温度读数（°C，SMART）
+    static func diskTempC(overview: [String: Any], bsd: String) -> Double? {
+        let list = (BackendService.array(overview, "smart") as? [[String: Any]]) ?? []
+        guard let e = list.first(where: { (BackendService.string($0, "bsd") ?? "") == bsd })
+        else { return nil }
+        return BackendService.double(e, "temperature_c")
     }
 
     private static func enabledSegs() -> [MenuBarSegment] {
@@ -456,12 +631,14 @@ final class MenuBarMonitors: NSObject {
                                   sensors: [String: Any]) -> String {
         var parts: [String] = []
         for ref in currentSegments(overview: overview) {
+            // 样式也计入签名：换样式会改段宽（胶囊单行、填充固定宽等），必须触发重测
+            let st = style(for: ref).rawValue
             if case .seg(.netBoth) = ref {
                 let n = BackendService.dict(overview, "net") ?? [:]
-                parts.append("N\(netSpeedText((BackendService.double(n, "up_kbs") ?? 0) * 1024).count)")
-                parts.append("N\(netSpeedText((BackendService.double(n, "down_kbs") ?? 0) * 1024).count)")
+                parts.append("N\(st).\(netSpeedText((BackendService.double(n, "up_kbs") ?? 0) * 1024).count)")
+                parts.append("N\(st).\(netSpeedText((BackendService.double(n, "down_kbs") ?? 0) * 1024).count)")
             } else {
-                parts.append("\(valueText(ref, overview: overview, live: live, sensors: sensors).count)")
+                parts.append("\(valueText(ref, overview: overview, live: live, sensors: sensors).count).\(st)")
             }
         }
         return parts.joined(separator: ",")
@@ -677,8 +854,13 @@ struct MenuBarMonitorBar: View {
     var body: some View {
         let _ = revision
         let refs = MenuBarMonitors.currentSegments(overview: hub.overview)
-        HStack(spacing: 4) {
-            ForEach(refs) { ref in
+        HStack(spacing: 5) {
+            ForEach(Array(refs.enumerated()), id: \.element.id) { idx, ref in
+                if idx > 0, Self.showsSeparator(prev: refs[idx - 1], cur: ref) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.16))
+                        .frame(width: 1, height: 9)
+                }
                 MonitorSegmentView(ref: ref,
                                    overview: hub.overview,
                                    live: hub.live,
@@ -713,6 +895,16 @@ struct MenuBarMonitorBar: View {
             MenuBarMonitors.shared.syncVisibility(with: o)
         }
     }
+
+    /// 分段竖线只在「底条 / 竖条」这类双行样式之间出现；胶囊、填充、阈值极简不加分隔线
+    static func showsSeparator(prev: SegmentRef, cur: SegmentRef) -> Bool {
+        let a = MenuBarMonitors.style(for: prev)
+        let b = MenuBarMonitors.style(for: cur)
+        guard (a == .bar || a == .leftBar), (b == .bar || b == .leftBar) else { return false }
+        // 网速段自己带点/箭头，不额外加竖线
+        if prev.group == .net || cur.group == .net { return false }
+        return true
+    }
 }
 
 /// 段渲染（状态项与「状态栏显示」页预览共用同一套，保证所见即所得）。
@@ -725,15 +917,43 @@ struct MonitorSegmentView: View {
     let sensors: [String: Any]
 
     var body: some View {
+        let style = MenuBarMonitors.style(for: ref)
+        let text = MenuBarMonitors.valueText(ref, overview: overview, live: live, sensors: sensors)
+        let tint = MenuBarMonitors.tint(for: ref)
+        let icon = Self.fanIcon(ref)
+
+        // 上下行合并项：胶囊样式用单行胶囊，其余沿用 Stats Speed 双行小件（竖条样式左侧加色条）
         if case .seg(.netBoth) = ref {
-            NetSpeedWidget(overview: overview)
+            switch style {
+            case .chip:
+                MenuBarStyleChip(label: "NET", value: text, tint: tint)
+            case .leftBar:
+                HStack(spacing: 4) {
+                    MenuBarStyleVBar(tint: tint)
+                    NetSpeedWidget(overview: overview)
+                }
+            default:
+                NetSpeedWidget(overview: overview)
+            }
         } else {
-            MiniSegment(label: ref.menuLabel,
-                        value: MenuBarMonitors.valueText(ref,
-                                                         overview: overview,
-                                                         live: live,
-                                                         sensors: sensors),
-                        valueIcon: Self.fanIcon(ref))
+            switch style {
+            case .bar:
+                MenuBarStyleBar(label: ref.menuLabel, value: text, tint: tint, valueIcon: icon,
+                                progress: MenuBarMonitors.fillProgress(for: ref, overview: overview,
+                                                                       live: live, sensors: sensors))
+            case .leftBar:
+                MenuBarStyleLeftBar(label: ref.menuLabel, value: text, tint: tint, valueIcon: icon)
+            case .fill:
+                MenuBarStyleFill(label: ref.menuLabel, value: text, tint: tint,
+                                 progress: MenuBarMonitors.fillProgress(for: ref, overview: overview,
+                                                                        live: live, sensors: sensors))
+            case .chip:
+                MenuBarStyleChip(label: ref.menuLabel, value: text, tint: tint)
+            case .minimal:
+                MenuBarStyleMinimal(label: ref.menuLabel, value: text, valueIcon: icon,
+                                    level: MenuBarMonitors.thresholdLevel(for: ref, overview: overview,
+                                                                          live: live, sensors: sensors))
+            }
         }
     }
 
@@ -741,6 +961,194 @@ struct MonitorSegmentView: View {
     static func fanIcon(_ ref: SegmentRef) -> String? {
         guard case .seg(let s) = ref, s == .cpuFan || s == .gpuFan else { return nil }
         return "fanblades"
+    }
+}
+
+// MARK: - 逐项样式渲染（2026-12-19，对应模拟稿样式 1 / 3 / 10 / 11 / 12）
+
+/// 样式 1：双行 + 彩色底条（原 v4 规格：标签 6.6pt / 数值 10.5pt semibold /
+/// 1.5pt 彩色底条；无占比语义的项只留双行，不画底条）
+private struct MenuBarStyleBar: View {
+    let label: String
+    let value: String
+    let tint: Color
+    let valueIcon: String?
+    let progress: Double?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(label)
+                .font(.system(size: 6.6, weight: .semibold))
+                .kerning(0.35)
+                .foregroundStyle(Color.primary.opacity(0.60))
+                .lineLimit(1)
+                .fixedSize()
+            HStack(spacing: 2) {
+                if let valueIcon {
+                    Image(systemName: valueIcon)
+                        .font(.system(size: 8.5, weight: .regular))
+                }
+                Text(value)
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            if let progress {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.16))
+                    Capsule().fill(tint)
+                        .frame(width: max(1.5, 21 * CGFloat(min(max(progress, 0), 1))))
+                }
+                .frame(width: 21, height: 1.5)
+                .padding(.top, 1)
+            }
+        }
+        .frame(minWidth: 27, alignment: .center)
+        .padding(.trailing, 3)
+    }
+}
+
+/// 左侧竖色条（样式 3）
+private struct MenuBarStyleVBar: View {
+    let tint: Color
+    var body: some View {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+            .fill(LinearGradient(colors: [tint, tint.opacity(0.62)],
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: 2.5, height: 15)
+    }
+}
+
+private struct MenuBarStyleLeftBar: View {
+    let label: String
+    let value: String
+    let tint: Color
+    let valueIcon: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            MenuBarStyleVBar(tint: tint)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(label)
+                    .font(.system(size: 6.6, weight: .semibold))
+                    .kerning(0.35)
+                    .foregroundStyle(Color.primary.opacity(0.60))
+                    .lineLimit(1)
+                    .fixedSize()
+                HStack(spacing: 2) {
+                    if let valueIcon {
+                        Image(systemName: valueIcon)
+                            .font(.system(size: 8.5, weight: .regular))
+                    }
+                    Text(value)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                }
+                .fixedSize()
+            }
+        }
+        .padding(.trailing, 3)
+    }
+}
+
+/// 样式 12：背景占比填充（固定 32×20 单元格，底部半透明类别色按占比填充）
+private struct MenuBarStyleFill: View {
+    let label: String
+    let value: String
+    let tint: Color
+    let progress: Double?
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.primary.opacity(0.07))
+            if let progress {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(tint.opacity(0.30))
+                    .frame(height: max(1, 20 * CGFloat(min(max(progress, 0), 1))))
+            }
+            VStack(spacing: 0) {
+                Text(label)
+                    .font(.system(size: 6.6, weight: .semibold))
+                    .kerning(0.35)
+                    .foregroundStyle(Color.primary.opacity(0.60))
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            .padding(.bottom, 1)
+        }
+        .frame(width: 32, height: 20)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .padding(.trailing, 2)
+    }
+}
+
+/// 样式 10：彩色胶囊 Chip（单行：小标签 + 数值，淡色底 + 细描边）
+private struct MenuBarStyleChip: View {
+    let label: String
+    let value: String
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 6.4, weight: .bold))
+                .kerning(0.35)
+                .opacity(0.72)
+            Text(value)
+                .font(.system(size: 9.6, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 5)
+        .frame(height: 17)
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(tint.opacity(0.18)))
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .strokeBorder(tint.opacity(0.26), lineWidth: 0.8))
+        .fixedSize()
+        .padding(.trailing, 2)
+    }
+}
+
+/// 样式 11：极简双行（无装饰），仅超阈值时数值变橙/红
+private struct MenuBarStyleMinimal: View {
+    let label: String
+    let value: String
+    let valueIcon: String?
+    let level: Int
+
+    private var valueColor: Color {
+        switch level {
+        case 2: return Theme.dyn(light: 0xD92D20, dark: 0xFF6B5E)
+        case 1: return Theme.dyn(light: 0xD9480F, dark: 0xFF9C6B)
+        default: return .primary
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(label)
+                .font(.system(size: 6.8, weight: .medium))
+                .kerning(0.35)
+                .foregroundStyle(Color.primary.opacity(0.60))
+                .lineLimit(1)
+                .fixedSize()
+            HStack(spacing: 2) {
+                if let valueIcon {
+                    Image(systemName: valueIcon)
+                        .font(.system(size: 8.5, weight: .regular))
+                }
+                Text(value)
+                    .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .foregroundStyle(valueColor)
+            }
+            .fixedSize()
+        }
+        .padding(.trailing, 3)
     }
 }
 

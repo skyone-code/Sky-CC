@@ -7,7 +7,7 @@ import SwiftUI
 /// **2026-11-17（用户要求）：从设置页拆回「设备控制」页，独立成卡放在「散热模式」上方**
 /// —— 它调的是实时生效的 GPU 注入行为，与设置页那批「设一次就不动」的持久项不同类。
 /// **2026-11-24（用户拍板）白名单化**：开关只管注入总闸；只有名单里的 app 默认拿独显，
-/// 其余跟随系统。原「使用核显的 App」例外名单废弃（旧 exclude 字段不再读取）。
+/// 其余跟随系统。2026-12-19 起名单内进程同时接管 VideoToolbox 硬件编解码。原「使用核显的 App」例外名单废弃（旧 exclude 字段不再读取）。
 ///
 /// 这里只提供**段落**（不带 Card 外壳），由 ControlView 用 `Card(title:)` 包起来，
 /// 卡片标题即「显卡 · 独显白名单」。
@@ -40,7 +40,7 @@ struct GpuRouteSection: View {
         if gpuOn {
             return gpuIncludes.isEmpty
                 ? "已开启：白名单为空，暂时没有 app 被接管"
-                : "已开启：白名单里的 \(gpuIncludes.count) 个 app 默认拿独显，其余跟随系统"
+                : "已开启：白名单里的 \(gpuIncludes.count) 个 app 的 Metal / VideoToolbox 走独显，其余跟随系统"
         }
         return "已关闭：完全不注入，所有 app 跟随系统（默认核显）"
     }
@@ -54,7 +54,7 @@ struct GpuRouteSection: View {
                     Text("启用显卡路由").font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Theme.txt)
                     if !hideCardSubs {
-                        Text("注入机制的总闸：开启后新启动的进程会载入路由组件，但只有下面白名单里的 app 才默认拿到独显（RTX 2070S），名单外的 app 一律跟随系统（内屏挂在核显上）。关闭则完全不注入。")
+                        Text("注入机制的总闸：开启后新启动的进程会载入路由组件，但只有下面白名单里的 app 才会把 Metal（默认设备与设备枚举）和 VideoToolbox 硬件编解码路由到独显（RTX 2070S）；名单外 app 一律跟随系统。系统关键进程由 dylib 自动保护。关闭则完全不注入。")
                             .font(.system(size: 10.5))
                             .foregroundStyle(Theme.dim2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -195,11 +195,7 @@ struct GpuRouteSection: View {
                 if let front = gpuInfo["frontApp"] as? String, !front.isEmpty,
                    !gpuIncludes.contains(front) {
                     Button {
-                        if front.hasPrefix("com.apple.") {
-                            gpuMsg = "系统 App（\(front)）会拒绝注入，加了也不生效，不添加"
-                        } else {
-                            setGpuInclude(front, on: true)
-                        }
+                        setGpuInclude(front, on: true)
                     } label: {
                         Label("当前最前面的 App（\(front)）", systemImage: "rectangle.inset.filled")
                     }
@@ -260,10 +256,6 @@ struct GpuRouteSection: View {
         }
         if gpuIncludes.contains(id) {
             gpuMsg = "\(id) 已经在白名单里"
-            return
-        }
-        if id.hasPrefix("com.apple.") {
-            gpuMsg = "系统 App（\(id)）会拒绝注入，加了也不生效，不添加"
             return
         }
         setGpuInclude(id, on: true)

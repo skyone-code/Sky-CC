@@ -25,6 +25,33 @@ LEGACY=/usr/local/lib/gpu-router.dylib
 /usr/sbin/chown root:wheel "$LIBDIR" "$DYLD" "$CCDIR" "$CCDYLD" 2>/dev/null || true
 /bin/chmod 755 "$LIBDIR" "$CCDIR" 2>/dev/null || true
 /bin/chmod 644 "$DYLD" "$CCDYLD" 2>/dev/null || true
+# 在最终落地位置重签并校验：防止 payload 的 mtime/签名缓存失配导致
+# 全局 DYLD_INSERT_LIBRARIES 注入的 gpu-router.dylib 被 AMFI 拒绝映射。
+# 与 DMG 安装器一致：写同目录临时文件 → 签名/校验 → 原子 mv 换新 inode，
+# 不原地改写已落地文件（原地改写本身可能再次造成 vnode 签名缓存时间失配）。
+resign_dylib_atomically() {
+  _dst="$1"
+  [ -f "$_dst" ] || return 0
+  _dir=$(/usr/bin/dirname "$_dst")
+  _tmp="${_dst}.postinstall.$$"
+  /bin/rm -f "$_tmp"
+  /bin/cp "$_dst" "$_tmp" || { /bin/rm -f "$_tmp"; return 1; }
+  /usr/sbin/chown root:wheel "$_tmp" || { /bin/rm -f "$_tmp"; return 1; }
+  /bin/chmod 644 "$_tmp" || { /bin/rm -f "$_tmp"; return 1; }
+  /usr/bin/codesign --force --sign - "$_tmp" || { /bin/rm -f "$_tmp"; return 1; }
+  /usr/bin/codesign --verify --strict "$_tmp" || { /bin/rm -f "$_tmp"; return 1; }
+  /bin/mv -f "$_tmp" "$_dst" || { /bin/rm -f "$_tmp"; return 1; }
+  /usr/bin/codesign --verify --strict "$_dst" || return 1
+  return 0
+}
+if [ -f "$DYLD" ]; then
+  resign_dylib_atomically "$DYLD" \
+    || { echo "错误：gpu-router.dylib 代码签名或校验失败" >&2; exit 2; }
+fi
+if [ -f "$CCDYLD" ]; then
+  resign_dylib_atomically "$CCDYLD" \
+    || { echo "错误：skycc-continuity.dylib 代码签名或校验失败" >&2; exit 2; }
+fi
 # 3.2.9 时代连续互通 dylib 曾住 GPUBundles，升级后清掉旧落点
 /bin/rm -f "$LIBDIR/skycc-continuity.dylib" 2>/dev/null || true
 

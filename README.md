@@ -39,7 +39,7 @@
 
 ## 🎛 设备控制
 
-- **显卡路由热切换**：白名单模式——名单内的 app 被注入 `gpu-router.dylib` 接管 Metal 默认设备、强制走独显，名单外 app 完全不受影响；无需注销、秒级生效、随时可关
+- **显卡路由热切换**：白名单模式——名单内 app 被注入 `gpu-router.dylib`，Metal 默认设备/设备枚举与 VideoToolbox 硬件编解码（NVDEC/NVENC）路由到独显，名单外 app 完全不受影响；Chromium/Electron/WebKit 等 GPU 与媒体 Helper 自动按最外层 app 归属；系统关键进程自动保护；无需注销、秒级生效、随时可关
 - **散热模式**：安静 / 均衡 / Boost 三档，按 EC 位下发并回读确认
 - **风扇**：手动档位与温控曲线两种玩法
 - **电池充电阈值**：长期插电党可以把充电上限压下来护电池
@@ -137,7 +137,7 @@
 <details>
 <summary><b>显卡路由开了，但某些 app 还在用核显？</b></summary>
 
-白名单模式的设计如此：只有加入名单的 app 被接管，名单外的 app 完全不干预。把目标 app 加进名单即可；已在运行的 app 需要重启一次才生效。
+白名单模式的设计如此：只有加入名单的 app 被接管，名单外的 app 完全不干预。把目标 app 加进名单即可；已在运行的 app 及其 Helper 需要退出后重开。GPU/媒体 Helper 位于外层 `.app` 包内时会自动归属到外层 app，不需要单独添加 Helper ID。OpenGL/CGL 与 OpenCL 本机没有 NVIDIA renderer，无法路由；系统 `VTDecoderXPCService` 不由 DYLD 直接注入，VideoToolbox codec 会话仍在发起调用的 app/Helper 侧判定。QuickLook 等系统扩展不属于外层视频 app，默认不按文件来源强行路由。
 </details>
 
 <details>
