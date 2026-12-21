@@ -90,17 +90,10 @@ struct MonitorView: View {
             // 2026-12-14：风扇卡在本页，声明实时转速租约（helper 才按 1 秒读 EC），离开即收回。
             store.demandFast(true, page: "performance")
             store.demandLiveFan(true, page: "performance")
-            // 2026-11-14（用户反馈）：Wi-Fi SSID 被 macOS 14 的定位服务门控，
-            // 系统设置里不会主动出现本 app 的条目 —— 进页申请一次，系统弹授权框。
-            LocationPermission.shared.requestIfNeeded()
         }
         .onDisappear {
             store.demandFast(false, page: "performance")
             store.demandLiveFan(false, page: "performance")
-        }
-        // 授权刚批下来：立即拉一拍快照，SSID 下一秒就出现在网络卡里
-        .onReceive(NotificationCenter.default.publisher(for: .locationAuthChanged)) { _ in
-            Task { await store.refresh() }
         }
     }
 

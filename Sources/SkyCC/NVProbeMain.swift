@@ -23,6 +23,9 @@
 //  · 解码探针（VP9/VP8/MPEG2/VC1）：裸格式描述 + RequireHW 建 session，
 //    CREATED = 该格式硬解链路通；H.264/HEVC 不走此探针（其解码器注册在
 //    VTDecoderXPCService 侧，进程内探针测不到）——用真实码流往返验证。
+//  · VC1 例外：NVDEC 的 VC-1 会话启动要求 SampleDescriptionExtensionAtoms
+//    里带合法 dvc1（VC-1 Advanced sequence header），裸描述会报 no dvc1 atom
+//    并返回 -12910，导致体检误判成 CPU 解码。
 //
 
 import Foundation
@@ -46,7 +49,7 @@ enum NVProbeMain {
         decProbe(kCMVideoCodecType_VP9, key: "VP9_DEC")
         decProbe(FourCC("vp08"), key: "VP8_DEC")
         decProbe(kCMVideoCodecType_MPEG2Video, key: "MPEG2_DEC")
-        decProbe(FourCC("vc-1"), key: "VC1_DEC")
+        decProbe(FourCC("vc-1"), key: "VC1_DEC", extensions: vc1Extensions)
 
         // ── NVENC 注册 + 编→解真实往返（H.264 / HEVC，文档 §四口径）──
         let hv = dlopen(bundleDir + "/libnvencvt.dylib", RTLD_NOW)
@@ -76,10 +79,22 @@ enum NVProbeMain {
     }
 
     // MARK: 解码会话探针（CREATED = 硬解链路通）
-    private static func decProbe(_ codec: CMVideoCodecType, key: String) {
+
+    /// 1920×1080 VC-1 Advanced 的 dvc1 样本描述扩展（sequence header + entry point）。
+    private static let vc1Extensions: CFDictionary = {
+        let atom: [String: Any] = ["dvc1": Data([
+            0xC6, 0x60, 0x04, 0x00, 0x00, 0x00, 0x1D, 0x00, 0x00, 0x01, 0x0F, 0xDB, 0xFE, 0x3B,
+            0xF2, 0x1B, 0xCA, 0x3B, 0xF8, 0x86, 0xF1, 0x80, 0xC9, 0x0A, 0x2C, 0xB5, 0x6F, 0x27,
+            0x04, 0x00, 0x00, 0x01, 0x0E, 0x5A, 0xDF, 0xF8, 0x40,
+        ])]
+        return [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atom as CFDictionary] as CFDictionary
+    }()
+
+    private static func decProbe(_ codec: CMVideoCodecType, key: String,
+                                 extensions: CFDictionary? = nil) {
         var fmt: CMVideoFormatDescription?
         let fs = CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: codec,
-            width: 1920, height: 1080, extensions: nil, formatDescriptionOut: &fmt)
+            width: 1920, height: 1080, extensions: extensions, formatDescriptionOut: &fmt)
         guard fs == noErr, let f = fmt else {
             print("\(key)=FAILED reason=fmt \(fs)"); return
         }

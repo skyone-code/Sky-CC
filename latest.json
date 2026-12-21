@@ -1,12 +1,12 @@
 {
-  "tag": "4.0.1",
-  "version": "4.0.1",
-  "dmg_name": "Sky CC-4.0.1-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.1/Sky%20CC-4.0.1-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-4.0.1-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.1/Sky%20CC-4.0.1-LAPQC71x.pkg",
-  "size": 10885713,
-  "sha256": "47a668e99615d05e58e5f4e670f15d25e71c345723c94d8907235857743a1e8d",
-  "published_at": "2026-12-20T03:27:56+08:00",
-  "notes": "4.0.1 · 2026-12-20\n\n新增\n\n- 显卡路由新增 VideoToolbox 硬件编解码路由：白名单进程首次使用时加载 libnvencvt.dylib 注册 NVDEC/NVENC，覆盖 H.264/HEVC 硬编硬解及 VP9/MPEG2/MPEG4 硬解\n- Metal 接管扩展至 MTLCopyAllDevices 与带 observer 的设备枚举，默认设备与设备列表统一只返回独显；支持 OPTIMUS_LAUNCH=0/1 单次回退/强制开启\n- Chromium / Electron / WebKit 等嵌套 Helper 自动回溯最外层 .app，白名单与 exclude 同时匹配 Helper 和外层 App Bundle ID；Apple GUI 应用可手动加入白名单，系统后台进程仍受保护\n- 菜单栏弹窗改版：渐变 S 顶栏、连接状态胶囊、打开/退出控制台圆形图标按钮；散热模式与系统功耗独立卡片，显卡路由与基准模式收纳为无标题快捷设置卡\n- 状态栏监控条支持逐项样式（底条 / 竖条 / 填充 / 胶囊 / 阈值）与「统一套用」；填充进度温度按 0–100 映射，网速、频率等无占比项不提供填充样式\n\n修复\n\n- 修复安装时原地覆盖 gpu-router.dylib 导致 AMFI 签名缓存 mtime 失配、全系统新进程被 SIGKILL 的问题：DMG 安装器与 pkg 构建改为临时文件重签并严格校验后原子替换，DMG 安装器补齐 skycc-continuity.dylib 安装\n- 卸载器补齐连续互通注入库、ContinuityCaptureAgent 注入任务还原与 /tmp/skycc-continuity-* 标记清理\n- pkg postinstall 与 app 内 ensureSystemDylib() 改为临时文件签名校验后原子替换；注入前校验系统落点签名与内容，避免首选路径残留旧/未签名副本时被误注入\n- 策略文件写入后若 launchd 环境同步失败则回滚，避免界面名单与实际注入策略不一致\n- 修复显卡路由设备枚举缓存并发读取、多独显误选最后一个设备的问题；状态栏硬盘温度在找不到对应 bsd 时不再回退显示其他硬盘温度"
+  "tag": "4.0.2",
+  "version": "4.0.2",
+  "dmg_name": "Sky CC-4.0.2-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.2/Sky%20CC-4.0.2-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-4.0.2-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.2/Sky%20CC-4.0.2-LAPQC71x.pkg",
+  "size": 10882902,
+  "sha256": "eb71e68da6c01e39f0a7b3c130a23dbe2a28618617b88dfe3b26f840111260c0",
+  "published_at": "2026-12-22T03:04:12+08:00",
+  "notes": "4.0.2 · 2026-12-22\n\n修复\n\n- 修复网卡驱动包在 Gitee 源下下载 404：Gitee 兜底下载与 Release 页面链接补上 tag 的 v 前缀，下载改为按「精确资产地址 → Gitee 带/不带 v → GitHub」逐级回退\n- 修复体检中心将 VC-1 解码误判为 CPU 解码：为 NVDEC 探针补齐 VC-1 所需的 dvc1 序列头扩展，正确识别已支持的硬件解码能力\n- 移除性能监测页遗留的定位权限申请与 Info.plist 定位说明，并停止读取不再展示的 SSID / BSSID"
 }

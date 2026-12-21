@@ -24,16 +24,38 @@ enum NetworkPackage {
     /// 最近一次检查成功用的源（下载 URL 跟随同一源）
     static let sourceKey = "network.pkg.latestSource"
 
+    /// 统一成不带 v 的包版本（Gitee/GitHub tag 可能带 v，资产名始终不带 v）
+    static func normalizedTag(_ tag: String) -> String {
+        tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    }
+    /// Gitee 仓 tag 与 GitHub 一致带 v（实测 v2.5.19 / v2.6）
+    static func giteeTag(_ tag: String) -> String { "v\(normalizedTag(tag))" }
+
     /// release 资产名（2026-11-15 用户定案）
-    static func assetName(tag: String) -> String { "AirportItlwm-AX200-\(tag).zip" }
-    static func downloadURL(tag: String) -> String {
-        // 检查更新时 API 给过精确资产地址就优先用（哪个源通的就用哪个）
-        if let r = NetworkUpdate.cachedRelease(), r.tag == tag,
-           let u = r.assetURL, !u.isEmpty { return u }
+    static func assetName(tag: String) -> String { "AirportItlwm-AX200-\(normalizedTag(tag)).zip" }
+
+    /// 候选下载地址：优先检查更新拿到的精确资产地址，其次按当前源兜底。
+    /// Gitee 仓 tag 带 v；同时保留无 v 兜底，防后续 tag 规则变化。
+    static func downloadCandidates(tag: String) -> [String] {
+        let t = normalizedTag(tag)
+        let name = assetName(tag: t)
+        var urls: [String] = []
+        if let r = NetworkUpdate.cachedRelease(), normalizedTag(r.tag) == t,
+           let u = r.assetURL, !u.isEmpty { urls.append(u) }
+        let giteeV = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/v\(t)/\(name)"
+        let giteePlain = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(t)/\(name)"
+        let github = "https://github.com/\(repo)/releases/download/v\(t)/\(name)"
         if UserDefaults.standard.string(forKey: sourceKey) == ReleaseFallback.Source.gitee.rawValue {
-            return "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(tag)/\(assetName(tag: tag))"
+            urls += [giteeV, giteePlain, github]
+        } else {
+            urls += [github, giteeV, giteePlain]
         }
-        return "https://github.com/\(repo)/releases/download/v\(tag)/\(assetName(tag: tag))"
+        var seen = Set<String>()
+        return urls.filter { seen.insert($0).inserted }
+    }
+
+    static func downloadURL(tag: String) -> String {
+        downloadCandidates(tag: tag).first ?? "https://github.com/\(repo)/releases/download/v\(normalizedTag(tag))/\(assetName(tag: tag))"
     }
     static var releasesURL: String { "https://github.com/\(repo)/releases" }
 }
@@ -334,15 +356,17 @@ enum NetworkUpdate {
     private static func resolve(tag: String, fromGitee: Bool,
                                 completion: @escaping (Result<NetworkRelease, Error>) -> Void,
                                 onEnrich: ((NetworkRelease) -> Void)? = nil) {
+        let pageURL = fromGitee
+            ? "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(NetworkPackage.giteeRepo)/releases/tag/\(NetworkPackage.giteeTag(tag))"
+            : "https://github.com/\(NetworkPackage.repo)/releases/tag/v\(NetworkPackage.normalizedTag(tag))"
         if let cached = cachedRelease(), cached.tag == tag {
-            save(cached)              // 只刷新 checkedAt（重置节流窗口）
-            completion(.success(cached))
+            var refreshed = cached
+            refreshed.pageURL = pageURL   // 顺手修正旧缓存里缺 v 的 Gitee 页面地址
+            save(refreshed)               // 刷新 checkedAt（重置节流窗口）
+            completion(.success(refreshed))
             enrich(tag: tag, fromGitee: fromGitee, onEnrich: onEnrich)
             return
         }
-        let pageURL = fromGitee
-            ? "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(NetworkPackage.giteeRepo)/releases/tag/\(tag)"
-            : "https://github.com/\(NetworkPackage.repo)/releases/tag/v\(tag)"
         let basic = NetworkRelease(tag: tag, name: tag, published: nil, pageURL: pageURL, notes: "")
         save(basic)
         completion(.success(basic))
@@ -384,7 +408,7 @@ enum NetworkUpdate {
             save(NetworkRelease(tag: tag,
                                 name: dict["name"] as? String ?? tag,
                                 published: published,
-                                pageURL: "\(base)/releases/tag/\(tag)",
+                                pageURL: "\(base)/releases/tag/\(NetworkPackage.giteeTag(tag))",
                                 notes: dict["body"] as? String ?? "",
                                 assetURL: ReleaseFallback.assetURL(in: dict, named: NetworkPackage.assetName(tag: tag))))
             completion(cachedRelease())
@@ -450,35 +474,45 @@ struct NetworkInstaller {
                 emit(.failed("无法创建临时目录")); return
             }
 
-            // 1) 下载 release 资产
-            guard let url = URL(string: NetworkPackage.downloadURL(tag: tag)) else {
-                emit(.failed("无法构造下载地址")); return
-            }
+            // 1) 下载 release 资产：按候选地址逐个尝试（精确资产地址 → 当前源兜底 → 另一源）
             let archive = work.appendingPathComponent("release.zip")
-            let group = DispatchGroup()
             var moveError: String?
-            group.enter()
-            let task = URLSession.shared.downloadTask(with: url) { tmpURL, response, err in
-                defer { group.leave() }
-                if let err {
-                    moveError = err.localizedDescription
-                    return
+            var downloaded = false
+            for urlString in NetworkPackage.downloadCandidates(tag: tag) {
+                guard let url = URL(string: urlString) else { continue }
+                let group = DispatchGroup()
+                var attemptError: String?
+                group.enter()
+                let task = URLSession.shared.downloadTask(with: url) { tmpURL, response, err in
+                    defer { group.leave() }
+                    if let err {
+                        attemptError = err.localizedDescription
+                        return
+                    }
+                    if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
+                        attemptError = "下载失败（HTTP \(code)）：\(urlString)"
+                        return
+                    }
+                    guard let tmpURL else { attemptError = "下载未返回文件"; return }
+                    do { try fm.moveItem(at: tmpURL, to: archive) }
+                    catch { attemptError = error.localizedDescription }
                 }
-                if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
-                    moveError = "下载失败（HTTP \(code)）：确认 \(NetworkPackage.repo) release v\(tag) 里有 \(NetworkPackage.assetName(tag: tag))"
-                    return
+                let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
+                    emit(.downloading(progress: obj.fractionCompleted))
                 }
-                guard let tmpURL else { moveError = "下载未返回文件"; return }
-                do { try fm.moveItem(at: tmpURL, to: archive) }
-                catch { moveError = error.localizedDescription }
+                task.resume()
+                group.wait()
+                _ = obs
+                if attemptError == nil {
+                    downloaded = true
+                    break
+                }
+                moveError = attemptError
             }
-            let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
-                emit(.downloading(progress: obj.fractionCompleted))
+            if !downloaded {
+                let msg = moveError ?? "下载失败"
+                emit(.failed("\(msg)：确认网卡驱动 release 里有 \(NetworkPackage.assetName(tag: tag))")); return
             }
-            task.resume()
-            group.wait()
-            _ = obs
-            if let moveError { emit(.failed(moveError)); return }
 
             // 2) 解压（ditto 处理 zip）
             emit(.extracting)

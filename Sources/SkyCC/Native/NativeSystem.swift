@@ -832,8 +832,8 @@ enum NativeSystem {
 
     // MARK: Wi-Fi（CoreWLAN，原生；不 spawn airport/networksetup）
     //
-    // SSID 在 macOS 14+ 需要「定位服务」授权，LaunchAgent 里通常拿不到 —— 拿不到就
-    // 不编造，返回 nil 让界面显示「需定位权限」。RSSI / 速率 / 信道 / 安全类型不需要授权。
+    // 界面只展示 RSSI / 速率 / 信道 / 安全类型，不再读取受定位服务门控的
+    // SSID / BSSID，避免触发定位权限依赖。
     private static var wifiTime: Double = 0
     private static var wifiCache: [String: Any] = [:]
 
@@ -850,7 +850,6 @@ enum NativeSystem {
         out["available"] = true
         out["power_on"] = iface.powerOn()
         out["interface"] = iface.interfaceName ?? ""
-        if let ssid = iface.ssid(), !ssid.isEmpty { out["ssid"] = ssid }
         out["rssi_dbm"] = iface.rssiValue()          // 0 = 未关联
         out["noise_dbm"] = iface.noiseMeasurement()
         out["tx_rate_mbps"] = iface.transmitRate()
@@ -867,7 +866,6 @@ enum NativeSystem {
             out["channel_width_mhz"] = ch.channelWidth.rawValue
         }
         out["security"] = securityLabel(iface.security())
-        out["bssid"] = iface.bssid() ?? NSNull()
         return out
     }
 
