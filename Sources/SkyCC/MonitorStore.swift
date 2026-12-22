@@ -303,7 +303,7 @@ final class MonitorStore {
     var net: [String: Any] { BackendService.dict(overview, "net") ?? [:] }
     var gpus: [[String: Any]] { (BackendService.array(overview, "gpus") as? [[String: Any]]) ?? [] }
 
-    /// 独显利用率（NVAccel 发布的 PerformanceStatistics，驱动 2.6.3 起）
+    /// 独显利用率（NVMTL/NVML 新接口；旧驱动回退 NVAccel.PerformanceStatistics）
     ///
     /// `available == false`：NVAccel 服务不在（驱动没装 / 没加载）。
     /// `reported == false`：服务在，但这一拍没有利用率键 —— 驱动查询失败，

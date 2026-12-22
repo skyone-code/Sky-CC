@@ -305,8 +305,8 @@ case "sensors":
     printJSON(SMCSnapshot.snapshot())
 
 case "dgpu":
-    // 独显利用率（NVAccel 发布的 PerformanceStatistics，驱动 2.6.3 起）：
-    // 诊断驱动到底有没有上报。读一次 IORegistry 就够，sampleOnce() 与 snapshot() 等价。
+    // 独显利用率（NVMTL/NVML 新接口，旧驱动回退 NVAccel.PerformanceStatistics）：
+    // 诊断驱动到底有没有上报。sampleOnce() 与 snapshot() 等价。
     printJSON(NVAccelUtil.sampleOnce())
 
 case "sys":

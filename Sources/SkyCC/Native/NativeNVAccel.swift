@@ -1,7 +1,16 @@
 import Foundation
 import IOKit
 
-/// 独显（NVIDIA）利用率 —— 直接读 NVAccel 发布的 `PerformanceStatistics`。
+/// 独显（NVIDIA）监控 —— 主路径走 NVMTL / NVML 新接口，旧 NVAccel 接口只作兜底。
+///
+/// 2026-12-22 起：`NVMTLBridge` 动态加载 `/Library/NullMoth/nvml/libnvidia-ml.dylib`
+/// 导出的 `nvmtl_snapshot_json()`，拿到与 `nvmtl-smi` / NVML 同一份快照
+/// （优先 `debug.nvgpu_*` 的毫瓦级功耗、驱动版本、风扇、PCIe 错误等）。
+/// 只有新库不存在或旧驱动没有该符号时，才回退本文件后半段的旧 `PerformanceStatistics` 读取。
+///
+/// 下面是旧接口的历史背景，保留作兜底实现说明：
+///
+/// 以前直接读 NVAccel 发布的 `PerformanceStatistics`。
 ///
 /// 背景（2026-10-28 换实现）：以前是**我们自己**去开 RM 通道，
 ///   IOServiceOpen("NVAccel") → SEL_ESC(1) → RM_ALLOC ROOT_CLIENT(0x41) /
@@ -160,7 +169,96 @@ enum NVAccelUtil {
     static func snapshot() -> [String: Any] {
         stateLock.lock()
         defer { stateLock.unlock() }
+        if let json = NVMTLBridge.snapshot() {
+            return snapshotFromNVMTL(json)
+        }
+        return legacySnapshotLocked()
+    }
 
+    /// 新接口：libnvidia-ml.dylib 导出的 nvmtl_snapshot_json()。
+    /// 字段仍然保持 SkyCC 旧 payload 的名字，界面不用改解析。
+    private static func snapshotFromNVMTL(_ j: [String: Any]) -> [String: Any] {
+        func int(_ k: String) -> Int? { (j[k] as? NSNumber)?.intValue }
+        func str(_ k: String) -> String { (j[k] as? String) ?? "" }
+        let valid = UInt64(int("valid") ?? 0)
+        func has(_ bit: UInt64) -> Bool { (valid & (1 << bit)) != 0 }
+
+        var out: [String: Any] = [
+            "available": true, "reported": false,
+            "gr_pct": 0.0, "fb_pct": 0.0, "enc_pct": 0.0, "dec_pct": 0.0,
+            "gr_avg5_pct": 0.0, "gr_avg15_pct": 0.0,
+            "fb_avg5_pct": 0.0, "enc_avg5_pct": 0.0, "dec_avg5_pct": 0.0,
+            "samples": 0, "window_s": windowSeconds,
+            "source": "NVMTL.metrics",
+            "backend_source": str("source"),
+        ]
+        out["sensors"] = sensorsFromNVMTL(j, valid: valid)
+
+        // NVMTL_V_UTIL = bit 14。没有这一拍的有效利用率时，不要拿 0 冒充空闲。
+        guard has(14) else {
+            ring.removeAll()
+            return out
+        }
+        let gr = Double(int("util_gpu_pct") ?? 0)
+        let fb = Double(int("util_memory_pct") ?? 0)
+        let enc = Double(int("util_nvenc_pct") ?? 0)
+        let dec = Double(int("util_nvdec_pct") ?? 0)
+        fillUtilLocked(gr: gr, fb: fb, enc: enc, dec: dec, into: &out)
+        return out
+    }
+
+    private static func sensorsFromNVMTL(_ j: [String: Any], valid: UInt64) -> [String: Any] {
+        func has(_ bit: UInt64) -> Bool { (valid & (1 << bit)) != 0 }
+        func int(_ k: String) -> Int? { (j[k] as? NSNumber)?.intValue }
+        func num(_ k: String, valid bit: UInt64) -> Any {
+            guard has(bit), let v = int(k) else { return NSNull() }
+            return v
+        }
+        func mwToW(_ k: String, valid bit: UInt64) -> Any {
+            guard has(bit), let v = int(k) else { return NSNull() }
+            return Double(v) / 1000.0
+        }
+
+        var pcie: [String: Any] = [:]
+        if has(19), let arr = j["pcie_errors"] as? [Any] {
+            let names = ["line_code", "crc", "nak", "l0s", "correctable", "nonfatal", "fatal", "unsupported"]
+            for (i, name) in names.enumerated() where i < arr.count {
+                if let n = arr[i] as? NSNumber { pcie[name] = n.intValue }
+            }
+        }
+
+        var out: [String: Any] = [
+            "mem_temp_c":       num("mem_temp_c", valid: 20),
+            "core_mhz":         num("clock_graphics_mhz", valid: 9),
+            "mem_mhz":          num("clock_memory_mhz", valid: 10),
+            "video_mhz":        num("clock_video_mhz", valid: 12),
+            "core_max_mhz":     (int("clock_graphics_max_mhz").flatMap { $0 > 0 ? $0 : nil }) ?? NSNull(),
+            // 驱动/RUSD 发布的是位掩码（0x1=P0 … 0x100=P8），旧 UI 的 pstateText 直接吃掩码。
+            "pstate":           num("pstate_mask", valid: 13),
+            "power_limit_w":    mwToW("power_limit_mw", valid: 8),
+            "throttle_mask":    num("throttle_reasons", valid: 15),
+
+            "power_avg_w":      mwToW("power_avg_mw", valid: 7),
+            "power_instant_w":  mwToW("power_mw", valid: 6),
+            "pcie_gen":         num("pcie_gen", valid: 17),
+            "pcie_width":       num("pcie_width", valid: 17),
+            "pcie_max_gen":     num("pcie_max_gen", valid: 18),
+            "pcie_max_width":   num("pcie_max_width", valid: 18),
+            "pcie_errors":      pcie,
+            "mem_ctrl_pct":     num("util_mem_ctrl_pct", valid: 21),
+            "nvjpg_pct":        num("util_nvjpg_pct", valid: 14),
+            "nvofa_pct":        num("util_nvofa_pct", valid: 14),
+
+            "vram_used_bytes":  num("vram_used_bytes", valid: 4),
+            "vram_size_bytes":  num("vram_total_bytes", valid: 4),
+        ]
+        if let core = int("core_temp_c"), has(22), core >= 1, core <= 125 { out["core_temp_c"] = core }
+        if let edge = int("edge_temp_c"), has(23), edge >= 1, edge <= 125 { out["edge_temp_c"] = edge }
+        return out
+    }
+
+    /// 旧接口：直接读 NVAccel 的 PerformanceStatistics。新库缺失或旧驱动时兜底。
+    private static func legacySnapshotLocked() -> [String: Any] {
         var out: [String: Any] = [
             "available": false, "reported": false,
             "gr_pct": 0.0, "fb_pct": 0.0, "enc_pct": 0.0, "dec_pct": 0.0,
@@ -190,6 +288,13 @@ enum NVAccelUtil {
         let fb = percent(stats, [keyFb]) ?? 0
         let enc = percent(stats, [keyEnc]) ?? 0
         let dec = percent(stats, [keyDec]) ?? 0
+        fillUtilLocked(gr: gr, fb: fb, enc: enc, dec: dec, into: &out)
+        out["sensors"] = sensorDetail()
+        return out
+    }
+
+    private static func fillUtilLocked(gr: Double, fb: Double, enc: Double, dec: Double,
+                                       into out: inout [String: Any]) {
         let now = Date().timeIntervalSince1970
 
         // 入环（同一拍内被重复调用时不重复记 —— 比如 /api/all 与 /api/snapshot 撞一起）
@@ -208,11 +313,6 @@ enum NVAccelUtil {
         out["enc_pct"] = enc
         out["dec_pct"] = dec
 
-        // 顺带把驱动新发布的整组传感器一起带出去（显存温度 / 频率 / P 级 /
-        // 功耗墙 / 降频掩码），界面在 GPU 卡片里展示。一次 IORegistry 读已经付了，
-        // 多读几个键不花额外代价。
-        out["sensors"] = sensorDetail()
-
         /// 窗口内均值。窗口里一拍都没有时（刚启动、或进程刚从长睡眠醒来）
         /// 退回当前拍 —— 宁可给一个会跳的瞬时值，也不要给 0。
         func average(_ window: Double, _ pick: (Tick) -> Double) -> Double {
@@ -229,7 +329,6 @@ enum NVAccelUtil {
         out["enc_avg5_pct"] = average(5) { $0.enc }
         out["dec_avg5_pct"] = average(5) { $0.dec }
         out["samples"] = ring.filter { now - $0.t <= windowSeconds }.count
-        return out
     }
 
     /// 预热：让 helper 启动后的第一份 `/api/snapshot` 就带上真值。
@@ -262,6 +361,7 @@ enum NVAccelUtil {
     /// 满载时几乎不动（本机实测 CPU 64→89℃ 时它只有 60→62℃），拿它当独显温度
     /// 会同时误导显示和风扇曲线。核心温度只有 TSENS 给得准。
     static func coreTemperatureC() -> Int? {
+        if let c = nvmtlTemperature(key: "core_temp_c", bit: 22) { return c }
         guard let svc = service() else { return nil }
         defer { IOObjectRelease(svc) }
         guard let stats = statsDict(svc) else { return nil }
@@ -287,12 +387,22 @@ enum NVAccelUtil {
     ///
     /// `coreTemperatureC()` 把后者当兜底；这里单独取出来，两者都有时并排显示。
     static func edgeTemperatureC() -> Int? {
+        if let c = nvmtlTemperature(key: "edge_temp_c", bit: 23) { return c }
         guard let svc = service() else { return nil }
         defer { IOObjectRelease(svc) }
         guard let stats = statsDict(svc) else { return nil }
         guard let n = stats[keyTemp] as? NSNumber else { return nil }
         let c = n.intValue
         return (c >= 1 && c <= 125) ? c : nil
+    }
+
+    private static func nvmtlTemperature(key: String, bit: UInt64) -> Int? {
+        guard let j = NVMTLBridge.snapshot(),
+              let v = (j["valid"] as? NSNumber)?.uint64Value,
+              (v & (1 << bit)) != 0,
+              let c = (j[key] as? NSNumber)?.intValue,
+              c >= 1, c <= 125 else { return nil }
+        return c
     }
 
     /// 读取驱动新发布的整组传感器（显存温度 / 频率 / P 级 / 功耗墙 / 降频掩码）。

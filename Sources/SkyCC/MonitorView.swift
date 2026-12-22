@@ -595,7 +595,7 @@ struct MonitorView: View {
         return "GR（3D 引擎）当前 \(Fmt.tridiagonal(store.dgpuUtil))%，"
              + "5 秒均值 \(Fmt.tridiagonal(store.dgpuUtilAvg5))%，"
              + "15 秒均值 \(Fmt.tridiagonal(store.dgpuUtilAvg15))%。\n"
-             + "数据来自 NVAccel 的 PerformanceStatistics。\n"
+             + "数据来自 NVMTL 监控接口（nvmtl_snapshot / NVML）。\n"
              + "功耗 均值 \(wattText(store.dgpuPowerAvg))"
              + " · 瞬时 \(wattText(store.dgpuPowerInstant))"
              + " · 墙 \(wattText(store.dgpuPowerLimit))\n"
@@ -621,10 +621,10 @@ struct MonitorView: View {
 
     private var dgpuHint: String? {
         if !store.dgpuAvailable {
-            return "未找到 NVAccel 服务 —— 驱动未加载或版本太旧，dGPU 利用率不可用。"
+            return "未找到 NVIDIA 监控接口 —— 驱动未加载或版本太旧，dGPU 利用率不可用。"
         }
         if !store.dgpuReported {
-            return "NVAccel 在，但这一拍没有利用率键：驱动查询失败，或样本超过 5 秒没更新。"
+            return "监控接口在，但这一拍没有有效利用率：驱动查询失败，或样本超过 5 秒没更新。"
         }
         return nil
     }

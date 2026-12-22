@@ -456,8 +456,8 @@ enum NativeSystem {
             "cpu_usage": usage,
             "gpu_usage": gpuUsage() as Any,
             "gpu_stats": slim ? gpuDetailSlim() : gpuDetail(),
-            // 独显（NVIDIA）利用率：驱动 2.6.3 起由内核每秒采样并发布到 NVAccel 的
-            // PerformanceStatistics，这里只是读 IORegistry（见 NativeNVAccel）。
+            // 独显（NVIDIA）利用率：优先读 NVMTL/NVML 新监控接口（nvmtl_snapshot），
+            // 旧驱动回退 NVAccel.PerformanceStatistics（见 NativeNVAccel）。
             // 核显那套 IOAccelerator 对 N 卡没有数据。值不可用时 reported=false。
             "dgpu": NVAccelUtil.snapshot(),
             "disk_temp": diskTemp() as Any,

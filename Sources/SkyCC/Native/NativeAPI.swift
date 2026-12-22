@@ -132,7 +132,8 @@ enum NativeAPI {
         // 为了一位开关去加第 18 读不划算；这里只有一次读（~65ms）。
         case "/api/apbeat":
             let s = FanControl.shared.appPresentState()
-            return ["ok": true, "ap_present": s.on, "ctrl1": Int(s.raw)]
+            return ["ok": true, "ap_present": s.on, "ctrl1": Int(s.raw),
+                    "fan_abnormal": (s.raw & 0x20) != 0]
         // Fn 锁实时状态（2026-11-17）：现读 0x074E / 0x07A4 两个字节（~130 ms），
         // **不走** /api/fan 那份 24h 的 misc 缓存 —— Fn+Esc 是硬件事件，
         // 缓存不会跟着变，设置页的开关就会和真实功能脱钩。
@@ -155,6 +156,8 @@ enum NativeAPI {
         case "/api/snapshot":   return allPayload(slim: true)
         // GPU 路由开关状态（是否注入 gpu-router.dylib + 例外名单 + dylib 就位情况）
         case "/api/gpu":        return NativeGPU.state()
+        // NVIDIA 驱动功能开关：实时显示 / 色彩 / TGP / 启动配置 / HEVC 4:4:4（只读状态）
+        case "/api/driver":     return NativeDriverFeatures.state()
         // 触控板开关的真实状态（2026-11-17）：
         // 必须由**调用的进程自己读** —— HID open 需要「输入监控」授权，
         // helper（launchd 起的 LaunchAgent）没有，读到的永远是「未禁用」。
@@ -163,8 +166,8 @@ enum NativeAPI {
         //
         // 旧实现在这里开 RM 通道、一次拷 55,888 字节回来，所以必须有「有人看才 1 秒一次、
         // 没人看降到 10 秒」的节流，app 侧还得经 XPC 把信号送进 helper。
-        // 驱动 2.6.3 自己每秒采样并发布到 PerformanceStatistics，我们只读 IORegistry，
-        // 一次微秒级、无内核锁，节流完全没必要了。
+        // 驱动自己每秒采样并发布遥测；SkyCC 现在优先读 NVMTL/NVML 新接口，
+        // 旧驱动才回退 IORegistry，一次微秒级、无内核锁，节流没必要了。
         // 两条路由留着只为「老 app + 新 helper」升级过渡期不报 404。
         case "/api/dgpu/want", "/api/dgpu/idle":
             return ["ok": true, "deprecated": true]
@@ -987,10 +990,20 @@ enum NativeAPI {
         // 和 0x767 那套不一样 —— 这是**持久状态位**，读-改-写，没有 toggle 语义，
         // 也不会连带抛电源键事件。关掉后键盘背光回到固件的 10 分 40 秒空闲熄灯。
         if let v = params["ap_present"] as? Bool {
+            if !v { FanCurveController.shared.stop() }
             guard let r = fc.setAPPresent(v) else { return ["ok": false, "error": "写入失败"] }
             let now = fc.appPresentState()
-            return ["ok": r.ok, "reply": r.dict,
-                    "ap_present": now.on, "ctrl1": Int(now.raw)]
+            var out: [String: Any] = ["ok": r.ok, "reply": r.dict,
+                                      "ap_present": now.on, "ctrl1": Int(now.raw)]
+            if !r.ok {
+                if r.status == -3 {
+                    out["error"] = "EC 报风扇异常位（0x741 bit5）：整片风扇寄存器拒写，需重启或断电一次"
+                    out["fan_abnormal"] = true
+                } else {
+                    out["error"] = "AP 心跳写入未生效（0x741 回读 0x\(String(format: "%02X", now.raw))）"
+                }
+            }
+            return out
         }
         if let v = params["win_lock"] as? Bool {
             guard let r = fc.setWinKeyLock(v) else { return ["ok": false, "error": "写入失败"] }

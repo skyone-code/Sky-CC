@@ -968,7 +968,7 @@ struct RootView: View {
         // 排在性能监测后（方案 docs/体检中心方案.md）
         // 2026-12-11（用户要求）：NVIDIA 驱动 + 网卡驱动 两页合并为「驱动组件」；
         // 两页的驱动组件状态卡移入体检中心（见 HealthCheckView）
-        case overview, performance, health, menubar, control, lighting, drivers, alldata, settings
+        case overview, performance, health, menubar, control, lighting, drivers, nvdriver, alldata, settings
         var id: String { rawValue }
 
         var title: String {
@@ -981,6 +981,7 @@ struct RootView: View {
             case .control: return "设备控制"
             case .lighting: return "灯光矩阵"
             case .drivers: return "驱动组件"
+            case .nvdriver: return "NVIDIA设置"
             case .alldata: return "全部信息"
             case .settings: return "设置"
             }
@@ -994,6 +995,7 @@ struct RootView: View {
             case .control: return "散热 / 功耗 / 风扇手动 / 充电"
             case .lighting: return "键盘 RGB / 逐键投影 / 海岸灯"
             case .drivers: return "NVIDIA / 网卡 · 一键安装更新"
+            case .nvdriver: return "实时显示 · TGP · 混合输出 / 启动配置 · HEVC 4:4:4"
             case .alldata: return "原生采集的每个字段"
             case .settings: return "外观 / 菜单栏 / 系统调整"
             }
@@ -1007,6 +1009,7 @@ struct RootView: View {
             case .control: return "slider.horizontal.3"
             case .lighting: return "keyboard"
             case .drivers: return "wrench.and.screwdriver"
+            case .nvdriver: return "display"
             case .alldata: return "list.bullet.rectangle"
             case .settings: return "gearshape"
             }
@@ -1020,6 +1023,7 @@ struct RootView: View {
             case .control: return Theme.amber
             case .lighting: return Theme.purple
             case .drivers: return Theme.green
+            case .nvdriver: return Theme.blue
             case .alldata: return Theme.green
             case .settings: return Theme.dim
             }
@@ -1029,7 +1033,7 @@ struct RootView: View {
             switch self {
             case .overview, .performance, .health, .menubar: return "监测"
             case .control, .lighting: return "硬件"
-            case .drivers: return "驱动"
+            case .drivers, .nvdriver: return "驱动"
             case .alldata, .settings: return "系统"
             }
         }
@@ -1369,6 +1373,7 @@ private struct DetailHost: View {
         case .control: ControlView()
         case .lighting: RGBView()
         case .drivers: DriversView()
+        case .nvdriver: DriverFeaturesView()
         case .alldata: AllDataView()
         case .settings: MiscView()
         }

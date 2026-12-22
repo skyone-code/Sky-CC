@@ -655,14 +655,15 @@ final class FanControl {
     ///
     /// 与文档一致：打开软件下发一次，运行期由 helper 的守夜复查（被清才补写）。
     /// 已在位就**一笔都不写**（EC 写次数是稀缺资源，这一位是持久状态）。
-    /// `FAN_ABNORMAL`（bit5）置起时整片风扇寄存器拒写，直接返回 -3 不硬来。
+    /// `FAN_ABNORMAL`（bit5）不再作为拒写 bit0 的条件 —— 实测仍可正常置位。
     @discardableResult
     func assertAPPresent() -> FanReply? {
         guard FanControl.apPresentHold else { return nil }
         bizLock.lock()
         defer { bizLock.unlock() }
         let c1 = readByte(EC.ctrl1)
-        guard (c1 & 0x20) == 0 else { return FanReply(status: -3, result: UInt32(c1)) }
+        // 实测 bit5 置位时 0x741 bit0 仍可正常写入（基准模式路径已交叉验证），
+        // 不能拿 bit5 当作拒写 bit0 的硬门，否则 AP 心跳会永远打不开。
         guard (c1 & EC.ctrl1APPresent) == 0 else { return FanReply(status: 0, result: UInt32(c1)) }
         return ecWriteVerified(EC.ctrl1, c1 | EC.ctrl1APPresent)
     }
@@ -681,10 +682,18 @@ final class FanControl {
         bizLock.lock()
         defer { bizLock.unlock() }
         let c1 = readByte(EC.ctrl1)
-        // FAN_ABNORMAL（bit5）期间整片风扇寄存器拒写，硬写只会多一笔无效流量
-        guard (c1 & 0x20) == 0 else { return FanReply(status: -3, result: UInt32(c1)) }
-        // 先落开关再写 EC：万一写失败，守夜也不会按旧值把用户的选择翻回去
+        // 实测 bit5 置位时 0x741 bit0 仍可写入；不再因为 bit5 直接放弃。
+        // 关闭时按安全顺序先把 0x751 放回 0x00，再清 bit0，避免手动档/基准模式下
+        // 清 bit0 触发 EC 的 FAN_ABNORMAL。
         FanControl.apPresentHold = on
+        if !on {
+            if readByte(EC.fanCtrl) != 0 {
+                guard ecWriteVerified(EC.fanCtrl, 0x00)?.ok == true else {
+                    return FanReply(status: -1, result: UInt32(readByte(EC.ctrl1)),
+                                    steps: "release fanCtrl failed")
+                }
+            }
+        }
         let target = on ? (c1 | EC.ctrl1APPresent) : (c1 & ~EC.ctrl1APPresent)
         guard target != c1 else { return FanReply(status: 0, result: UInt32(c1)) }
         return ecWriteVerified(EC.ctrl1, target)
@@ -701,6 +710,10 @@ final class FanControl {
         defer { bizLock.unlock() }
         let c1 = readByte(EC.ctrl1)
         guard (c1 & EC.ctrl1APPresent) != 0 else { return FanReply(status: 0, result: UInt32(c1)) }
+        // 退出时同样先释放 0x751，再清 bit0，防止残留手动档/基准态触发 FAN_ABNORMAL。
+        if readByte(EC.fanCtrl) != 0 {
+            _ = ecWriteVerified(EC.fanCtrl, 0x00)
+        }
         return ecWriteVerified(EC.ctrl1, c1 & ~EC.ctrl1APPresent)
     }
 
