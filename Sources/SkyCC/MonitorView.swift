@@ -303,6 +303,9 @@ struct MonitorView: View {
             return Self.compactVram(u, Double(capB))
         }()
         let iUtil = BackendService.double(store.overview, "gpu_usage")
+        let iDisplay = BackendService.dict(store.overview, "igpu_display") ?? [:]
+        let iScanoutOnly = (BackendService.string(iDisplay, "role") ?? "") == "scanout-only"
+        let iMode = BackendService.string(iDisplay, "mode") ?? ""
         return Card(title: "GPU",
                     contentPadding: 12,
                     badge: {
@@ -341,7 +344,8 @@ struct MonitorView: View {
                     .foregroundStyle(Theme.amber)
                 }
 
-                gpuFooter(iUtil: iUtil, iVramText: iVramText, iVramPct: iVramPct)
+                gpuFooter(iUtil: iUtil, iVramText: iVramText, iVramPct: iVramPct,
+                          iScanoutOnly: iScanoutOnly, iMode: iMode)
 
                 if let hint = dgpuHint {
                     Text(hint)
@@ -432,8 +436,13 @@ struct MonitorView: View {
     }
 
     /// GPU/核显显存占用两行（从 gpuCard 拆出）
-    private func gpuFooter(iUtil: Double?, iVramText: String, iVramPct: Double) -> some View {
-        VStack(spacing: 0) {
+    private func gpuFooter(iUtil: Double?, iVramText: String, iVramPct: Double,
+                           iScanoutOnly: Bool, iMode: String) -> some View {
+        let modeShort: String = {
+            let s = iMode.components(separatedBy: "@").first ?? iMode
+            return s.isEmpty ? "—" : s.replacingOccurrences(of: "x", with: "×")
+        }()
+        return VStack(spacing: 0) {
             gpuFooterRow(name: dgpuShortName, tint: Theme.purple,
                          icon: "memorychip",
                          metrics: [("显存",
@@ -441,12 +450,21 @@ struct MonitorView: View {
                                     (store.dgpuVramPct ?? 0) / 100, Theme.purple)],
                          hasLeadingGap: true)
             SkyCardDivider()
-            gpuFooterRow(name: igpuDisplayName, tint: Theme.cyan,
-                         icon: "display",
-                         metrics: [("利用率", iUtil.map { "\(Fmt.tridiagonal($0))%" } ?? "—",
-                                    (iUtil ?? 0) / 100, Theme.cyan),
-                                   ("显存", iVramText, iVramPct / 100, Theme.cyan)],
-                         hasLeadingGap: false)
+            if iScanoutOnly {
+                // 混合显示：核显只做面板扫描输出，3D/计算全部走 NVIDIA 独显；
+                // 没有 Intel IOAccelerator，所以这里不显示不存在的占用率。
+                gpuFooterRow(name: "\(igpuDisplayName) · 仅扫描输出", tint: Theme.cyan,
+                             icon: "display",
+                             metrics: [("当前模式", modeShort, 0, Theme.cyan)],
+                             hasLeadingGap: false)
+            } else {
+                gpuFooterRow(name: igpuDisplayName, tint: Theme.cyan,
+                             icon: "display",
+                             metrics: [("利用率", iUtil.map { "\(Fmt.tridiagonal($0))%" } ?? "—",
+                                        (iUtil ?? 0) / 100, Theme.cyan),
+                                       ("显存", iVramText, iVramPct / 100, Theme.cyan)],
+                             hasLeadingGap: false)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 2)

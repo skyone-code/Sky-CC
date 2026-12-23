@@ -65,7 +65,9 @@ enum NativeDriverFeatures {
             tokens.contains { $0 == name || $0.hasPrefix(name + "=") }
         }
 
-        let hybridLevel = value("nmhybrid") ?? 0
+        let rawHybridLevel = value("nmhybrid") ?? 0
+        // 驱动只接受 1...4，其它值（包括 0 和越界值）都按关闭处理。
+        let hybridLevel = (1...4).contains(rawHybridLevel) ? rawHybridLevel : 0
         return [
             "hybrid": hybridLevel >= 1,
             "hybrid_level": hybridLevel,
@@ -73,6 +75,9 @@ enum NativeDriverFeatures {
             "nvfb10bit": present("nvfb10bit"),
             "nvfbvrr": present("nvfbvrr"),
             "nvfbintscale": present("nvfbintscale"),
+            "nvfbdsr": (value("nvfbdsr") ?? 0) > 0,
+            "nvfbhidpi": (value("nvfbhidpi") ?? 0) > 0,
+            "nvfbsurround": (value("nvfbsurround") ?? 0) & 0xff,
             "nvrmtgp": (value("nvrmtgp") ?? 0) > 0,
             "nvrmnvpcf": (value("nvrmnvpcf") ?? 0) > 0,
             "nvrmgps": (value("nvrmgps") ?? 0) > 0,

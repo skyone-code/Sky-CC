@@ -456,6 +456,10 @@ enum NativeSystem {
             "cpu_usage": usage,
             "gpu_usage": gpuUsage() as Any,
             "gpu_stats": slim ? gpuDetailSlim() : gpuDetail(),
+            // 混合显示（nmhybrid=4）下核显只负责面板扫描输出，没有 Intel 3D
+            // 加速器，gpu_usage 自然读不到；把 NMIntelFB 发布的角色与当前
+            // 模式带给界面，明确显示「仅扫描输出」而不是一个假的 0% 或 —。
+            "igpu_display": igpuDisplayInfo(),
             // 独显（NVIDIA）利用率：优先读 NVMTL/NVML 新监控接口（nvmtl_snapshot），
             // 旧驱动回退 NVAccel.PerformanceStatistics（见 NativeNVAccel）。
             // 核显那套 IOAccelerator 对 N 卡没有数据。值不可用时 reported=false。
@@ -589,6 +593,28 @@ enum NativeSystem {
         gpuCacheTime = now
         gpuCache = gpus
         return gpus
+    }
+
+    // MARK: 核显显示角色（NMIntelFB）
+
+    /// 混合显示模式下 NMIntelFB 持有 Intel 面板，NVIDIA 负责渲染，核显不再加载
+    /// Intel 3D 驱动（没有 IOAccelerator，所以读不到「占用率」）。读取 NMIntelFB
+    /// 发布的角色 / 当前模式，供监控页说明「仅扫描输出」而不是显示假 0%。
+    static func igpuDisplayInfo() -> [String: Any] {
+        var info: [String: Any] = [:]
+        ioForEach("NMIntelFB") { svc in
+            if let v = IORegistryEntryCreateCFProperty(
+                svc, "NMIntelFBIgpuRole" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? String {
+                info["role"] = v
+            }
+            if let v = IORegistryEntryCreateCFProperty(
+                svc, "NMIntelFBCurrentMode" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? String {
+                info["mode"] = v
+            }
+        }
+        return info
     }
 
     // MARK: GPU 占用率（IORegistry IOAccelerator PerformanceStatistics，缓存 1s）

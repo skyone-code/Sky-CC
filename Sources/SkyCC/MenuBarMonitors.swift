@@ -677,6 +677,7 @@ final class MenuBarMonitors: NSObject {
             let rpm = BackendService.int(live, "rpm_cpu") ?? 0
             return rpm > 0 ? "\(rpm)" : "—"
         case .igpuUsage:
+            if igpuScanoutOnly(overview) { return "扫描" }
             guard let u = igpuUsage(overview) else { return "—" }
             return String(format: "%.0f%%", u)
         case .igpuVram:
@@ -734,6 +735,13 @@ final class MenuBarMonitors: NSObject {
         return nil
     }
 
+    /// 混合显示（nmhybrid=4）下 NMIntelFB 报 scanout-only：核显只负责面板扫描
+    /// 输出，不加载 Intel 3D 驱动，因此没有可读的占用率。
+    static func igpuScanoutOnly(_ overview: [String: Any]) -> Bool {
+        let d = BackendService.dict(overview, "igpu_display") ?? [:]
+        return (BackendService.string(d, "role") ?? "") == "scanout-only"
+    }
+
     /// 核显占用率：IOAccelerator 的 "Device Utilization %"（overview.gpu_usage）
     static func igpuUsage(_ overview: [String: Any]) -> Double? {
         BackendService.double(overview, "gpu_usage")
@@ -742,6 +750,8 @@ final class MenuBarMonitors: NSObject {
     /// 核显显存占用：overview.gpu_stats 里 IntelAccelerator 条目的
     /// "In use system memory"（iGPU 没有独立显存，这是动态上限下的当前占用）
     static func igpuVramBytes(_ overview: [String: Any]) -> Double? {
+        // 仅扫描输出时没有 IntelAccelerator，别把 NVAccel 那条的显存当成核显
+        guard !igpuScanoutOnly(overview) else { return nil }
         let stats = (BackendService.array(overview, "gpu_stats") as? [[String: Any]]) ?? []
         let entry = stats.first {
             (BackendService.string($0, "io_class") ?? "").localizedCaseInsensitiveContains("Intel")

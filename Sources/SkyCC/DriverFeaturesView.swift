@@ -49,11 +49,14 @@ struct DriverFeaturesView: View {
     @State private var bootArgs = ""
     @State private var bootCurrent = ""
     @State private var bootSource = "nvram"
-    @State private var hybrid = false
+    @State private var hybridLevel = 0
     @State private var bootHdr = false
     @State private var bootTenbit = false
     @State private var bootVrr = false
     @State private var bootIntscale = false
+    @State private var bootDsr = false
+    @State private var bootHidpi = false
+    @State private var bootSurroundMask = 0
     @State private var bootTgp = false
     @State private var bootNvpcf = false
     @State private var bootGps = false
@@ -86,7 +89,8 @@ struct DriverFeaturesView: View {
                 if let lastError {
                     errorBanner(lastError)
                 }
-                liveCard
+                displayCard
+                hybridCard
                 powerCard
                 bootCard
                 profilesCard
@@ -96,7 +100,7 @@ struct DriverFeaturesView: View {
         }
         .environment(\.hideCardSubs, false)
         .pageToolbarHeader(title: "NVIDIA设置",
-                           sub: "实时显示 · TGP · 启动配置 · 3D 配置档 · HEVC 4:4:4",
+                           sub: "显示输出 · 混合输出 · 功耗 · 启动与排障 · 3D 配置档 · 视频编码",
                            icon: "display") {
             HStack(spacing: 6) {
                 if busy {
@@ -115,8 +119,8 @@ struct DriverFeaturesView: View {
                 } else if !runtimeAvailable && loaded {
                     StatusPill(text: "驱动接口离线", color: Theme.amber, dot: true)
                 } else {
-                    StatusPill(text: hybrid ? "混合输出开" : "混合输出关",
-                               color: hybrid ? Theme.purple : Theme.blue, dot: true)
+                    StatusPill(text: hybridLevel > 0 ? "混合输出 L\(hybridLevel)" : "混合输出关",
+                               color: hybridLevel > 0 ? Theme.purple : Theme.blue, dot: true)
                     if bootPending {
                         StatusPill(text: "待重启生效", color: Theme.amber, dot: true)
                     }
@@ -155,18 +159,25 @@ struct DriverFeaturesView: View {
         .skyMSInnerPanel(radius: Tile.radius)
     }
 
-    // MARK: - 实时显示
+    // MARK: - 显示输出
 
-    private var liveCard: some View {
-        Card(title: "实时显示", icon: "display", tint: Theme.blue,
-             trailing: { Chip(text: "实时生效", color: Theme.green) }) {
+    private var displayCard: some View {
+        Card(title: "显示输出", icon: "display", tint: Theme.blue,
+             trailing: {
+                 HStack(spacing: 4) {
+                     Chip(text: "实时生效", color: Theme.green)
+                     if bootPending {
+                         Chip(text: "待重启", color: Theme.amber)
+                     }
+                 }
+             }) {
             VStack(alignment: .leading, spacing: 8) {
                 if loaded && !runtimeAvailable {
                     HStack(alignment: .top, spacing: 7) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(Theme.amber)
-                        Text("未检测到 NVIDIA 显示驱动运行时接口（debug.nvrmfb_*）；实时开关暂不可用，启动配置仍可写入 OpenCore。")
+                        Text("未检测到 NVIDIA 显示驱动运行时接口（debug.nvrmfb_*）；实时开关暂不可用，开机默认项仍可写入 OpenCore。")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -263,102 +274,17 @@ struct DriverFeaturesView: View {
                                    toast: v == 0 ? "饱和度增强已关闭" : "饱和度增强已设为 \(vibranceValueLabel(v))")
                 }
 
-                Text("以上修改立即生效；重启后会回到「启动配置」里的开机默认值。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .cardNote()
-            }
-        }
-    }
+                Divider().overlay(Theme.line)
 
-    // MARK: - 功耗（TGP）
-
-    private var powerCard: some View {
-        Card(title: "功耗", icon: "bolt.fill", tint: Theme.amber,
-             trailing: { Chip(text: "实时生效", color: Theme.green) }) {
-            VStack(alignment: .leading, spacing: 8) {
-                MiscToggleRow(title: "TGP 动态功耗",
-                              sub: "插电时使用更高功耗上限，用电池时自动回到默认",
-                              on: $tgpEnable,
-                              action: {
-                                  applyLiveBool(key: "debug.nvrm_tgp_enable", value: tgpEnable ? 1 : 0,
-                                                label: "TGP", on: tgpEnable)
-                              },
-                              note: "电池侧未验证",
-                              icon: "bolt.fill", tint: Theme.amber)
-                    .disabled(busy || !tgpAvailable)
-
-                if tgpAvailable {
-                    HStack(spacing: 6) {
-                        Chip(text: "模式 \(tgpStateLabel)", color: tgpStateColor)
-                        Chip(text: "电源 \(tgpACLabel)", color: tgpAC == 1 ? Theme.blue : Theme.dim)
-                        Chip(text: "已下发 \(tgpApplies ?? 0) 次", color: Theme.dim)
-                        Chip(text: "状态 \(tgpLastStatus.map { String($0) } ?? "—")",
-                             color: (tgpLastStatus ?? 0) == 0 ? Theme.green : Theme.amber)
-                        Spacer(minLength: 0)
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.dim2)
-                        Text("TGP 管理器未启动：请打开下方启动配置里的「TGP 管理器」并重启。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.dim)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 7)
-                    .skyMSInnerPanel(radius: Tile.radius)
-                }
-
-                Text("这里的开关只控制本次开机是否跟随电源切换；开机后是否自动启动 TGP 管理，由下方的「TGP 管理器」决定。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .cardNote()
-            }
-        }
-    }
-
-    // MARK: - 启动配置
-
-    private var bootCard: some View {
-        Card(title: "启动配置", icon: "power", tint: Theme.green,
-             trailing: {
-                 StatusPill(text: bootPending ? "待重启生效" : "重启生效",
-                            color: bootPending ? Theme.amber : Theme.dim, dot: true)
-             }) {
-            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("当前启动参数")
+                    Text("开机默认显示")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Theme.txt)
                     Spacer(minLength: 4)
-                    Chip(text: bootSource == "oc_config" ? "OpenCore 配置" : "当前 NVRAM",
-                         color: bootSource == "oc_config" ? Theme.green : Theme.dim)
+                    Text("重启后生效")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
                 }
-                Text(bootArgs.isEmpty ? "（空）" : bootArgs)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.dim)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .skyMSInnerPanel(radius: Tile.radius)
-
-                MiscToggleRow(title: "混合输出",
-                              sub: "把 NVIDIA 显卡渲染的画面输出到内屏显示，重启后生效",
-                              on: $hybrid,
-                              action: { applyBootKV(key: "nmhybrid", value: hybrid ? "1" : "0",
-                                                    label: "混合输出") },
-                              icon: "rectangle.on.rectangle", tint: Theme.purple)
-                    .disabled(busy)
-
-                Divider().overlay(Theme.line)
 
                 MiscToggleRow(title: "开机启用 HDR10",
                               sub: "开机默认开启 HDR10，重启生效",
@@ -392,7 +318,131 @@ struct DriverFeaturesView: View {
                               icon: "arrow.up.left.and.arrow.down.right", tint: Theme.green)
                     .disabled(busy)
 
+                MiscToggleRow(title: "DSR 超采样桌面",
+                              sub: "开机生成高于内屏物理分辨率的桌面，再由显示缩放输出，重启后生效",
+                              on: $bootDsr,
+                              action: { applyBootKV(key: "nvfbdsr", value: bootDsr ? "1" : nil,
+                                                    label: "DSR 超采样桌面") },
+                              note: "实验",
+                              icon: "sparkles", tint: Theme.purple)
+                    .disabled(busy)
+
+                MiscToggleRow(title: "HiDPI 扩展桌面",
+                              sub: "给高分屏提供更大工作区的缩放桌面，重启后生效",
+                              on: $bootHidpi,
+                              action: { applyBootKV(key: "nvfbhidpi", value: bootHidpi ? "1" : nil,
+                                                    label: "HiDPI 扩展桌面") },
+                              icon: "macwindow", tint: Theme.blue)
+                    .disabled(busy)
+
+                Text("上方实时项立即生效；重启后会回到下方开机默认值。开机项修改 OpenCore 启动配置，修改前会自动备份原配置。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .cardNote()
+            }
+        }
+    }
+
+    // MARK: - 混合输出与多屏
+
+    private var hybridCard: some View {
+        Card(title: "混合输出与多屏", icon: "rectangle.on.rectangle", tint: Theme.purple,
+             trailing: {
+                 StatusPill(text: bootPending ? "待重启生效" : "重启生效",
+                            color: bootPending ? Theme.amber : Theme.dim, dot: true)
+             }) {
+            VStack(alignment: .leading, spacing: 8) {
+                DriverOptionRow(title: "混合输出",
+                                sub: "由 NVIDIA 渲染并把画面交给内屏显示；模式数字越大越接近 GPU 直接拷贝，重启后生效",
+                                icon: "rectangle.on.rectangle", tint: Theme.purple,
+                                options: [(0, "关闭"), (1, "复制"), (2, "导入"), (3, "自有缓冲"), (4, "拷贝引擎")],
+                                selection: $hybridLevel,
+                                disabled: busy) { v in
+                    applyBootKV(key: "nmhybrid",
+                                value: v == 0 ? nil : String(v),
+                                label: v == 0 ? "关闭混合输出" : "混合输出 L\(v)")
+                }
+
+                DriverOptionRow(title: "多屏拼接",
+                                sub: "把多台 NVIDIA 输出显示器拼成一个超宽桌面；序号按显示输出排列，重启后生效",
+                                icon: "rectangle.split.2x1", tint: Theme.blue,
+                                options: [(0, "关闭"), (3, "0+1"), (7, "0+1+2"), (15, "0–3"), (255, "全部")],
+                                selection: $bootSurroundMask,
+                                disabled: busy) { v in
+                    applyBootKV(key: "nvfbsurround",
+                                value: v == 0 ? nil : String(v),
+                                label: "多屏拼接")
+                }
+
+                Text("以上选项写入 OpenCore 启动配置，重启后生效；修改前会自动备份原配置。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .cardNote()
+            }
+        }
+    }
+
+    // MARK: - 功耗
+
+    private var powerCard: some View {
+        Card(title: "功耗", icon: "bolt.fill", tint: Theme.amber,
+             trailing: {
+                 HStack(spacing: 4) {
+                     Chip(text: "实时生效", color: Theme.green)
+                     if bootPending {
+                         Chip(text: "待重启", color: Theme.amber)
+                     }
+                 }
+             }) {
+            VStack(alignment: .leading, spacing: 8) {
+                MiscToggleRow(title: "TGP 动态功耗",
+                              sub: "插电时使用更高功耗上限，用电池时自动回到默认",
+                              on: $tgpEnable,
+                              action: {
+                                  applyLiveBool(key: "debug.nvrm_tgp_enable", value: tgpEnable ? 1 : 0,
+                                                label: "TGP", on: tgpEnable)
+                              },
+                              note: "电池侧未验证",
+                              icon: "bolt.fill", tint: Theme.amber)
+                    .disabled(busy || !tgpAvailable)
+
+                if tgpAvailable {
+                    HStack(spacing: 6) {
+                        Chip(text: "模式 \(tgpStateLabel)", color: tgpStateColor)
+                        Chip(text: "电源 \(tgpACLabel)", color: tgpAC == 1 ? Theme.blue : Theme.dim)
+                        Chip(text: "已下发 \(tgpApplies ?? 0) 次", color: Theme.dim)
+                        Chip(text: "状态 \(tgpLastStatus.map { String($0) } ?? "—")",
+                             color: (tgpLastStatus ?? 0) == 0 ? Theme.green : Theme.amber)
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.dim2)
+                        Text("TGP 管理器未启动：请打开下方「开机功耗管理」里的「TGP 管理器」并重启。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .skyMSInnerPanel(radius: Tile.radius)
+                }
+
                 Divider().overlay(Theme.line)
+
+                HStack(spacing: 6) {
+                    Text("开机功耗管理")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                    Spacer(minLength: 4)
+                    Text("重启后生效")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
+                }
 
                 MiscToggleRow(title: "TGP 管理器",
                               sub: "开机自动启动 TGP 动态功耗管理，重启生效",
@@ -418,6 +468,43 @@ struct DriverFeaturesView: View {
                               icon: "antenna.radiowaves.left.and.right", tint: Theme.blue)
                     .disabled(busy)
 
+                Text("实时开关只控制本次开机是否跟随电源切换；开机项写入 OpenCore 启动配置，重启后生效。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .cardNote()
+            }
+        }
+    }
+
+    // MARK: - 启动参数与排障
+
+    private var bootCard: some View {
+        Card(title: "启动参数与排障", icon: "power", tint: Theme.green,
+             trailing: {
+                 StatusPill(text: bootPending ? "待重启生效" : "重启生效",
+                            color: bootPending ? Theme.amber : Theme.dim, dot: true)
+             }) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("当前启动参数")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                    Spacer(minLength: 4)
+                    Chip(text: bootSource == "oc_config" ? "OpenCore 配置" : "当前 NVRAM",
+                         color: bootSource == "oc_config" ? Theme.green : Theme.dim)
+                }
+                Text(bootArgs.isEmpty ? "（空）" : bootArgs)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.dim)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .skyMSInnerPanel(radius: Tile.radius)
+
                 MiscToggleRow(title: "禁用 NMIntelFB（排障）",
                               sub: "排障用：临时停用内屏显示驱动，正常使用不要开启",
                               on: $bootDisableIntel,
@@ -427,7 +514,7 @@ struct DriverFeaturesView: View {
                               icon: "wrench.and.screwdriver.fill", tint: Theme.amber)
                     .disabled(busy)
 
-                Text("以上选项修改的是 OpenCore 启动配置，重启后生效；修改前会自动备份原配置。RTD3 因已知冻屏问题暂不提供开关。")
+                Text("这里只放基础启动参数与排障项；功能开关已按显示、混合输出、功耗分区。修改前会自动备份 OpenCore 配置。RTD3 因已知冻屏问题暂不提供开关。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -749,11 +836,14 @@ struct DriverFeaturesView: View {
     @MainActor
     private func applyBootFlags(_ raw: String) {
         let f = NativeDriverFeatures.parseBootArgs(raw)
-        hybrid = (f["hybrid"] as? Bool) ?? false
+        hybridLevel = (f["hybrid_level"] as? Int) ?? 0
         bootHdr = (f["nvfbhdr"] as? Bool) ?? false
         bootTenbit = (f["nvfb10bit"] as? Bool) ?? false
         bootVrr = (f["nvfbvrr"] as? Bool) ?? false
         bootIntscale = (f["nvfbintscale"] as? Bool) ?? false
+        bootDsr = (f["nvfbdsr"] as? Bool) ?? false
+        bootHidpi = (f["nvfbhidpi"] as? Bool) ?? false
+        bootSurroundMask = (f["nvfbsurround"] as? Int) ?? 0
         bootTgp = (f["nvrmtgp"] as? Bool) ?? false
         bootNvpcf = (f["nvrmnvpcf"] as? Bool) ?? false
         bootGps = (f["nvrmgps"] as? Bool) ?? false
