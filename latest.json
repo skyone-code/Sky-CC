@@ -1,12 +1,12 @@
 {
-  "tag": "4.0.2",
-  "version": "4.0.2",
-  "dmg_name": "Sky CC-4.0.2-LAPQC71x.dmg",
-  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.2/Sky%20CC-4.0.2-LAPQC71x.dmg",
-  "pkg_name": "Sky CC-4.0.2-LAPQC71x.pkg",
-  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.2/Sky%20CC-4.0.2-LAPQC71x.pkg",
-  "size": 10882902,
-  "sha256": "eb71e68da6c01e39f0a7b3c130a23dbe2a28618617b88dfe3b26f840111260c0",
-  "published_at": "2026-12-22T03:04:12+08:00",
-  "notes": "4.0.2 · 2026-12-22\n\n修复\n\n- 修复网卡驱动包在 Gitee 源下下载 404：Gitee 兜底下载与 Release 页面链接补上 tag 的 v 前缀，下载改为按「精确资产地址 → Gitee 带/不带 v → GitHub」逐级回退\n- 修复体检中心将 VC-1 解码误判为 CPU 解码：为 NVDEC 探针补齐 VC-1 所需的 dvc1 序列头扩展，正确识别已支持的硬件解码能力\n- 移除性能监测页遗留的定位权限申请与 Info.plist 定位说明，并停止读取不再展示的 SSID / BSSID"
+  "tag": "4.0.3",
+  "version": "4.0.3",
+  "dmg_name": "Sky CC-4.0.3-LAPQC71x.dmg",
+  "dmg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.3/Sky%20CC-4.0.3-LAPQC71x.dmg",
+  "pkg_name": "Sky CC-4.0.3-LAPQC71x.pkg",
+  "pkg_url": "https://gitee.com/skyone021396/Sky-CC/releases/download/4.0.3/Sky%20CC-4.0.3-LAPQC71x.pkg",
+  "size": 11141293,
+  "sha256": "c5f6ecde24818c0bd053990bd929a12d3ee1f6b12a31159bba50edeba61ac46c",
+  "published_at": "2026-12-23T22:57:56+08:00",
+  "notes": "Sky CC 4.0.3\n\n新增 NVIDIA 设置页，并把常用的显卡、显示和功耗选项集中到一起；同时修复了 AP 心跳和混合输出监控的问题。\n\n新增\n\nNVIDIA 设置页集中管理显示输出、混合输出与多屏、功耗、启动参数、3D 配置档和视频编码\nNVIDIA 设置页要求 NVIDIA 驱动 3.4.7 及以上，版本不足或未检测到时整页置灰并提示当前版本\n显示输出可调整 HDR10、10 位色深、VRR、整数缩放、输出位深、色彩格式、范围与饱和度，修改后立即生效\n混合输出提供关闭、复制、导入、自有缓冲、拷贝引擎 5 档可选；新增 DSR 超采样桌面（实验）、HiDPI 扩展桌面和多屏拼接设置\n功耗页可开关 TGP 动态功耗，并设置 TGP 管理器、NVPCF 平台电源预算与 GPS 平台请求的开机默认状态\n性能监测页的独显占用率与功耗数据改读新的监控接口，老版本驱动也能继续正常显示\n混合显示仅由核显负责内屏扫描输出时，监控页和菜单栏会直接显示「仅扫描输出」与当前显示模式，不再显示无意义的 0% 或错误显存数据\n\n修复\n\n修复 AP 心跳打开后立即关闭并提示“未知”的问题，现在可以正常开启和关闭\n修复混合输出级别配置异常时状态显示错误的问题"
 }

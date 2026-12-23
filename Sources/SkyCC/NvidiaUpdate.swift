@@ -243,6 +243,23 @@ enum NvidiaUpdate {
         return false
     }
 
+    /// 版本号是否达到最低要求（如 "3.4.7" / "3.4.7-Beta" 都按 3.4.7 比较）
+    static func isVersionAtLeast(_ version: String, minimum: String) -> Bool {
+        func segments(_ s: String) -> [Int] {
+            s.split(separator: ".").map { part in
+                Int(part.prefix { $0.isNumber }) ?? 0
+            }
+        }
+        let a = segments(version)
+        let b = segments(minimum)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return true
+    }
+
     // MARK: - 缓存
 
     private enum Keys {

@@ -22,6 +22,8 @@ struct DriverFeaturesView: View {
     @State private var loaded = false
     @State private var loading = false
     @State private var busy = false
+    @State private var driverVersion: String?
+    @State private var driverSupported: Bool?
     @State private var busyLabel = "正在应用…"
     @State private var lastError: String?
 
@@ -78,10 +80,14 @@ struct DriverFeaturesView: View {
     @State private var hevcExists = false
     @State private var hevcValid = false
 
+    private let minimumDriverVersion = "3.4.7"
+
     private var bootPending: Bool {
         loaded && bootArgs.trimmingCharacters(in: .whitespacesAndNewlines)
             != bootCurrent.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    private var driverGateOpen: Bool { driverSupported ?? true }
 
     var body: some View {
         ScrollView {
@@ -89,12 +95,19 @@ struct DriverFeaturesView: View {
                 if let lastError {
                     errorBanner(lastError)
                 }
-                displayCard
-                hybridCard
-                powerCard
-                bootCard
-                profilesCard
-                hevcCard
+                if driverSupported == false {
+                    driverVersionBanner
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    displayCard
+                    hybridCard
+                    powerCard
+                    bootCard
+                    profilesCard
+                    hevcCard
+                }
+                .disabled(!driverGateOpen)
+                .opacity(driverSupported == false ? 0.42 : 1)
             }
             .padding(16)
         }
@@ -116,6 +129,8 @@ struct DriverFeaturesView: View {
                     Text("读取中…")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.dim2)
+                } else if driverSupported == false {
+                    StatusPill(text: "驱动版本不足", color: Theme.amber, dot: true)
                 } else if !runtimeAvailable && loaded {
                     StatusPill(text: "驱动接口离线", color: Theme.amber, dot: true)
                 } else {
@@ -126,18 +141,49 @@ struct DriverFeaturesView: View {
                     }
                 }
                 SecondaryButton(title: "刷新", icon: "arrow.clockwise") {
+                    checkDriverVersion()
                     Task { await refresh() }
                 }
-                .disabled(busy || loading)
+                .disabled(busy || loading || driverSupported == false)
             }
         }
         .toastOverlay()
         .onAppear {
+            checkDriverVersion()
             if !loaded { Task { await refresh() } }
         }
     }
 
     // MARK: - 错误条
+
+    private var driverVersionBanner: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("需要 NVIDIA 驱动 \(minimumDriverVersion) 及以上版本")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                Text(driverVersion.map {
+                    "当前已安装 \($0)，升级驱动并重启后才能使用本页设置。"
+                } ?? "未检测到 NVIDIA 驱动，安装 \(minimumDriverVersion) 及以上版本并重启后才能使用本页设置。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .skyMSInnerPanel(radius: Tile.radius)
+    }
+
+    private func checkDriverVersion() {
+        let v = NvidiaUpdate.installedVersion()
+        driverVersion = v
+        driverSupported = v.map { NvidiaUpdate.isVersionAtLeast($0, minimum: minimumDriverVersion) } ?? false
+    }
 
     private func errorBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
