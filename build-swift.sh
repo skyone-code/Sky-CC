@@ -455,6 +455,8 @@ codesign --force --sign - "$INSTAPP"
 codesign --verify "$INSTAPP" \
   && echo "    安装器就绪：$(basename "$INSTAPP")（内嵌 Sky CC.app）"
 
+# 2026-12-27 用户定：以后只发布 DMG，不再打包/发布 pkg；需要临时调试 pkg 才置 MC_BUILD_PKG=1。
+if [[ "${MC_BUILD_PKG:-0}" == "1" ]]; then
 echo "==> 7/8 组装 pkg payload（app + gpu-router.dylib）"
 # 为什么改成 pkg：注入库必须落在 /Library/GPUBundles —— App Sandbox 的白名单里
 # 只有 /Library 下的路径可读；放到 /usr/local/lib 会让 QQ、微信这类沙箱 app
@@ -592,11 +594,14 @@ grep -q "license.html" "$PKGX-final/Distribution" \
 rm -rf "$PKGX-final"
 
 echo "    pkg: $PKGOUT"
+else
+  echo "==> 7/8 跳过 pkg 打包（只生成 DMG）"
+fi
 
 echo "==> 8/8 组装 DMG 内容"
 mkdir -p "$DMGROOT"
 # 3.2.0：DMG 载体从 pkg 换成自研安装器 app（不依赖 macOS 自带 Installer）。
-# pkg 照打不进 DMG —— 仍是发布渠道的兜底产物（见 7/8 段的 $PKGOUT）。
+# pkg 不再打包也不再随发布提供（第 7 段默认跳过）。
 cp -R "$INSTAPP" "$DMGROOT/Sky CC 安装器.app"
 chmod -R a+rX,go-w "$DMGROOT/Sky CC 安装器.app"
 # 2.8.12（用户要求）：kext 与「安装散热控制.command」不再放 DMG 顶层 ——
@@ -631,9 +636,7 @@ fi
 if [[ "${MC_SKIP_DMG:-0}" == "1" ]]; then
   echo "==> 8/8 跳过 DMG（MC_SKIP_DMG=1）"
   echo
-  echo "完成（仅 pkg）：$PKGOUT"
   echo "完成（仅 app）：$APP"
-  mckarchive "$PKGOUT"
   exit 0
 fi
 
@@ -727,5 +730,5 @@ hdiutil verify "$BUILD/$PKGBASE.dmg" >/dev/null 2>&1 && echo "DMG 校验通过"
 
 echo
 echo "完成：$BUILD/$PKGBASE.dmg（自研安装器 app）"
-mckarchive "$PKGOUT" "$BUILD/$PKGBASE.dmg"
+mckarchive "$BUILD/$PKGBASE.dmg"
 echo "  app 内已无 Python、无 HTTP：硬件后端在 SkyCCHelper（XPC），助手为 mcutil + 三个编译型二进制"

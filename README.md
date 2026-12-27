@@ -177,7 +177,7 @@ cd Sky-CC
 ./build-swift.sh
 ```
 
-一条龙完成全部组件编译（app、特权助手、内核扩展、两个注入库）并产出 `.pkg` 与 `.dmg`，产物统一命名为 `Sky CC-<版本>.*`。构建需要 macOS 上的 Xcode Command Line Tools；注入库产物自动完成签名校验。
+一条龙完成全部组件编译（app、特权助手、内核扩展、两个注入库）并产出 `.dmg`，产物统一命名为 `Sky CC-<版本>.dmg`（不再打包 `.pkg`）。构建需要 macOS 上的 Xcode Command Line Tools；注入库产物自动完成签名校验。
 
 ## 🧹 文件落点
 
