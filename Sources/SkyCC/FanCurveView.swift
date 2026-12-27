@@ -160,6 +160,8 @@ struct FanCurveView: View {
     private var ctrlActive: Bool { (curveSnap["active"] as? Bool) ?? false }
     private var ctrlTemp: Int { (curveSnap["current_temp"] as? NSNumber)?.intValue ?? 0 }
     private var ctrlLevel: Int { (curveSnap["current_level"] as? NSNumber)?.intValue ?? 0 }
+    private var x15Table: Bool { (curveSnap["x15_table"] as? Bool) ?? false }
+    private var isX15: Bool { FanControl.ecTransport() == .inou }
 
     /// 运行中的曲线配置：优先用 helper 回报的值，拿不到就退回磁盘上最后一次编辑
     private var ctrlConfig: FanCurveConfig {
@@ -193,7 +195,8 @@ struct FanCurveView: View {
         let r = await backend.post("/api/fan", curveBody(draft))
         dirty = false
         if r["ok"] as? Bool == true {
-            note = "已应用：曲线模式已激活，随温度自动调速"
+            note = isX15 ? "已写入 EC 硬件风扇表，由 EC 自动闭环调速"
+                         : "已应用：曲线模式已激活，随温度自动调速"
         } else {
             note = "应用失败：\(BackendService.string(r, "error") ?? "未知")"
         }
@@ -313,11 +316,19 @@ struct FanCurveView: View {
         HStack {
             if ctrlActive {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("实时：温度 \(ctrlTemp)°C → 档位 L\(ctrlLevel)")
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.green)
+                    if x15Table {
+                        Text("EC 硬件曲线表运行中 · CPU / GPU 双表独立闭环调速")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.green)
+                    } else {
+                        Text("实时：温度 \(ctrlTemp)°C → 档位 L\(ctrlLevel)")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.green)
+                    }
                     if dirty {
-                        Text("曲线运行中（旧配置）—— 有未应用的编辑，点「应用曲线」后生效")
+                        Text(x15Table
+                             ? "表里是旧曲线 —— 有未应用的编辑，点「应用曲线」重新写入 EC"
+                             : "曲线运行中（旧配置）—— 有未应用的编辑，点「应用曲线」后生效")
                             .font(.system(size: 10)).foregroundStyle(Theme.amber)
                     }
                 }
@@ -371,7 +382,16 @@ struct FanCurveView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sourceRow
+            if isX15 {
+                HStack(spacing: 7) {
+                    Image(systemName: "cpu").font(.system(size: 11))
+                    Text("X15 硬件表：把这条曲线同时写入 CPU / GPU 两张 EC 表，各自按温度闭环（槽 1…15 均匀展开，最高 100% PWM）。")
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                sourceRow
+            }
             FanCurveGraph(points: pointsBinding)
             statusRow
             ForEach(draft.points) { pt in

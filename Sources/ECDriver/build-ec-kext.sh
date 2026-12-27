@@ -52,7 +52,7 @@ fi
 
 # 非 KPI 符号检查：出现说明用了内核不导出的 API，加载时会被拒
 echo "==> 检查未定义符号"
-BAD=$(nm -u "$TMP/SkyCCEC.bin" | awk '{print $2}' | grep -vE "kpi|^_ZN.*OS|^_Z.*OSMetaClass|IOService|IOLog|IOSleep|IOLock|OSData|OSNumber|OSString|OSDictionary|OSBoolean|OSArray|OSObject|OSDynamicCast|OSDefineMetaClass|memcpy|memmove|memset|strcmp|strlen|strncpy|snprintf|IOMalloc|IOFree|PE_parse_boot_argn|__Znwm|__ZdlPv" || true)
+BAD=$(nm -u "$TMP/SkyCCEC.bin" | awk '{print $2}' | grep -vE "kpi|^_ZN.*OS|^_Z.*OSMetaClass|IOService|IOLog|IOSleep|IOLock|OSData|OSNumber|OSString|OSDictionary|OSBoolean|OSArray|OSObject|OSDynamicCast|OSDefineMetaClass|memcpy|memmove|memset|strcmp|strncmp|strlen|strncpy|snprintf|IOMalloc|IOFree|PE_parse_boot_argn|__Znwm|__ZdlPv" || true)
 if [[ -n "$BAD" ]]; then
   echo "以下符号不在 KPI 里，加载会失败：" >&2
   echo "$BAD" >&2

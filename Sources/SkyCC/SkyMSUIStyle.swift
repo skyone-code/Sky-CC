@@ -118,6 +118,9 @@ extension View {
 // MARK: - 统一开关（开：蓝紫渐变；关：中性轻底）
 
 struct SkyMSLookSwitchStyle: ToggleStyle {
+    var trackWidth: CGFloat = 38
+    var trackHeight: CGFloat = 20
+    var knobSize: CGFloat = 16
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
@@ -134,11 +137,11 @@ struct SkyMSLookSwitchStyle: ToggleStyle {
                         .strokeBorder(configuration.isOn ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 16, height: 16)
-                        .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
-                        .padding(2)
+                        .frame(width: knobSize, height: knobSize)
+                        .shadow(color: Color.black.opacity(0.20), radius: 1.5, x: 0, y: 1)
+                        .padding((trackHeight - knobSize) / 2)
                 }
-                .frame(width: 38, height: 20)
+                .frame(width: trackWidth, height: trackHeight)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

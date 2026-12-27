@@ -70,11 +70,35 @@ IOService *SkyCCECDriver::probe(IOService *provider, SInt32 *score)
 {
     if (!super::probe(provider, score)) return nullptr;
 
-    // 只认 ACPI WMI 设备（PNP0C14），且必须带 _WDG
+    // 两种 ACPI EC 通道：
+    //  1) NUC X15（Uniwill）：INOU0000 + ECRR/ECRW（优先于 _WDG 判断；
+    //     若同一设备两者都有，只有名字是 INOU* 才走 INOU，避免抢 WMI 设备）
+    //  2) QC71 / 旧 Tongfang：PNP0C14 + _WDG（ABBC0F6F）
     IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, provider);
     if (!dev) return nullptr;
-    if (dev->validateObject("_WDG") != kIOReturnSuccess) return nullptr;
 
+    bool hasInou = dev->validateObject("ECRR") == kIOReturnSuccess &&
+                   dev->validateObject("ECRW") == kIOReturnSuccess;
+    bool hasWdg  = dev->validateObject("_WDG") == kIOReturnSuccess;
+    const char *pname = dev->getName();
+    bool nameIsInou = (pname != nullptr && strncmp(pname, "INOU", 4) == 0);
+
+    SkyCCTransport transport = kSkyCCTransportNone;
+    if (hasInou && (nameIsInou || !hasWdg)) {
+        transport = kSkyCCTransportINOU;
+    } else if (hasWdg) {
+        transport = kSkyCCTransportWMI;
+    } else if (hasInou) {
+        transport = kSkyCCTransportINOU;
+    } else {
+        return nullptr;
+    }
+
+    if (_device) {
+        _device->release();
+        _device = nullptr;
+    }
+    _transport = transport;
     _device = dev;
     dev->retain();          // 持有 provider，避免 stop 之后还在用悬空指针
     return this;
@@ -154,14 +178,33 @@ bool SkyCCECDriver::start(IOService *provider)
         return false;
     }
 
-    if (!loadTargetBlock()) return false;
+    if (_device) {
+        OSString *parent = OSString::withCString(_device->getName());
+        if (parent) {
+            setProperty("ParentDevice", parent);
+            parent->release();
+        }
+    }
+
+    if (_transport == kSkyCCTransportINOU) {
+        _hasTarget = true;
+        _ready = true;
+        setProperty("SkyCCTransport", OSString::withCString("INOU"));
+        registerService();
+        IOLog("SkyCCEC: service registered on %s (INOU0000 ECRR/ECRW)\n",
+              _device ? _device->getName() : "?");
+        return true;
+    }
+
+    if (_transport != kSkyCCTransportWMI || !loadTargetBlock()) return false;
 
     _hasTarget = true;
     _ready = true;
+    setProperty("SkyCCTransport", OSString::withCString("WMI"));
     setProperty("WMIMethod", OSString::withCString(_methodName));
     registerService();
 
-    IOLog("SkyCCEC: service registered on %s (method %s)\n",
+    IOLog("SkyCCEC: service registered on %s (WMI method %s)\n",
           _device ? _device->getName() : "?", _methodName);
     return true;
 }
@@ -173,6 +216,10 @@ void SkyCCECDriver::stop(IOService *provider)
         _ecLock = nullptr;
     }
     _ready = false;
+    _hasTarget = false;
+    _transport = kSkyCCTransportNone;
+    _methodName[0] = '\0';
+    _instanceCount = 0;
     if (_device) {
         _device->release();
         _device = nullptr;
@@ -255,10 +302,95 @@ static bool parseWMReply(OSObject *reply, uint32_t *value)
     return true;
 }
 
+// ECRR 的返回值：ACPI Byte 在 macOS 上可能是 OSNumber，也可能是 OSData；
+// 只接受 0..255（大于 255 视为固件错误，例如 0xFFFFFFFF 哨兵）。
+static bool parseACPIByte(OSObject *reply, uint32_t *value)
+{
+    if (value) *value = 0;
+    if (!reply) return false;
+
+    if (OSNumber *n = OSDynamicCast(OSNumber, reply)) {
+        uint64_t v = n->unsigned64BitValue();
+        if (v > 0xFF) return false;
+        if (value) *value = (uint32_t)v;
+        return true;
+    }
+    if (OSData *d = OSDynamicCast(OSData, reply)) {
+        if (d->getLength() < 1) return false;
+        const uint8_t *p = (const uint8_t *)d->getBytesNoCopy();
+        if (value) *value = p[0];
+        return true;
+    }
+    return false;
+}
+
+// NUC X15（Uniwill）EC 事务：直接调 DSDT 的 INOU.ECRR(addr) / ECRW(addr, value)。
+// 与 Linux uniwill-laptop / LAPKC71F-Tux 同一路径；EC 每笔事务后等 6ms。
+IOReturn SkyCCECDriver::inouTransaction(uint16_t addr, uint16_t data, bool isRead, uint32_t *out)
+{
+    if (out) *out = 0;
+    if (!_device || _transport != kSkyCCTransportINOU) return kIOReturnNotReady;
+
+    IOReturn kr = kIOReturnIOError;
+    uint32_t value = 0;
+
+    if (_ecLock) IOLockLock(_ecLock);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (isRead) {
+            OSNumber *addrNum = OSNumber::withNumber((unsigned long long)addr, 16);
+            if (!addrNum) { kr = kIOReturnNoMemory; break; }
+            OSObject *args[1] = { addrNum };
+            OSObject *reply = nullptr;
+            kr = _device->evaluateObject("ECRR", &reply, args, 1);
+            addrNum->release();
+
+            if (kr == kIOReturnSuccess) {
+                bool ok = parseACPIByte(reply, &value);
+                if (reply) reply->release();
+                if (ok) break;
+                kr = kIOReturnIOError;
+            } else if (reply) {
+                reply->release();
+            }
+        } else {
+            OSNumber *addrNum = OSNumber::withNumber((unsigned long long)addr, 16);
+            OSNumber *valNum  = OSNumber::withNumber((unsigned long long)data, 16);
+            if (!addrNum || !valNum) {
+                if (addrNum) addrNum->release();
+                if (valNum)  valNum->release();
+                kr = kIOReturnNoMemory;
+                break;
+            }
+            OSObject *args[2] = { addrNum, valNum };
+            OSObject *reply = nullptr;
+            kr = _device->evaluateObject("ECRW", &reply, args, 2);
+            addrNum->release();
+            valNum->release();
+            if (reply) reply->release();
+            if (kr == kIOReturnSuccess) {
+                value = data;
+                break;
+            }
+        }
+        if (attempt < 2) IOSleep(3);
+    }
+
+    if (kr == kIOReturnSuccess) IOSleep(6);
+    if (_ecLock) IOLockUnlock(_ecLock);
+
+    _ecOps++;
+    if (out) *out = value;
+    return kr;
+}
+
 IOReturn SkyCCECDriver::ecTransaction(uint16_t addr, uint16_t data, bool isRead, uint32_t *out)
 {
     if (out) *out = 0;
-    if (!_device || !_methodName[0]) return kIOReturnNotReady;
+    if (_transport == kSkyCCTransportINOU) {
+        return inouTransaction(addr, data, isRead, out);
+    }
+    if (!_device || _transport != kSkyCCTransportWMI || !_methodName[0]) return kIOReturnNotReady;
 
     uint8_t buf[8] = {0};
     buf[0] = (uint8_t)(addr & 0xFF);
@@ -311,6 +443,8 @@ int32_t SkyCCECDriver::dispatch(uint32_t selector, uint32_t arg1, uint32_t arg2,
         return KERN_SUCCESS;
 
     case kSkyCCSelSetMode: {
+        // X15 当前为只读监控模式：旧档位编码是 QC71 语义，不能写进 X15 EC。
+        if (_transport == kSkyCCTransportINOU) return kIOReturnUnsupported;
         uint16_t level;
         switch (arg1) {
         case 0:  level = kSkyCCFanModeNormal; break;
@@ -322,12 +456,14 @@ int32_t SkyCCECDriver::dispatch(uint32_t selector, uint32_t arg1, uint32_t arg2,
     }
 
     case kSkyCCSelSetLevel: {
+        if (_transport == kSkyCCTransportINOU) return kIOReturnUnsupported;
         if (arg1 > 7) return kIOReturnBadArgument;
         uint16_t level = (uint16_t)(kSkyCCFanLevelBase | (arg1 & 0x7));
         return (int32_t)ecTransaction(kSkyCCECFanCtrlAddr, level, false, result);
     }
 
     case kSkyCCSelRawMethod: {
+        if (_transport == kSkyCCTransportINOU) return kIOReturnUnsupported;
         // methodId 4 = WMBC 的 GetSetULong 兼容形态：(value << 16) | addr
         if (arg1 == kSkyCCWMIMethodId) {
             uint16_t addr = (uint16_t)(arg2 & 0xFFFF);
@@ -348,6 +484,16 @@ int32_t SkyCCECDriver::dispatch(uint32_t selector, uint32_t arg1, uint32_t arg2,
     }
 
     case kSkyCCSelECWrite:
+        // 旧 selector 4 只服务 QC71 WMI；X15 走独立 selector 7，
+        // 防止 QC71 的写入逻辑误落到 X15 的同地址不同语义寄存器。
+        if (_transport == kSkyCCTransportINOU) return kIOReturnUnsupported;
+        return (int32_t)ecTransaction((uint16_t)(arg1 & 0xFFFF),
+                                      (uint16_t)(arg2 & 0xFFFF), false, result);
+
+    case kSkyCCSelX15Write:
+        // 仅 NUC X15 (INOU0000 ECRR/ECRW) 允许；只由 NativeFan 的
+        // X15 专用档位/Benchmark 序列调用（官方 NUC Studio 语义）。
+        if (_transport != kSkyCCTransportINOU) return kIOReturnUnsupported;
         return (int32_t)ecTransaction((uint16_t)(arg1 & 0xFFFF),
                                       (uint16_t)(arg2 & 0xFFFF), false, result);
 

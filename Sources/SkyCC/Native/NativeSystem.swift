@@ -525,6 +525,9 @@ enum NativeSystem {
 
     /// 拿不到 `model` 属性时的兜底：常见 NVIDIA Device ID → 型号（PCI 数据库实测）。
     private static let nvidiaIDs: [String: String] = [
+        // RTX 30 系移动版（NUC X15 LAPKC71F / LAPKC71E / LAPKC51E）
+        "24dd": "RTX 3070 Laptop", "249d": "RTX 3070 Laptop",
+        "2520": "RTX 3060 Laptop", "2560": "RTX 3060 Laptop",
         "1e81": "RTX 2080 Super", "1e82": "RTX 2080", "1e84": "RTX 2070 Super",
         "1e87": "RTX 2080", "1e89": "RTX 2060", "1e90": "RTX 2080 Max-Q",
         "1e91": "RTX 2070 Super", "1e93": "RTX 2080 Super Max-Q",
@@ -555,10 +558,18 @@ enum NativeSystem {
             var bus = ""
             if vendorID == 0x8086 {
                 detail["Vendor"] = "Intel"
-                bus = "Built-In"          // 核显没有 Bus 字段，旧版也是这个值
-                // 核显没有独立显存：macOS 报的「动态上限」自 UHD 6xx 起固定 1536 MB
-                detail["VRAM (Dynamic, Max)"] = "1536 MB"
-                if name.isEmpty { name = "Intel GPU" }
+                // Intel Arc A550M / A730M 是 NUC X15 LAPAC 的独显，不能按核显处理。
+                let isArc = deviceID == 0x5691 || deviceID == 0x5692
+                bus = isArc ? "PCIe" : "Built-In"
+                if isArc {
+                    if name.isEmpty {
+                        name = deviceID == 0x5691 ? "Intel Arc A730M" : "Intel Arc A550M"
+                    }
+                } else {
+                    // 核显没有独立显存：macOS 报的「动态上限」自 UHD 6xx 起固定 1536 MB
+                    detail["VRAM (Dynamic, Max)"] = "1536 MB"
+                    if name.isEmpty { name = "Intel GPU" }
+                }
             } else {
                 detail["Vendor"] = vendorID == 0x10de
                     ? "NVIDIA (0x10de)"
@@ -593,6 +604,19 @@ enum NativeSystem {
         gpuCacheTime = now
         gpuCache = gpus
         return gpus
+    }
+
+    /// 设备树里是否存在 NVIDIA 显示设备（按 PCI vendor-id / class-code 判断，
+    /// 不依赖 model、设备名或驱动是否加载）。
+    static func hasNvidiaHardware() -> Bool {
+        for g in gpuInfo() {
+            let vendor = (g["vendor"] as? String) ?? ""
+            let detail = (g["detail"] as? [String: String]) ?? [:]
+            if vendor.contains("NVIDIA") || (detail["Vendor"] ?? "").contains("NVIDIA") {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: 核显显示角色（NMIntelFB）

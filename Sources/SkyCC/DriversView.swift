@@ -49,6 +49,15 @@ enum LlamaBrandIcon {
     }()
 }
 
+/// Triton 官方 logo（triton-lang.org，打包在 Contents/Resources/；组件卡 triton 用）。
+enum TritonBrandIcon {
+    static let image: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "TritonLogo", withExtension: "png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        return img
+    }()
+}
+
 struct DriversView: View {
     /// 安装进度放窗口级单例（2026-11-22 用户报 bug：切页后视图销毁，进度回到 .idle，
     /// 看起来像下载断了，其实后台还在跑；回来只剩「安装」按钮）
@@ -67,19 +76,29 @@ struct DriversView: View {
     @State private var showLlamaUninstallConfirm = false
     @State private var showTorchUninstallConfirm = false
     @State private var showUserlandUninstallConfirm = false
+    @State private var showTritonUninstallConfirm = false
+    @State private var showTritonPythonBlocked = false
     // 2026-12-13：pytorch 安装前 Python 3.13 预检——缺就弹窗征得同意再装
     // （包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg）
     @State private var showPythonInstallConfirm = false
     @State private var pendingInstallTag: String = ""
 
+    @State private var nvidiaGate: NvidiaGateState = .ready
+
     // 网卡侧状态
     @State private var networkState: NetworkUpdateState = .unknown
     @State private var networkRelease: NetworkUpdate.NetworkRelease?
 
-    // 组件侧状态（userland / llama / pytorch 三张卡，各自独立 release；状态枚举与网卡同形）
+    // 组件侧状态（userland / llama / pytorch / triton 四张卡，各自独立 release；状态枚举与网卡同形）
     @State private var llamaState: NetworkUpdateState = .unknown
     @State private var torchState: NetworkUpdateState = .unknown
     @State private var userlandState: NetworkUpdateState = .unknown
+    @State private var tritonState: NetworkUpdateState = .unknown
+
+    /// 设备树里没有 NVIDIA 显卡时整组置灰并提示；有显卡但驱动不足时 NVIDIA/CUDA 保持可安装。
+    private var nvidiaHardwarePresent: Bool { !PlatformSupport.isX15Arc && !nvidiaGate.isNoHardware }
+    /// X15 KC 30 系：驱动通用保留，CUDA sm75 组件置灰并提示只适配 20 系。
+    private var cudaComponentsRestricted: Bool { PlatformSupport.isNvidia30Series }
 
     private var installPhase: DriverInstallPhase { center.nvidia.phase }
     private var installLog: String { center.nvidia.log }
@@ -95,6 +114,8 @@ struct DriversView: View {
     private var torchLog: String { center.pytorch.log }
     private var userlandPhase: DriverInstallPhase { center.userland.phase }
     private var userlandLog: String { center.userland.log }
+    private var tritonPhase: DriverInstallPhase { center.triton.phase }
+    private var tritonLog: String { center.triton.log }
 
     // MARK: 组件卡通用分派（2026-12-14 加组件卡三时收敛：原来 llama/pytorch 各一套
     // if-else，三张卡起改走 spec.id → 状态辅助方法 + InstallCenter 槽位方法，
@@ -107,6 +128,7 @@ struct DriversView: View {
         switch spec.id {
         case "userland": userlandState = st
         case "pytorch":  torchState = st
+        case "triton":   tritonState = st
         default:         llamaState = st
         }
     }
@@ -117,36 +139,55 @@ struct DriversView: View {
     }
 
     var body: some View {
-ScrollView {
+PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 // 2026-12-19 改版（分组列表，方案 A）：每段一张玻璃卡（与 Card 同一套
                 // GlassCardSurface 底板），一项一行、行间内缩细线；版本对照 / 状态 / 操作
                 // 全部收进这一行，页头右上角只留「检查全部 + 整体状态胶囊」。
-                driverSectionHeader("驱动", icon: "shippingbox.fill", count: 2)
-                DriverGroupCard {
-                    nvidiaRow
-                    DriverRowDivider()
-                    networkRow
-                }
-                // 组件编组：三张组件卡（各自独立 release 发版）；
-                // userland 是 CUDA 底座（llama/pytorch 链接它），排第一（2026-12-14 用户定）
-                driverSectionHeader("组件", icon: "square.stack.3d.up.fill", count: 3)
-                    .padding(.top, 6)
-                DriverGroupCard {
-                    componentRow(for: ComponentUpdate.userland,
-                                 state: userlandState, phase: userlandPhase, log: userlandLog)
-                    DriverRowDivider()
-                    componentRow(for: ComponentUpdate.llama,
-                                 state: llamaState, phase: llamaPhase, log: llamaLog)
-                    DriverRowDivider()
-                    componentRow(for: ComponentUpdate.pytorch,
-                                 state: torchState, phase: torchPhase, log: torchLog)
+                if PlatformSupport.isX15Arc {
+                    // X15 Arc 不显示 NVIDIA 相关内容，后期做 Arc 适配时再补 Arc 分支。
+                    driverSectionHeader("驱动", icon: "shippingbox.fill", count: 1)
+                    DriverGroupCard {
+                        networkRow
+                    }
+                } else {
+                    driverSectionHeader("驱动", icon: "shippingbox.fill", count: 2)
+                    DriverGroupCard {
+                        if nvidiaGate.isNoHardware {
+                            nvidiaRowGated
+                        } else {
+                            nvidiaRow
+                        }
+                        DriverRowDivider()
+                        networkRow
+                    }
+                    // 组件编组：四张组件卡（各自独立 release 发版）；
+                    // userland 是 CUDA 底座（llama/pytorch 链接它），排第一（2026-12-14 用户定）
+                    driverSectionHeader("组件", icon: "square.stack.3d.up.fill", count: 4)
+                        .padding(.top, 6)
+                    DriverGroupCard {
+                        if nvidiaGate.isNoHardware {
+                            cudaRowsGated
+                        } else {
+                            componentRow(for: ComponentUpdate.userland,
+                                         state: userlandState, phase: userlandPhase, log: userlandLog)
+                            DriverRowDivider()
+                            componentRow(for: ComponentUpdate.llama,
+                                         state: llamaState, phase: llamaPhase, log: llamaLog)
+                            DriverRowDivider()
+                            componentRow(for: ComponentUpdate.pytorch,
+                                         state: torchState, phase: torchPhase, log: torchLog)
+                            DriverRowDivider()
+                            componentRow(for: ComponentUpdate.triton,
+                                         state: tritonState, phase: tritonPhase, log: tritonLog)
+                        }
+                    }
                 }
             }
             .padding(16)
         }
-        .pageToolbarHeader(title: "驱动组件", sub: "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
+        .pageToolbarHeader(title: "驱动组件", sub: PlatformSupport.isX15Arc ? "网卡 · 版本对照 · 一键更新" : "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
             HStack(spacing: 8) {
                 Button {
                     checkAllNow()
@@ -170,7 +211,10 @@ ScrollView {
                            dot: true)
             }
         }
-        .onAppear(perform: refresh)
+        .onAppear {
+            nvidiaGate = NvidiaGate.state()
+            refresh()
+        }
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in
             guard case .succeeded = new else { return }
@@ -202,6 +246,12 @@ ScrollView {
                 UpdateBadgeCenter.shared.refreshComponents()
             }
         }
+        .onChange(of: tritonPhase) { _, new in
+            if case .succeeded = new {
+                refreshComponent(ComponentUpdate.triton)
+                UpdateBadgeCenter.shared.refreshComponents()
+            }
+        }
         .confirmationDialog("确认卸载 NVIDIA 驱动？", isPresented: $showUninstallConfirm,
                             titleVisibility: .visible) {
             Button("卸载驱动（重启后生效）", role: .destructive) { runUninstall() }
@@ -209,36 +259,15 @@ ScrollView {
         } message: {
             Text("将以管理员权限执行 /Library/NullMoth/uninstall.sh：卸载四个驱动组件并删除 /Library/NullMoth。卸载后独显不再可用（回到纯核显），需要重启一次。")
         }
-        .confirmationDialog("确认卸载 \(ComponentUpdate.llama.title) 组件？", isPresented: $showLlamaUninstallConfirm,
-                            titleVisibility: .visible) {
-            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.llama) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将以管理员权限删除 \(ComponentUpdate.llama.installRootPath) 整个目录。卸载后 CUDA 计算环境不可用，需要时重新安装即可恢复。")
-        }
-        .confirmationDialog("确认卸载 \(ComponentUpdate.pytorch.title) 组件？", isPresented: $showTorchUninstallConfirm,
-                            titleVisibility: .visible) {
-            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.pytorch) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将以管理员权限删除 \(ComponentUpdate.pytorch.installRootPath) 整个目录。卸载后 PyTorch 计算环境不可用，需要时重新安装即可恢复。")
-        }
-        .confirmationDialog("确认卸载 \(ComponentUpdate.userland.title) 组件？", isPresented: $showUserlandUninstallConfirm,
-                            titleVisibility: .visible) {
-            Button("卸载组件（需管理员授权）", role: .destructive) { runComponentUninstall(ComponentUpdate.userland) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("userland 是 CUDA 底座：将以管理员权限删除 \(ComponentUpdate.userland.installRootPath) 整个目录，已安装的 llama / pytorch 链接的 CUDA 库会一并失效，AI 计算环境不可用；重新安装 userland（必要时连同 llama / pytorch 重装）即可恢复。")
-        }
-        // 2026-12-13：pytorch 包是 cp313 构建，本机没有 Python 3.13 时包内安装器
-        // 会静默下载 python.org 官方 3.13.16（约 67MB）装进系统——先弹窗征得同意
-        .confirmationDialog("未检测到 Python 3.13", isPresented: $showPythonInstallConfirm,
-                            titleVisibility: .visible) {
-            Button("下载并安装 Python，继续装组件") { runComponentInstall(ComponentUpdate.pytorch, tag: pendingInstallTag) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("PyTorch 组件需要 Python 3.13。安装过程将自动下载并静默安装 python.org 官方 Python 3.13.16（约 67MB），随后继续安装组件；装完首次使用还会联网下载 NVRTC 缓存（约 106MB）。全程需管理员授权。")
-        }
+        .modifier(ComponentDialogsModifier(
+            showLlamaUninstall: $showLlamaUninstallConfirm,
+            showTorchUninstall: $showTorchUninstallConfirm,
+            showTritonUninstall: $showTritonUninstallConfirm,
+            showUserlandUninstall: $showUserlandUninstallConfirm,
+            showPythonInstall: $showPythonInstallConfirm,
+            showTritonPythonBlocked: $showTritonPythonBlocked,
+            uninstall: { runComponentUninstall($0) },
+            installTorch: { runComponentInstall(ComponentUpdate.pytorch, tag: pendingInstallTag) }))
     }
 
     private func refresh() {
@@ -254,6 +283,7 @@ ScrollView {
             let ul = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
             let ll = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
             let pt = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
+            let tr = ComponentUpdate.stateFromCache(ComponentUpdate.triton)
             await MainActor.run {
                 DriversView.lastNvidiaState = nv
                 DriversView.lastNvidiaRelease = nvRel
@@ -264,6 +294,7 @@ ScrollView {
                 userlandState = ul
                 llamaState = ll
                 torchState = pt
+                tritonState = tr
             }
         }
         // 2026-11-14（用户要求）：去掉每 6 小时自动检查更新机制 ——
@@ -456,35 +487,42 @@ ScrollView {
 
 // MARK: - 页头状态（分组列表改版，2026-12-19 方案 A）
 
-    /// 五个条目里处于「有更新」状态的个数（页头胶囊用）
+    /// 六个条目里处于「有更新」状态的个数（页头胶囊用）
     private var updateCount: Int {
         var n = 0
-        if nvidiaState.hasUpdate { n += 1 }
+        if nvidiaHardwarePresent && nvidiaState.hasUpdate { n += 1 }
         if networkState.hasUpdate { n += 1 }
-        if userlandState.hasUpdate { n += 1 }
-        if llamaState.hasUpdate { n += 1 }
-        if torchState.hasUpdate { n += 1 }
+        if nvidiaHardwarePresent && !cudaComponentsRestricted {
+            if userlandState.hasUpdate { n += 1 }
+            if llamaState.hasUpdate { n += 1 }
+            if torchState.hasUpdate { n += 1 }
+            if tritonState.hasUpdate { n += 1 }
+        }
         return n
     }
 
     private var anyChecking: Bool {
-        nvidiaState.isChecking || networkState.isChecking || userlandState.isChecking
-            || llamaState.isChecking || torchState.isChecking
+        (nvidiaHardwarePresent && nvidiaState.isChecking) || networkState.isChecking
+            || (nvidiaHardwarePresent && !cudaComponentsRestricted
+                && (userlandState.isChecking || llamaState.isChecking
+                    || torchState.isChecking || tritonState.isChecking))
     }
 
     private func componentState(for spec: ComponentSpec) -> NetworkUpdateState {
         switch spec.id {
         case "userland": return userlandState
         case "pytorch":  return torchState
+        case "triton":   return tritonState
         default:         return llamaState
         }
     }
 
-    /// 页头刷新按钮：五个条目各查各的（驱动 / 组件独立 release，互不联动）
+    /// 页头刷新按钮：六个条目各查各的（驱动 / 组件独立 release，互不联动）
     private func checkAllNow() {
-        if !nvidiaState.isChecking { checkNvidiaNow() }
+        if nvidiaHardwarePresent, !nvidiaState.isChecking { checkNvidiaNow() }
         if !networkState.isChecking { checkNetworkNow() }
-        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch] {
+        guard nvidiaHardwarePresent, !cudaComponentsRestricted else { return }
+        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton] {
             if !componentState(for: spec).isChecking { checkComponentNow(spec) }
         }
     }
@@ -541,6 +579,45 @@ ScrollView {
     }
 
     // MARK: - 驱动段：NVIDIA 行 + 网卡行
+
+    /// 设备树没有 NVIDIA 显卡：整行置灰并覆盖提示。
+    private var nvidiaRowGated: some View {
+        ZStack {
+            nvidiaRow
+                .disabled(true)
+                .opacity(0.38)
+            NvidiaGateOverlay(state: nvidiaGate, compact: true)
+                .frame(maxWidth: 340)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+        }
+    }
+
+    /// 设备树没有 NVIDIA 显卡：四个 CUDA 组件整组置灰并覆盖提示。
+    private var cudaRowsGated: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                componentRow(for: ComponentUpdate.userland,
+                             state: userlandState, phase: userlandPhase, log: userlandLog)
+                DriverRowDivider()
+                componentRow(for: ComponentUpdate.llama,
+                             state: llamaState, phase: llamaPhase, log: llamaLog)
+                DriverRowDivider()
+                componentRow(for: ComponentUpdate.pytorch,
+                             state: torchState, phase: torchPhase, log: torchLog)
+                DriverRowDivider()
+                componentRow(for: ComponentUpdate.triton,
+                             state: tritonState, phase: tritonPhase, log: tritonLog)
+            }
+            .disabled(true)
+            .opacity(0.38)
+
+            NvidiaGateOverlay(state: nvidiaGate, compact: true)
+                .frame(maxWidth: 340)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+        }
+    }
 
     private var nvidiaRow: some View {
         let installed = uninstallDone ? "已卸载" : (nvidiaState.installedVersion ?? "—")
@@ -809,7 +886,13 @@ ScrollView {
     /// 包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg——先弹窗征得同意。
     /// llama 无此依赖，直接装。
     private func requestComponentInstall(_ spec: ComponentSpec, tag: String) {
-        if spec.id == "pytorch", ComponentUpdate.python313Path() == nil {
+        if spec.id == "triton" {
+            guard ComponentUpdate.python313Path() != nil else {
+                showTritonPythonBlocked = true
+                return
+            }
+            runComponentInstall(spec, tag: tag)
+        } else if spec.id == "pytorch", ComponentUpdate.python313Path() == nil {
             pendingInstallTag = tag
             showPythonInstallConfirm = true
         } else {
@@ -847,7 +930,35 @@ ScrollView {
         // 「最新」显示的是资产名里的组件版本（如 b12921 / 2.8.0），不是 release tag
         let latest = state.latestVersion ?? compRel?.version
         let notes = compRel?.notes
-        return DriverRowView(
+        if cudaComponentsRestricted {
+            // 30 系列：CUDA 组件（sm75）目前只适配 20 系。整行置灰，不提供检查/安装/卸载。
+            return AnyView(
+                DriverRowView(
+                    title: spec.title,
+                    desc: "\(spec.entrySub) · 目前只适配 20 系列",
+                    installed: installed ?? "—",
+                    latest: latest ?? "—",
+                    latestColor: Theme.dim2,
+                    notes: nil,
+                    icon: { componentIcon(for: spec).frame(width: 34, height: 34) },
+                    trailing: {
+                        StatusPill(text: "仅适配 20 系列", color: Theme.dim2, dot: true)
+                    },
+                    detail: {
+                        Text("当前为 30 系列显卡，CUDA 组件目前只适配 20 系列（RTX 20 / GTX 16），暂不提供安装。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.dim2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                    }
+                )
+                .opacity(0.55)
+                .allowsHitTesting(false)
+            )
+        }
+        return AnyView(DriverRowView(
             title: spec.title,
             desc: spec.entrySub,
             installed: installed ?? "—",
@@ -857,7 +968,7 @@ ScrollView {
             icon: { componentIcon(for: spec).frame(width: 34, height: 34) },
             trailing: { componentTrailing(for: spec, state: state, phase: phase) },
             detail: { componentDetail(for: spec, state: state, phase: phase, log: log) }
-        )
+        ))
     }
 
     @ViewBuilder
@@ -910,6 +1021,7 @@ ScrollView {
                     switch spec.id {
                     case "pytorch":  showTorchUninstallConfirm = true
                     case "userland": showUserlandUninstallConfirm = true
+                    case "triton":   showTritonUninstallConfirm = true
                     default:         showLlamaUninstallConfirm = true
                     }
                 }
@@ -953,7 +1065,7 @@ ScrollView {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if case .installing = phase {
-                    Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 /Library/SkyOneCode），日志：\(spec.logPath)")
+                    Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 \(ComponentUpdate.installTargetLabel(spec))），日志：\(spec.logPath)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(Theme.dim2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -983,6 +1095,12 @@ ScrollView {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 32, height: 32)
+        } else if spec.id == "triton", let logo = TritonBrandIcon.image {
+            Image(nsImage: logo)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 32, height: 32)
         } else {
             Image(systemName: "puzzlepiece.extension")
                 .font(.system(size: 22, weight: .medium))
@@ -994,6 +1112,66 @@ ScrollView {
     private func isFailed(_ phase: DriverInstallPhase) -> Bool {
         if case .failed = phase { return true }
         return false
+    }
+}
+
+// MARK: - 组件卡确认对话框（从主页面拆出，降低 SwiftUI 大表达式类型检查负担）
+
+private struct ComponentDialogsModifier: ViewModifier {
+    @Binding var showLlamaUninstall: Bool
+    @Binding var showTorchUninstall: Bool
+    @Binding var showTritonUninstall: Bool
+    @Binding var showUserlandUninstall: Bool
+    @Binding var showPythonInstall: Bool
+    @Binding var showTritonPythonBlocked: Bool
+    let uninstall: (ComponentSpec) -> Void
+    let installTorch: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("确认卸载 \(ComponentUpdate.llama.title) 组件？", isPresented: $showLlamaUninstall,
+                                titleVisibility: .visible) {
+                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.llama) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将以管理员权限删除 \(ComponentUpdate.llama.installRootPath) 整个目录。卸载后 CUDA 计算环境不可用，需要时重新安装即可恢复。")
+            }
+            .confirmationDialog("确认卸载 \(ComponentUpdate.pytorch.title) 组件？", isPresented: $showTorchUninstall,
+                                titleVisibility: .visible) {
+                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.pytorch) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将以管理员权限运行 Python 3.13 site-packages/cuda_torch_runtime/uninstall.sh，移除 Torch-cuda-macos-x86_64 安装项；如果存在旧版 /Library/SkyOneCode/pytorch-sm75，也会一并移除。卸载后 Torch 计算环境不可用，需要时重新安装即可恢复。")
+            }
+            .confirmationDialog("确认卸载 \(ComponentUpdate.triton.title) 组件？", isPresented: $showTritonUninstall,
+                                titleVisibility: .visible) {
+                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.triton) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将以管理员权限运行 Python 3.13 site-packages/cuda_triton_runtime/uninstall.sh，移除 Triton-cuda-macos-x86_64 安装项。卸载后 Triton 编译环境不可用，需要时重新安装即可恢复。")
+            }
+            .confirmationDialog("确认卸载 \(ComponentUpdate.userland.title) 组件？", isPresented: $showUserlandUninstall,
+                                titleVisibility: .visible) {
+                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.userland) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("userland 是 CUDA 底座：将以管理员权限删除 \(ComponentUpdate.userland.installRootPath) 整个目录，已安装的 llama / Torch 链接的 CUDA 库会一并失效，AI 计算环境不可用；重新安装 userland（必要时连同 llama / Torch 重装）即可恢复。")
+            }
+            // 2026-12-13：pytorch 包是 cp313 构建，本机没有 Python 3.13 时包内安装器
+            // 会静默下载 python.org 官方 3.13.16（约 67MB）装进系统——先弹窗征得同意
+            .confirmationDialog("未检测到 Python 3.13", isPresented: $showPythonInstall,
+                                titleVisibility: .visible) {
+                Button("下载并安装 Python，继续装组件") { installTorch() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("Torch-cuda-macos-x86_64 组件需要 Python 3.13。安装过程将自动下载并静默安装 python.org 官方 Python 3.13.16（约 67MB），随后继续安装组件；装完首次使用还会联网下载 NVRTC 缓存（约 106MB）。全程需管理员授权。")
+            }
+            .confirmationDialog("需要 Python 3.13", isPresented: $showTritonPythonBlocked,
+                                titleVisibility: .visible) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("Triton-cuda-macos-x86_64 需要本机已有 Python 3.13，但组件包不会自动下载安装 Python。请先安装 Python 3.13（或先安装 Torch-cuda-macos-x86_64 组件）后再安装 Triton-cuda-macos-x86_64。")
+            }
     }
 }
 

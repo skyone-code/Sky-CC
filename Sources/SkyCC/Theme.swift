@@ -525,6 +525,69 @@ struct KextRequiredHint: View {
     }
 }
 
+/// NVIDIA 功能不可用时压在置灰表面上的引导面板。
+/// · driverUnsupported：提示安装/升级到 3.4.8+，带「前往驱动组件」按钮；
+/// · noHardware：提示设备树里没有 NVIDIA 显卡，不带安装入口。
+struct NvidiaGateOverlay: View {
+    let state: NvidiaGateState
+    var compact: Bool = false
+
+    private var icon: String {
+        switch state {
+        case .noHardware: return "display.slash"
+        case .driverUnsupported: return "arrow.down.circle.fill"
+        case .ready: return "checkmark.circle"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: compact ? 6 : 9) {
+            Image(systemName: icon)
+                .font(.system(size: compact ? 16 : 20, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+            Text(state.title)
+                .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                .foregroundStyle(Theme.txt)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail = state.detail {
+                Text(detail)
+                    .font(.system(size: compact ? 10 : 11))
+                    .foregroundStyle(Theme.dim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if state.canOpenDrivers {
+                Button {
+                    NotificationCenter.default.post(
+                        name: .mcGotoPage,
+                        object: RootView.Page.drivers.rawValue)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("前往驱动组件")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, compact ? 5 : 6)
+                    .background(SkyCCMTheme.accentGradient, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, compact ? 12 : 20)
+        .padding(.vertical, compact ? 10 : 18)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
+    }
+}
+
 /// 通用「立即安装」按钮（kext 已内嵌在 app bundle，点了弹系统密码框）
 
 struct KextInstallButton: View {

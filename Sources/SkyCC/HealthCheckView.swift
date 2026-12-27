@@ -32,28 +32,41 @@ struct HealthCheckView: View {
     // 驱动组件卡（2026-12-11 从原 NVIDIA/网卡两个驱动页移入）：实时状态展示，不计分
     @State private var nvidiaComps: [NvidiaUpdate.Component] = []
     @State private var networkComps: [String: NvidiaUpdate.Component] = [:]
+    @State private var nvidiaGate: NvidiaGateState = .ready
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 overviewRow
-                // 设计稿定稿：核显（NativeVT）与独显（NVDEC）并列，CUDA 单独一列全宽
-                EqualHeightHStack(spacing: 10) {
+                if PlatformSupport.isX15Arc {
+                    // X15 Arc 无 NVIDIA 独显：只保留核显 NativeVT 与无线生态，
+                    // 后期做 Arc 适配时再换成 Arc 相关卡片。
                     vtCard
-                    nvdecCard
+                } else {
+                    // 设计稿定稿：核显（NativeVT）与独显（NVDEC）并列，CUDA 单独一列全宽。
+                    // 无 N 卡或驱动版本不足时 NVDEC / CUDA 卡保留占位，置灰并覆盖提示。
+                    EqualHeightHStack(spacing: 10) {
+                        vtCard
+                        nvdecCard
+                    }
+                    cudaCard
                 }
-                cudaCard
                 wirelessCard
                 driverComponentsCard
                 footer
             }
             .padding(16)
         }
-        .pageToolbarHeader(title: "体检中心", sub: "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权", icon: "stethoscope") {
+        .pageToolbarHeader(title: "体检中心",
+                           sub: PlatformSupport.isX15Arc
+                                ? "NativeVT / 无线生态 / 驱动组件 · 全程用户域零提权"
+                                : "NativeVT / NVDEC / CUDA / 无线生态 / 驱动组件 · 全程用户域零提权",
+                           icon: "stethoscope") {
             headerButtons
         }
         .onAppear {
+            nvidiaGate = NvidiaGate.state()
             refreshDriverComponents()
             // 首次打开（无缓存）自动跑一轮；有缓存先展示缓存，等手动重新体检
             if engine.lastRun == nil { engine.startRun() }
@@ -67,7 +80,7 @@ struct HealthCheckView: View {
         // `/usr/bin/kmutil showloaded` 并 waitUntilExit，之前放在 onAppear 主线程里，
         // 切到体检中心时会被这条命令卡住一截。改到后台任务里读，读完整批回主线程更新。
         Task.detached(priority: .userInitiated) {
-            let nv = NvidiaUpdate.components()
+            let nv = PlatformSupport.isX15Arc ? [] : NvidiaUpdate.components()
             let net: [String: NvidiaUpdate.Component] = Dictionary(
                 uniqueKeysWithValues: NetworkUpdate.specs.compactMap { spec in
                     NetworkUpdate.component(spec).map { (spec.id, $0) }
@@ -110,33 +123,35 @@ struct HealthCheckView: View {
 
     private var driverComponentsCard: some View {
         Card(title: "驱动组件", icon: "shippingbox.fill", tint: SkyCCMTheme.accent, contentPadding: 12, trailing: {
-            Text("NVIDIA + 网卡 · 实时状态（不计分）")
+            Text(PlatformSupport.isX15Arc ? "网卡 · 实时状态（不计分）" : "NVIDIA + 网卡 · 实时状态（不计分）")
                 .font(.system(size: 10)).foregroundStyle(Theme.dim2)
         }) {
             VStack(alignment: .leading, spacing: 0) {
                 // —— NVIDIA 组：只列驱动组件条目（2026-11-23 用户定：设备/遥测行去掉，
                 //    显卡身份已在各体检卡与驱动页显示，不在这里重复）——
-                Text("NVIDIA")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.dim2)
-                    .padding(.bottom, 2)
-                if nvidiaComps.isEmpty {
-                    Text("未检测到 NVIDIA 组件（驱动未安装时这里为空）")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.dim)
-                        .padding(.vertical, 6)
-                }
-                ForEach(nvidiaComps) { item in
-                    compRow(item.name, bundleID: item.bundleID, version: item.version,
-                            loaded: item.loaded, present: item.present)
-                    if item.id != nvidiaComps.last?.id { Divider().opacity(0.5) }
+                if !PlatformSupport.isX15Arc {
+                    Text("NVIDIA")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                        .padding(.bottom, 2)
+                    if nvidiaComps.isEmpty {
+                        Text("未检测到 NVIDIA 组件（驱动未安装时这里为空）")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.dim)
+                            .padding(.vertical, 6)
+                    }
+                    ForEach(nvidiaComps) { item in
+                        compRow(item.name, bundleID: item.bundleID, version: item.version,
+                                loaded: item.loaded, present: item.present)
+                        if item.id != nvidiaComps.last?.id { Divider().opacity(0.5) }
+                    }
                 }
 
                 // —— 网卡组：四个 kext（AirportItlwm / BlueToolFixup / IntelBT*）——
                 Text("网卡")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.dim2)
-                    .padding(.top, 10).padding(.bottom, 2)
+                    .padding(.top, PlatformSupport.isX15Arc ? 0 : 10).padding(.bottom, 2)
                 let rows = NetworkUpdate.specs.compactMap { spec in
                     networkComps[spec.id].map { (spec, $0) }
                 }
@@ -188,7 +203,9 @@ struct HealthCheckView: View {
             }
             .buttonStyle(SkyMSLookPrimaryButtonStyle())
             .disabled(engine.running)
-            .help("跑一轮三线体检（VT 探测 + NVDEC 会话 + CUDA 四层）")
+            .help(PlatformSupport.isX15Arc
+                  ? "跑一轮体检（VT 探测 + 无线生态）"
+                  : "跑一轮三线体检（VT 探测 + NVDEC 会话 + CUDA 四层）")
         }
     }
 
@@ -443,19 +460,29 @@ struct HealthCheckView: View {
     // MARK: NVDEC 卡
 
     private var nvdecCard: some View {
-        cardShell("nvdec") { card in
-            VStack(alignment: .leading, spacing: 8) {
-                if let d = card.deviceInfo {
-                    deviceBar(d, tint: Theme.green)
-                }
-                // GPU 前提是引擎内部判定项（设备条已展示 GPU 身份），不在卡上显示
-                let rows = card.items.filter { $0.id != "nvdec.gpu" }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, item in
-                    CheckRow(item: item, expanded: $expanded)
-                    if idx < rows.count - 1 {
-                        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+        ZStack {
+            cardShell("nvdec") { card in
+                VStack(alignment: .leading, spacing: 8) {
+                    if let d = card.deviceInfo {
+                        deviceBar(d, tint: Theme.green)
+                    }
+                    // GPU 前提是引擎内部判定项（设备条已展示 GPU 身份），不在卡上显示
+                    let rows = card.items.filter { $0.id != "nvdec.gpu" }
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, item in
+                        CheckRow(item: item, expanded: $expanded)
+                        if idx < rows.count - 1 {
+                            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                        }
                     }
                 }
+            }
+            .disabled(!nvidiaGate.isReady)
+            .opacity(nvidiaGate.isReady ? 1 : 0.42)
+
+            if !nvidiaGate.isReady {
+                NvidiaGateOverlay(state: nvidiaGate, compact: true)
+                    .frame(maxWidth: 360)
+                    .padding(12)
             }
         }
     }
@@ -463,12 +490,22 @@ struct HealthCheckView: View {
     // MARK: CUDA 卡（四宫格指标 + 行）
 
     private var cudaCard: some View {
-        cardShell("cuda") { card in
-            VStack(alignment: .leading, spacing: 8) {
-                if let d = card.deviceInfo {
-                    deviceBar(d, tint: Theme.cyan)
+        ZStack {
+            cardShell("cuda") { card in
+                VStack(alignment: .leading, spacing: 8) {
+                    if let d = card.deviceInfo {
+                        deviceBar(d, tint: Theme.cyan)
+                    }
+                    cudaTiles(card)
                 }
-                cudaTiles(card)
+            }
+            .disabled(!nvidiaGate.isReady)
+            .opacity(nvidiaGate.isReady ? 1 : 0.42)
+
+            if !nvidiaGate.isReady {
+                NvidiaGateOverlay(state: nvidiaGate, compact: true)
+                    .frame(maxWidth: 420)
+                    .padding(12)
             }
         }
     }

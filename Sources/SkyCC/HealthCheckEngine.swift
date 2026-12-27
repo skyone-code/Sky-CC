@@ -79,7 +79,7 @@ final class HealthCheckEngine: ObservableObject {
     // v7：CUDA 体检与组件解耦（驱动自带用户态首选）+ 缓存含旧口径文案，作废
     // v8：核显卡 VP9 改 RequireHW 会话探针（VTIsHardwareDecodeSupported 把软解误报 true，缓存翻绿假象，作废）
     // v9：CUDA 卡口径改组件化（userland 组件来源 + 未安装直接提示 + L1 附版本，缓存含旧文案，作废）
-    static let cacheKey = "healthcheck.last.v9"
+    static let cacheKey = "healthcheck.last.v10"
 
     @Published private(set) var cards: [CheckCard] = []
     @Published private(set) var running = false
@@ -87,10 +87,10 @@ final class HealthCheckEngine: ObservableObject {
 
     private init() {
         // 进页面先给模板骨架（全部 pending），再叠加上次缓存
-        cards = Self.blankCards()
+        cards = Self.platformCards(Self.blankCards())
         if let d = UserDefaults.standard.data(forKey: Self.cacheKey),
            let saved = try? JSONDecoder().decode(Self.Cache.self, from: d) {
-            cards = saved.cards
+            cards = Self.platformCards(saved.cards)
             lastRun = saved.ranAt
         }
     }
@@ -107,14 +107,17 @@ final class HealthCheckEngine: ObservableObject {
         running = true
         lastRun = Date()
         cards = Self.blankCards()
+        let nvidiaReady = !PlatformSupport.isX15Arc && NvidiaGate.state().isReady
 
         Task.detached(priority: .userInitiated) { [weak self] in
             let vt = await HealthChecks.nativeVTCard()
             await self?.publish(vt)
-            let nv = await HealthChecks.nvdecCard()
-            await self?.publish(nv)
-            let cu = await HealthChecks.cudaCard()
-            await self?.publish(cu)
+            if nvidiaReady {
+                let nv = await HealthChecks.nvdecCard()
+                await self?.publish(nv)
+                let cu = await HealthChecks.cudaCard()
+                await self?.publish(cu)
+            }
             let wf = await HealthChecks.wirelessCard()
             await self?.publish(wf)
             await self?.finish()
@@ -136,17 +139,25 @@ final class HealthCheckEngine: ObservableObject {
 
     // MARK: 模板骨架（跑之前先画出行，running 态给转圈）
 
+    /// X15 Arc 无 NVIDIA 独显：隐藏 NVDEC / CUDA；
+    /// 其余机型无 N 卡或驱动版本不足时保留占位，由界面置灰并覆盖引导提示。
+    nonisolated static func platformCards(_ cards: [CheckCard]) -> [CheckCard] {
+        guard PlatformSupport.isX15Arc else { return cards }
+        return cards.filter { $0.id != "nvdec" && $0.id != "cuda" }
+    }
+
     nonisolated static func blankCards() -> [CheckCard] {
-        [
+        let cards = [
             CheckCard(id: "nativevt", title: "NativeVT · 核显 VideoToolbox", subtitle: "系统默认选路 · 能力探测 + 强制硬件编码会话",
                       items: nativeVTTemplate(), deviceInfo: HealthChecks.intelMetalDevice(), ranAt: nil),
             CheckCard(id: "nvdec", title: "NVDEC · N 卡硬解", subtitle: "真实码流往返 · 编码归因实测",
                       items: nvdecTemplate(), deviceInfo: nil, ranAt: nil),
-            CheckCard(id: "cuda", title: "CUDA · NVK 计算栈", subtitle: "四层短路检测 · sm_75 用户态",
+            CheckCard(id: "cuda", title: "CUDA · NVK 计算栈", subtitle: "四层短路检测 · CUDA 用户态",
                       items: cudaTemplate(), deviceInfo: nil, ranAt: nil),
             CheckCard(id: "wireless", title: "无线生态 · Wi-Fi / 蓝牙 / AWDL", subtitle: "驱动在位 · 链路 · 隔空投送与连续互通前提",
                       items: wirelessTemplate(), deviceInfo: nil, ranAt: nil),
         ]
+        return platformCards(cards)
     }
 
     private nonisolated static func template(_ pairs: [(String, String)]) -> [CheckItem] {
@@ -660,7 +671,7 @@ enum HealthChecks {
         do {
             let i = items.firstIndex { $0.id == "nvdec.av1" }!
             items[i].state = .notApplicable
-            items[i].detail = "这一代显卡（Turing 架构）硬件不支持 AV1 解码（更新的显卡架构才具备）——不计入体检"
+            items[i].detail = "当前 NVK 编解码组件未提供 AV1 解码——不计入体检"
         }
 
         return CheckCard(id: "nvdec", title: cardTitle, subtitle: cardSub,
@@ -750,7 +761,7 @@ enum HealthChecks {
                 items[j].detail = "上层未通过，未执行"
             }
             return CheckCard(id: "cuda", title: "CUDA · NVK 计算栈",
-                             subtitle: "四层短路检测 · sm_75 用户态",
+                             subtitle: "四层短路检测 · CUDA 用户态",
                              items: items, deviceInfo: nil, ranAt: Date())
         }
         let cudaRoot = cuda.root
@@ -801,7 +812,7 @@ enum HealthChecks {
                 items[i].detail = "上层未通过，未执行"
             }
             return CheckCard(id: "cuda", title: "CUDA · NVK 计算栈",
-                             subtitle: "四层短路检测 · sm_75 用户态",
+                             subtitle: "四层短路检测 · CUDA 用户态",
                              items: items, deviceInfo: nil, ranAt: Date())
         }
 
@@ -848,7 +859,7 @@ enum HealthChecks {
                 items[i].detail = "上层未通过，未执行"
             }
             return CheckCard(id: "cuda", title: "CUDA · NVK 计算栈",
-                             subtitle: "四层短路检测 · sm_75 用户态",
+                             subtitle: "四层短路检测 · CUDA 用户态",
                              items: items, deviceInfo: deviceInfo, ranAt: Date())
         }
 
@@ -925,7 +936,7 @@ enum HealthChecks {
         }
 
         return CheckCard(id: "cuda", title: "CUDA · NVK 计算栈",
-                         subtitle: "四层短路检测 · sm_75 用户态",
+                         subtitle: "四层短路检测 · CUDA 用户态",
                          items: items, deviceInfo: deviceInfo, ranAt: Date())
     }
 

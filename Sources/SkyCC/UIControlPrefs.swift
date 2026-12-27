@@ -38,6 +38,8 @@ enum UIControlPrefs {
         static let fnLock = "pref.exp.fnLock"
         /// 接电自动开机（0x0726 bit3）。首帧记忆用，真值仍以 EC 回读为准。
         static let acAutoBoot = "pref.exp.acAutoBoot"
+        /// X15 数字键锁：官方控制台里的 Number Pad，跟随系统 NumLock，本机记忆。
+        static let numLock = "pref.exp.numLock"
         // 灯效页
         static let lightbarMode = "pref.rgb.lightbarMode"  // cycle/static/off
         static let lightbarHex = "pref.rgb.lightbarHex"

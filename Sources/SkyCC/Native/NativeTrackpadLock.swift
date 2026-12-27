@@ -75,6 +75,12 @@ enum TrackpadLock {
     /// UI 每秒拿这个假值覆盖开关，表现就是「明明关了，开关又自己弹回打开」。
     /// 现在 helper 的 misc 不再报这一项，本卡直接在本进程读这里。
     static func status() -> [String: Any] {
+#if SKYCC_UI_PREVIEW
+        lock.lock(); defer { lock.unlock() }
+        let locked = fwDisabled
+        return ["locked": locked, "enabled": !locked, "seized": 0,
+                "probed": true, "via": "preview", "firmware_disabled": locked]
+#endif
         lock.lock(); defer { lock.unlock() }
         let fw = probeFirmware()            // nil = 读不到（无权限 / 设备不在）
         let seized = held.count
@@ -95,6 +101,12 @@ enum TrackpadLock {
 
     /// 锁定/解锁触控板（on = 锁定）。返回 {ok, locked, devices, via} 或 {ok:false, error}
     static func set(_ on: Bool) -> [String: Any] {
+#if SKYCC_UI_PREVIEW
+        lock.lock(); defer { lock.unlock() }
+        fwDisabled = on
+        return ["ok": true, "locked": on, "devices": 0,
+                "via": "preview", "led": true]
+#endif
         lock.lock()
         defer { lock.unlock() }
 
@@ -113,6 +125,11 @@ enum TrackpadLock {
 
     /// 无论如何都放开（helper 启动时兜底调用，防上次残留把触控板锁死）
     static func releaseAll() {
+#if SKYCC_UI_PREVIEW
+        lock.lock(); defer { lock.unlock() }
+        fwDisabled = false
+        return
+#endif
         lock.lock(); defer { lock.unlock() }
         held.forEach { $0.close() }
         held = []

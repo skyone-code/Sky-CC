@@ -227,6 +227,8 @@ DispatchQueue.global(qos: .userInitiated).async {
     // 不送达而把 holdSuspended 卡在 true，导致 bit0 再也不置 1。此处恢复原行为。
     hlog("开始启动序列（恢复散热模式 / 键盘灯 / 亮度守护）")
     NativeAPI.startupSequence()
+    // 睡眠唤醒后按当前 QC71 EC 0x078B 重新同步 NVRM P-State 上限。
+    NVGpuModeWakeObserver.shared.start()
     // 独显利用率预热：让第一份 /api/snapshot 就带上 dgpu 的真值。
     // 不预热的话首秒 payload 里 available=false，界面会闪一下「未找到 NVAccel 服务」。
     // 现在只是读一次 IORegistry 把本地滑动窗口填上第一拍（驱动 2.6.3 自己每秒采样）。

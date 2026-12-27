@@ -12,7 +12,8 @@ import SwiftUI
 /// 放在「显卡 · 独显白名单」卡上方（用户指定位置）。自带 @State：进页面读一次
 /// 当前状态，不轮询；开关是 App 侧动作，不走 helper 的 XPC（提权弹窗不能堵 XPC 队列）。
 struct ContinuityCameraSection: View {
-    @Environment(\.hideCardSubs) private var hideCardSubs
+    /// AWDL 被强制关闭时整段置灰禁用（由设备控制页的「关闭 AWDL」开关控制）。
+    var disabled: Bool = false
 
     @State private var ccOn: Bool
     @State private var ccInfo: [String: Any] = [:]
@@ -20,66 +21,86 @@ struct ContinuityCameraSection: View {
     @State private var ccMsg: String?
     @State private var devices: [ContinuityCameraControl.DiscoveredDevice] = []
     @State private var targets: Set<String> = []
+    @State private var showDevices = false
 
     // 首帧记忆：构造时同步读镜像，首帧即上次开关位置；plist 回读对不上时再校正
-    init() {
+    init(disabled: Bool = false) {
+        self.disabled = disabled
         _ccOn = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.continuityCamera) ?? false)
-    }
-
-    private var statusText: String {
-        if ccInfo["dylibPresent"] as? Bool == false {
-            return "缺少 skycc-continuity.dylib —— 重装 Sky CC 后再试"
-        }
-        if ccBusy { return "正在应用…（重启相机协商进程）" }
-        if ccOn {
-            if targets.isEmpty { return "已注入，未选择设备——magic 不干预（原厂判定）" }
-            return "已注入，白名单 \(targets.count) 台设备的 magic 强真"
-        }
-        return "已关闭：按系统原厂条件判定（黑苹果通常判不合格）"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("启用无线连续互通相机").font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.txt)
-                    if !hideCardSubs {
-                        Text("解锁组件钉死注入进 ContinuityCaptureAgent（唯一目标进程）：把系统 Agent 的 LaunchAgent 定义拷一份到 App 数据目录、在副本里加注入变量，再用它替换当前任务——只有这个任务带变量，gui 域全局注入通道保持为空，其他任何进程不受影响。hook 把 magic / usable / nearby 三个判定强真——本机没有 Apple 无线芯片的配对链路，原厂判定过不了，附近 iPhone 因此当不了无线相机。")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .cardNote()
-                    }
-                }
+            HStack(alignment: .center, spacing: 8) {
+                Text("强制启用无线连续互通相机").font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.txt)
                 Spacer(minLength: 4)
                 Toggle("", isOn: Binding(get: { ccOn }, set: { setMode($0) }))
                     .toggleStyle(SkyMSLookSwitchStyle())
                     .disabled(ccBusy || ccInfo["dylibPresent"] as? Bool == false)
             }
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(ccOn ? Color.green : Theme.dim2)
-                    .frame(width: 6, height: 6)
-                Text(statusText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            Button {
+                showDevices.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Theme.cyan.opacity(0.16))
+                        Image(systemName: "list.bullet.rectangle")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.cyan)
+                    }
+                    .frame(width: 22, height: 22)
+                    Text("目标设备")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                    Spacer(minLength: 4)
+                    Chip(text: "已选 \(targets.count) 台", color: targets.isEmpty ? Theme.dim : Theme.cyan)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .skyMSInnerPanel(radius: Tile.radius)
+            .popover(isPresented: $showDevices, arrowEdge: .top) { devicesPopover }
+        }
+        // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
+        .task { refresh() }
+        .kextGated(!disabled)
+    }
+
+    private var devicesPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("目标设备")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                Text("已选 \(targets.count) / \(devices.count)")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                Spacer(minLength: 4)
                 Button {
-                    restartAgentProcess()
+                    refreshDevices()
                 } label: {
-                    Label("重启枚举进程", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(ccBusy ? Theme.dim2 : Theme.blue)
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(ccBusy ? Theme.dim2.opacity(0.06) : Theme.blue.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().strokeBorder(ccBusy ? Theme.dim2.opacity(0.20) : Theme.blue.opacity(0.30), lineWidth: 1))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ccBusy || !ccOn ? Theme.dim2 : Theme.blue)
+                        .frame(width: 22, height: 20)
+                        .background(ccBusy || !ccOn ? Theme.dim2.opacity(0.06) : Theme.blue.opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(ccBusy || !ccOn ? Theme.dim2.opacity(0.20) : Theme.blue.opacity(0.35),
+                                          lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
-                .disabled(ccBusy)
-                .help("设备枚举失败时点这个：重启 ContinuityCaptureAgent（相机协商/枚举进程）再枚举一轮")
+                .disabled(ccBusy || !ccOn)
+                .help(ccOn ? "刷新设备列表：重启相机协商进程，重新发现附近的设备" : "开启注入后才能刷新")
+                .accessibilityLabel("刷新设备列表")
                 if ccBusy { ProgressView().controlSize(.small) }
             }
 
@@ -90,31 +111,14 @@ struct ContinuityCameraSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // 目标设备白名单（多选）：勾谁翻谁的 magic，不勾不翻。
-            // 功能控件不接 hideCardSubs（那是说明文字的开关，默认 true 会把列表整个藏掉）
-            if ccOn || !devices.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("目标设备（勾选后才翻 magic，不选不翻）")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.txt)
-                        Spacer(minLength: 4)
-                        Button {
-                            refreshDevices()
-                        } label: {
-                            Label("刷新设备列表", systemImage: "arrow.clockwise")
-                                .font(.system(size: 10.5))
-                        }
-                        .buttonStyle(.link)
-                        .disabled(ccBusy || !ccOn)
-                        .help(ccOn ? "重启相机协商进程，重新发现附近的设备" : "开启注入后才能刷新")
-                    }
-                    if devices.isEmpty {
-                        Text("暂未发现设备——保持 iPhone 在附近并打开蓝牙与 Wi-Fi，注入开启后点「刷新设备列表」")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
+            if devices.isEmpty {
+                Text("暂未发现设备——保持 iPhone 在附近并打开蓝牙与 Wi-Fi，注入开启后点「刷新设备列表」")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 7) {
                         ForEach(devices) { d in
                             Toggle(isOn: Binding(
                                 get: { targets.contains(d.id) },
@@ -130,21 +134,33 @@ struct ContinuityCameraSection: View {
                             .disabled(ccBusy)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(8)
-                .background(Theme.dim2.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxHeight: 240)
             }
 
-            if !hideCardSubs {
-                Text("开启后自动重启系统相机协商进程，立即生效，全程无需授权、无弹窗。设备白名单多选：只对勾选的设备把 magic 强真，一台不勾就完全不干预（原厂判定）——发现列表与白名单都在临时目录，重启电脑后清空，重新发现再勾即可。无持久性：重启电脑后注入自然归零，要开就在这里再点一次。关闭时按清理流程撤任务、还原系统原版并删副本。仍需 iPhone 与本机登录同一 Apple ID 且开启蓝牙与 Wi-Fi。")
+            VStack(alignment: .leading, spacing: 5) {
+                Button {
+                    restartAgentProcess()
+                } label: {
+                    Label("重启枚举进程", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ccBusy ? Theme.dim2 : Theme.blue)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(ccBusy ? Theme.dim2.opacity(0.06) : Theme.blue.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(ccBusy ? Theme.dim2.opacity(0.20) : Theme.blue.opacity(0.30), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(ccBusy)
+                .help("设备枚举失败时点这个：重启 ContinuityCaptureAgent（相机协商/枚举进程）再枚举一轮")
+                Text("设备枚举失败时重启 ContinuityCaptureAgent，再枚举一轮")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .cardNote()
             }
         }
-        // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
-        .task { refresh() }
+        .padding(12)
+        .frame(width: 360)
     }
 
     private func refresh() {

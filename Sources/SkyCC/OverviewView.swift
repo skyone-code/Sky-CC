@@ -22,7 +22,7 @@ struct OverviewView: View {
     @Environment(MonitorStore.self) var store
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if !backend.kextLoaded { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）

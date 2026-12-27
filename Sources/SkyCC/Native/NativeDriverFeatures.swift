@@ -82,6 +82,8 @@ enum NativeDriverFeatures {
             "nvrmnvpcf": (value("nvrmnvpcf") ?? 0) > 0,
             "nvrmgps": (value("nvrmgps") ?? 0) > 0,
             "nmintelfboff": tokens.contains("-nmintelfboff"),
+            "itlawdl": value("itlawdl") ?? 1,
+            "awdl_off": (value("itlawdl") ?? 1) == 0 || tokens.contains("-itlawdloff"),
         ]
     }
 
@@ -98,6 +100,15 @@ enum NativeDriverFeatures {
 
     private static func stringsFromPlist(_ value: Any?) -> [String: Any]? {
         value as? [String: Any]
+    }
+
+    /// 当前生效的启动配置来源：优先 OpenCore config，未挂载 EFI 时回退当前 NVRAM boot-args
+    static func currentBootArgs() -> (raw: String, source: String) {
+        let current = sysctlString("kern.bootargs") ?? ""
+        if let found = findOCConfig(), let args = found.bootArgs {
+            return (args, "oc_config")
+        }
+        return (current, "nvram")
     }
 
     private static func findOCConfig() -> (path: String, bootArgs: String?)? {
@@ -135,36 +146,50 @@ enum NativeDriverFeatures {
 
     // MARK: - HEVC 4:4:4 配置
 
+    private static func confValue(_ text: String, key: String) -> String? {
+        var found: String?
+        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#") { continue }
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key else { continue }
+            found = parts[1].trimmingCharacters(in: .whitespaces)
+        }
+        return found
+    }
+
+    /// 3.4.8 起 HEVC Main 4:4:4 默认开启；只有显式写 0 才关闭
+    /// （nvencvt.conf 的 NVENCVT_HEVC_444=0 或 nvrm610.conf 的 NVMTL_NVENC_HEVC_444=0）。
     private static func hevcState() -> [String: Any] {
         let fm = FileManager.default
         var exists = false
         var valid = false
         var readable = false
-        var enabled = false
+        var disabledBy: String?
         if let attrs = try? fm.attributesOfItem(atPath: hevcConfPath) {
             exists = true
             let uid = (attrs[.ownerAccountID] as? NSNumber)?.intValue ?? -1
             let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
             // 驱动 load_conf() 的准入条件：普通文件、root 拥有、group/world 不可写
             valid = uid == 0 && (perms & 0o22) == 0
-            if let text = try? String(contentsOfFile: hevcConfPath, encoding: .utf8) {
+            if valid, let text = try? String(contentsOfFile: hevcConfPath, encoding: .utf8) {
                 readable = true
-                for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-                    let line = rawLine.trimmingCharacters(in: .whitespaces)
-                    if line.hasPrefix("#") { continue }
-                    let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
-                    guard parts.count == 2 else { continue }
-                    if parts[0] == "NVENCVT_HEVC_444" && parts[1] == "1" { enabled = true }
+                if confValue(text, key: "NVENCVT_HEVC_444") == "0" {
+                    disabledBy = "nvencvt"
                 }
             }
         }
-        if !valid { enabled = false }
+        if let text = try? String(contentsOfFile: nvrmConfPath, encoding: .utf8),
+           confValue(text, key: "NVMTL_NVENC_HEVC_444") == "0" {
+            disabledBy = "nvrm610"
+        }
         return [
-            "enabled": enabled,
+            "enabled": disabledBy == nil,
             "exists": exists,
             "valid": valid,
             "readable": readable,
             "path": hevcConfPath,
+            "disabled_by": disabledBy as Any? ?? NSNull(),
         ]
     }
 
@@ -217,11 +242,29 @@ enum NativeDriverFeatures {
         return "NVMTL_APP_\(k)_\(selector)__\(knob)"
     }
 
-    private static func parseProfilesConf(_ text: String) -> (enabled: Bool, user: [[String: Any]]) {
+    private static let global3DKeys: Set<String> = [
+        "NVMTL_VSYNC", "NVMTL_ANISOTROPY", "NVMTL_TEXTURE_FILTER", "NVMTL_AA"
+    ]
+
+    static let global3DAllowedValues: [String: Set<String>] = [
+        "NVMTL_VSYNC": ["app", "on", "off"],
+        "NVMTL_ANISOTROPY": ["app", "off", "2", "4", "8", "16"],
+        "NVMTL_TEXTURE_FILTER": ["app", "nearest", "bilinear", "trilinear"],
+        "NVMTL_AA": ["app", "off"],
+    ]
+
+    static func validateGlobal3D(key: String, value: String) -> String? {
+        guard let allowed = global3DAllowedValues[key] else { return "不支持的 3D 覆盖项" }
+        guard allowed.contains(value) else { return "不支持的 3D 覆盖值" }
+        return nil
+    }
+
+    private static func parseProfilesConf(_ text: String) -> (enabled: Bool, user: [[String: Any]], overrides: [String: String]) {
         var enabled = true
         var inMine = false
         var order: [String] = []
         var entries: [String: [String: Any]] = [:]
+        var overrides: [String: String] = [:]
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line == profileBlockStart { inMine = true; continue }
@@ -232,6 +275,10 @@ enum NativeDriverFeatures {
             let val = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
             if key == "NVMTL_APP_PROFILE" {
                 enabled = val != "0"
+                continue
+            }
+            if global3DKeys.contains(key) {
+                if validateGlobal3D(key: key, value: val) == nil { overrides[key] = val }
                 continue
             }
             guard inMine else { continue }
@@ -262,7 +309,7 @@ enum NativeDriverFeatures {
             if entries[id] == nil { order.append(id) }
             entries[id] = row
         }
-        return (enabled, order.compactMap { entries[$0] })
+        return (enabled, order.compactMap { entries[$0] }, overrides)
     }
 
     private static var builtinProfiles: [[String: Any]] {
@@ -283,11 +330,13 @@ enum NativeDriverFeatures {
         var readable = false
         var enabled = true
         var user: [[String: Any]] = []
+        var overrides: [String: String] = [:]
         if let text = try? String(contentsOfFile: nvrmConfPath, encoding: .utf8) {
             readable = true
             let parsed = parseProfilesConf(text)
             enabled = parsed.enabled
             user = parsed.user
+            overrides = parsed.overrides
         }
         return [
             "conf_path": nvrmConfPath,
@@ -296,6 +345,43 @@ enum NativeDriverFeatures {
             "enabled": enabled,
             "builtin": builtinProfiles,
             "user": user,
+            "overrides": overrides,
+        ]
+    }
+
+    // MARK: - Vulkan loader / ICD（只读状态）
+
+    private static func vulkanState() -> [String: Any] {
+        let fm = FileManager.default
+        let loaderPath = "/Library/GPUBundles/nvmtl/libvulkan.1.dylib"
+        let icdPath = "/Library/GPUBundles/nvmtl/nvk_icd.json"
+        let icdLib = "/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib"
+        var installed = false
+        var version: String?
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: loaderPath) {
+            installed = true
+            let name = URL(fileURLWithPath: dest).lastPathComponent
+            if let range = name.range(of: "libvulkan.") {
+                version = String(name[range.upperBound...].dropLast(".dylib".count))
+            }
+        } else if fm.fileExists(atPath: loaderPath) {
+            installed = true
+        }
+        var icdReady = fm.fileExists(atPath: icdLib)
+        var icdAPI: String?
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: icdPath)),
+           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let icd = root["ICD"] as? [String: Any] {
+            icdAPI = icd["api_version"] as? String
+            if let lib = icd["library_path"] as? String, !fm.fileExists(atPath: lib) { icdReady = false }
+        } else {
+            icdReady = false
+        }
+        return [
+            "loader_installed": installed,
+            "loader_version": version as Any? ?? NSNull(),
+            "icd_ready": icdReady,
+            "icd_api": icdAPI as Any? ?? NSNull(),
         ]
     }
 
@@ -356,6 +442,7 @@ enum NativeDriverFeatures {
             "boot": boot,
             "profiles": profilesState(),
             "hevc": hevcState(),
+            "vulkan": vulkanState(),
         ]
     }
 }

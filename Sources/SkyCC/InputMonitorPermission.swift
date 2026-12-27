@@ -19,13 +19,22 @@ enum InputMonitorPermission {
     /// 当前授权状态：granted / denied / unknown（从未询问过）
     static var state: IOHIDAccessType { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) }
 
-    static var granted: Bool { state == kIOHIDAccessTypeGranted }
+    static var granted: Bool {
+#if SKYCC_UI_PREVIEW
+        return true
+#else
+        return state == kIOHIDAccessTypeGranted
+#endif
+    }
 
     /// 请求授权。
     /// - 状态未决（unknown）：系统弹原生授权框，返回用户的选择结果
     /// - 已拒绝：系统不再弹框（只能去系统设置里手动打开），直接返回 false
     @discardableResult
     static func request() -> Bool {
+#if SKYCC_UI_PREVIEW
+        return true
+#endif
         if granted { return true }
         guard state == kIOHIDAccessTypeUnknown else { return false }
         return IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)

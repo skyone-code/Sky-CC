@@ -1,6 +1,7 @@
 import SwiftUI
 import ServiceManagement
 import AppKit
+import Carbon
 
 /// 主窗口修改了亮度/散热等设置后广播，菜单栏据此刷新显示。
 /// MenuBarExtra 的 content 在 macOS 上常驻内存，不会自动跟随主窗口的状态变化，
@@ -26,7 +27,12 @@ enum AppVersion {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "—"
     }
     /// 硬件后端形态：2.5.0 起为进程内原生服务（无 Python 子进程）。
-    static var backend: String { "原生（进程内服务）" }
+    static var backend: String {
+#if SKYCC_UI_PREVIEW
+        if UIPreview.isActive { return "纯界面预览（不连接硬件）" }
+#endif
+        return "原生（进程内服务）"
+    }
 }
 
 /// 激活策略：Info.plist 里 LSUIElement=1（agent，默认无 Dock、无主菜单）。
@@ -38,7 +44,7 @@ enum AppPolicy {
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         // 2.7.8：setActivationPolicy 会重新向 WindowServer 注册进程，把已挂上的
         // Carbon 热键打掉 —— 每次改完策略必须重挂，否则触控板手势会静默失效
-        GestureHotkey.shared.reregister(reason: "toRegular")
+        if !UIPreview.isActive { GestureHotkey.shared.reregister(reason: "toRegular") }
         hideWindowTitle()
     }
 
@@ -52,7 +58,7 @@ enum AppPolicy {
     }
     static func toAccessory() {
         if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
-        GestureHotkey.shared.reregister(reason: "toAccessory")
+        if !UIPreview.isActive { GestureHotkey.shared.reregister(reason: "toAccessory") }
     }
     /// 把 app 叫到前台。macOS 14 起 `activate(ignoringOtherApps:)` 已废弃且无效。
     static func activateApp() {
@@ -94,6 +100,20 @@ enum AppPolicy {
         }
     }
 
+    /// 请求把主窗口叫出来：发送 `.skyCCShowMain` 让常驻的 MenuBarLabel 调 `openWindow`；
+    /// 启动早期 label 可能还没挂上监听，所以窗口没出现时隔一下重发，直到出现或超时。
+    static func requestShowMainWindow(attempt: Int = 0) {
+        guard attempt < 4 else { return }
+        NotificationCenter.default.post(name: .skyCCShowMain, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            if noMainWindow {
+                requestShowMainWindow(attempt: attempt + 1)
+            } else {
+                raiseMainWindow()
+            }
+        }
+    }
+
     /// 关掉启动时 SwiftUI 自动建出来的主窗口（macOS 14 兜底，见 AppDelegate）
     static func closeMainWindows() {
         for w in NSApp.windows where !(w is NSPanel) && w.styleMask.contains(.titled) && w.frame.width > 400 {
@@ -104,11 +124,22 @@ enum AppPolicy {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// 本次进程是否由登录项（开机自启动）拉起。
+    /// 登录项启动保持纯后台、不亮窗也不做远程尝鲜检测；用户手动打开才亮主窗口。
+    private(set) static var launchedAsLoginItem = false
+
+    private static func detectLoginItemLaunch() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        guard event.eventClass == AEEventClass(kCoreEventClass),
+              event.eventID == AEEventID(kAEOpenApplication) else { return false }
+        return event.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil
+    }
 
     /// 单实例闸门。**必须在这里**（窗口还没建出来的时刻）：以前放在
     /// `BackendService.start()` 里太晚，第二个进程的界面已经画到屏幕上了 ——
     /// 用户实测「退出控制台再打开，出现两个控制台」。
     func applicationWillFinishLaunching(_ notification: Notification) {
+        if UIPreview.isActive { return }
         let args = CommandLine.arguments
         // 2026-11-17（MacConsole → SkyCC）：新 bundle id 在系统眼里是全新 app。
         // 先把旧的 UserDefaults / 数据目录 / com.macconsole.helper 搬过来并摘干净，
@@ -120,11 +151,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 卸载器的命令行模式要在「app 正开着」的时候也能跑，既不能抢锁退场，
         // 更不能顺手把正在跑的实例窗口叫出来。
         if args.contains("--unregister-all") || args.contains("--unregister-helper") { return }
+        // 区分「登录项静默拉起」和「用户手动打开」：只有前者允许不亮主窗口。
+        Self.launchedAsLoginItem = Self.detectLoginItemLaunch()
         // --ui-shots 时 InstanceLock 内部会自动跳过（UIShot 见 Tools/UIShot.swift）
         InstanceLock.claimOrHandOff()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 个别系统版本到 didFinish 阶段才拿得到当前 AppleEvent，这里再兜一次。
+        if !Self.launchedAsLoginItem {
+            Self.launchedAsLoginItem = Self.detectLoginItemLaunch()
+        }
+        if UIPreview.isActive {
+            AppAppearance.current.apply()
+            DispatchQueue.main.async { AppPolicy.toRegular(); NSApp.activate(ignoringOtherApps: true) }
+            Task { @MainActor in
+                await BackendService.shared.start()
+                await BackendService.shared.checkKext()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                AppPolicy.raiseMainWindow()
+            }
+            return
+        }
         // 卸载器用：一次清掉**全部** SMAppService 注册。
         // 这些记录在系统的后台任务数据库里，光 bootout 进程、删 LaunchAgents 里的
         // plist 都清不掉；不注销的话「系统设置 → 通用 → 登录项」会留下幽灵条目。
@@ -173,19 +222,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { AppPolicy.toAccessory() }
         // 2026-11-23（用户定案）：静默启动恒定生效、不做设置项（用户原话
         // 「不要开关 就只需要一个开机自启动就行」）。行为：
-        //   · 登录项启动连窗口都不建（.defaultLaunchBehavior(.suppressed)，见 body）
-        //   · 双击 / Spotlight 属于显式打开，系统会呈现窗口 —— 判据是 0.2s 时
-        //     主窗口已存在且可见（不依赖 NSApp.isActive：LSUIElement 下双击常常
-        //     不激活，2026-11-14 踩过），这种就保留；其余情况收掉（对登录项启动
-        //     是不存在的窗，空操作）。主入口是菜单栏图标的「打开控制台」。
+        //   · 登录项启动连窗口都不建（.defaultLaunchBehavior(.suppressed)，见 body），
+        //     也不做远程尝鲜检测；
+        //   · 用户双击 / Spotlight / open 手动打开时，必须显式把主窗口叫出来，
+        //     不能因为 suppressed 就一直静默后台。
+        // 判据用 AppleEvent 的 kAELaunchedAsLogInItem（登录项启动才会带），
+        // 不再靠「0.2s 时有没有窗口」猜：suppressed 下手动启动同样可能没有窗。
+        let loginLaunch = Self.launchedAsLoginItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            let presented = NSApp.windows.contains {
-                $0.canBecomeMain && $0.isVisible && !$0.isMiniaturized
-            }
-            if presented {
-                NotificationCenter.default.post(name: .skyCCShowMain, object: nil)
-            } else {
+            if loginLaunch {
                 AppPolicy.closeMainWindows()
+            } else {
+                AppPolicy.requestShowMainWindow()
             }
         }
         // 菜单栏监控图标（AppKit 状态项，Stats 同款）：开关在「系统」页
@@ -225,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 退出时界面卡住、Dock 图标转圈。`shutdownAll()` 自带 4 秒超时，
     /// helper 没响应也不会把 app 挂死在这里。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if UIPreview.isActive { return .terminateNow }
         if shuttingDown { return .terminateNow }
         shuttingDown = true
         Task {
@@ -242,15 +291,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 原厂退出时键盘 RGB 是**不动**的（停在最后一帧），但推帧线程必须先死，
     /// 否则退出瞬间还可能往 HID 塞进半帧，画面停在撕裂状态。
     func applicationWillTerminate(_ notification: Notification) {
-        APEffectEngine.shared.stop()
+        if !UIPreview.isActive { APEffectEngine.shared.stop() }
     }
 
     /// 静默启动时主窗口不存在，用户双击 app 图标 / 从 Dock 唤起要把窗口叫出来。
     /// 真正建窗口的动作在 MenuBarLabel 里（它常驻，能拿到 openWindow 环境值）。
+    /// 不看 hasVisibleWindows：菜单栏弹窗等可见窗口也可能让 flag 为 true，导致不唤主窗。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            NotificationCenter.default.post(name: .skyCCShowMain, object: nil)
-        }
+        AppPolicy.requestShowMainWindow()
         return true
     }
 }
@@ -354,6 +402,9 @@ struct SkyCCApp: App {
         // 系统后台拉起（登录项）不呈现窗口；用户显式打开（双击/Spotlight）照常亮窗。
         // AppDelegate 里 0.2s 的判定保留：macOS 15+ 上登录项启动它收的是一个不存在的窗（空操作），
         // 双击等显式启动场景仍然走 .skyCCShowMain 补亮。
+#if SKYCC_UI_PREVIEW
+        mainWindow
+#else
         mainWindow
             .defaultLaunchBehavior(.suppressed)
         // 菜单栏常驻图标：窗口关掉后控制台仍在后台运行，硬件状态实时可见
@@ -375,6 +426,7 @@ struct SkyCCApp: App {
                 Button("关于 Sky CC") { AboutWindowPresenter.show() }
             }
         }
+#endif
 
     }
 
@@ -596,8 +648,15 @@ struct MenuBarView: View {
     @State private var gpuOn = false
     @State private var gpuBusy = false
     @State private var gpuUnavailable = false
+    // 开机默认混合输出（菜单里只提供「关闭 / 拷贝引擎」两档；重启后生效）
+    @State private var hybridBootLevel = 0
+    @State private var hybridBusy = false
+
+    // 音频增强打开后，快捷卡内联展开「音效调优 / 均衡器」选项
+    @State private var audioExpanded = true
 
     @ObservedObject private var conn = ConnectionFlag.shared
+    @ObservedObject private var audio = AudioEnhanceModel.shared
 
     /// 弹窗顶栏的 S 飘带图标（白底版，从 bundle 读一次并缓存）
     private static let headerIcon: NSImage? = {
@@ -636,13 +695,29 @@ struct MenuBarView: View {
                     .opacity(benchmark ? 0.5 : 1)
             }
 
+            // 混合输出（菜单栏只保留「关闭 / 拷贝引擎」两档，写入 OpenCore 启动配置）
+            popupCard(title: "混合输出", icon: "rectangle.on.rectangle", tint: Theme.purple, trailing: {
+                Text("重启后生效")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Theme.amber)
+                    .padding(.horizontal, 6)
+                    .frame(height: 16)
+                    .background(Capsule().fill(Theme.amber.opacity(0.16)))
+            }) {
+                MenuSegmented(options: [(0, "关闭"), (4, "拷贝引擎")],
+                              selection: hybridBinding)
+                    .disabled(hybridBusy)
+                    .opacity(hybridBusy ? 0.5 : 1)
+            }
+
             // 快捷设置（用户定案：这不是「显卡」分类，不设标题行；
-            // 启用显卡路由与基准模式两行同构，图标 + 标题 + 开关）
+            // 启用显卡路由、基准模式、音频增强三行同构，图标 + 标题 + 开关）
             VStack(spacing: 0) {
                 quickRow(icon: "memorychip", tint: Theme.blue, title: "启用显卡路由",
-                         isOn: gpuBinding, disabled: gpuBusy || gpuUnavailable)
+                         isOn: gpuBinding,
+                         disabled: gpuBusy || gpuUnavailable || hybridBootLevel > 0)
                     .help(gpuStatusText)
-                if gpuBusy || gpuUnavailable {
+                if gpuBusy || gpuUnavailable || hybridBootLevel > 0 {
                     Text(gpuStatusText)
                         .font(.system(size: 10))
                         .foregroundStyle(gpuUnavailable ? Theme.red : Theme.dim2)
@@ -655,6 +730,16 @@ struct MenuBarView: View {
                     .padding(.vertical, 7)
                 quickRow(icon: "fanblades.fill", tint: Theme.amber, title: "基准模式",
                          isOn: benchmarkBinding)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+                    .padding(.vertical, 7)
+                audioRow
+                if audio.isOn && audioExpanded {
+                    MenuBarAudioOptions(model: audio)
+                        .padding(.top, 7)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
@@ -673,6 +758,7 @@ struct MenuBarView: View {
         .background(VisualEffectBackground())
         .onAppear {
             syncFromBackend()
+            audio.refresh()
             Task { await refreshGpu() }
             // 2.7.1：MenuBarExtra 的 .window 面板同样依赖 app 处于 active 才会在
             // 点外部时收起；LSUIElement 常驻后台时不会自动激活，这里显式激活一次。
@@ -685,6 +771,11 @@ struct MenuBarView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: .skyCCStateChanged)) { _ in
             syncFromBackend()
+        }
+        .onChange(of: audio.isOn) { _, on in
+            if on {
+                withAnimation(.easeOut(duration: 0.16)) { audioExpanded = true }
+            }
         }
     }
 
@@ -838,6 +929,70 @@ struct MenuBarView: View {
         Binding(get: { gpuOn }, set: { setGpuMode($0) })
     }
 
+    private var audioBinding: Binding<Bool> {
+        Binding(get: { audio.isOn }, set: { audio.setEnabled($0) })
+    }
+
+    /// 音频增强行：开关打开后标题右侧出现箭头，点击整行（开关除外）收起/展开；关闭后不显示箭头与下拉。
+    private var audioRow: some View {
+        let disabled = !audio.available || audio.routeBlocked || audio.isBusy
+        return HStack(spacing: 8) {
+            // 点击区只包左侧内容（含空白），把开关排除在外，避免点开关时顺带收起/展开
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(Theme.purple.opacity(0.18))
+                    Image(systemName: "waveform")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.purple)
+                }
+                .frame(width: 19, height: 19)
+                Text("音频增强")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.txt)
+                if audio.isOn {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim)
+                        .rotationEffect(.degrees(audioExpanded ? 0 : -90))
+                        .frame(width: 16, height: 24)
+                        .padding(.leading, -4)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard audio.isOn else { return }
+                withAnimation(.easeOut(duration: 0.15)) { audioExpanded.toggle() }
+            }
+
+            Toggle("", isOn: audioBinding)
+                .toggleStyle(SkyMSLookSwitchStyle())
+                .controlSize(.mini)
+                .labelsHidden()
+                .disabled(disabled)
+        }
+        .frame(height: 24)
+        .opacity(disabled ? 0.55 : 1)
+        .help(audioHelpText)
+    }
+
+    private var audioHelpText: String {
+        if !audio.available { return "需要 macOS 14.2 及以上" }
+        if audio.routeBlocked { return "当前为耳机 / 外接输出，请切换到内建扬声器" }
+        return audio.isOn ? "音频增强已开启" : "音频增强已关闭"
+    }
+
+    /// 菜单栏混合输出两档：4 = 拷贝引擎，其余一律按关闭显示；
+    /// 切换会写入 OpenCore 启动配置（nmhybrid=4 或移除该项），重启后生效。
+    private var hybridBinding: Binding<Int> {
+        Binding(
+            get: { hybridBootLevel == 4 ? 4 : 0 },
+            set: { applyHybrid($0) }
+        )
+    }
+
     /// 系统功耗档（0x7AB 高半字节）。与散热模式同一套「软件记忆优先」逻辑：
     /// 只有用户点选才写记忆 + 下发，程序回读直接赋 @State 不经过 setter。
     private var perfBinding: Binding<Int> {
@@ -855,15 +1010,22 @@ struct MenuBarView: View {
 
     private var gpuStatusText: String {
         if gpuUnavailable { return "缺少显卡路由组件，需重装 app" }
+        if hybridBootLevel > 0 { return "混合输出已启用（L\(hybridBootLevel)），无需显卡路由" }
         if gpuBusy { return "正在应用…" }
         return gpuOn ? "已开启：白名单内 app 的 Metal / 视频编解码走独显，名单在控制页"
                      : "已关闭：不注入任何进程，跟随系统"
     }
 
     private func refreshGpu() async {
-        guard let d = try? await backend.getJSON("/api/gpu") as? [String: Any] else { return }
-        gpuUnavailable = (d["dylibPresent"] as? Bool) == false
-        gpuOn = (d["injected"] as? Bool) ?? false
+        if let d = try? await backend.getJSON("/api/gpu") as? [String: Any] {
+            gpuUnavailable = (d["dylibPresent"] as? Bool) == false
+            gpuOn = (d["injected"] as? Bool) ?? false
+        }
+        if let d = try? await backend.getJSON("/api/driver") as? [String: Any],
+           let boot = d["boot"] as? [String: Any],
+           let flags = boot["flags"] as? [String: Any] {
+            hybridBootLevel = (flags["hybrid_level"] as? Int) ?? 0
+        }
     }
 
     private func setGpuMode(_ on: Bool) {
@@ -874,6 +1036,23 @@ struct MenuBarView: View {
             gpuBusy = false
             if r["ok"] as? Bool != true { gpuOn = !on }
             await refreshGpu()
+        }
+    }
+
+    private func applyHybrid(_ level: Int) {
+        guard !hybridBusy else { return }
+        hybridBusy = true
+        let target = level == 4 ? 4 : 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = DriverFeatureAdmin.setBootKV(key: "nmhybrid",
+                                                 value: target == 4 ? "4" : nil)
+            DispatchQueue.main.async {
+                hybridBusy = false
+                if r.ok {
+                    hybridBootLevel = target
+                    Task { await refreshGpu() }
+                }
+            }
         }
     }
 
@@ -997,7 +1176,7 @@ struct RootView: View {
             case .drivers: return "NVIDIA / 网卡 · 一键安装更新"
             case .nvdriver: return "实时显示 · TGP · 混合输出 / 启动配置 · HEVC 4:4:4"
             case .alldata: return "原生采集的每个字段"
-            case .settings: return "外观 / 菜单栏 / 系统调整"
+            case .settings: return "外观 / 菜单栏 / 系统控制"
             }
         }
         var icon: String {
@@ -1041,11 +1220,20 @@ struct RootView: View {
         /// 侧边栏可见项。`alldata`（全部信息）按用户要求隐藏——原生字段表是排障用的，
         /// 留在代码里（case 与 AllDataView 都还在），需要时把这里过滤去掉即可恢复。
         static func inGroup(_ g: String) -> [Page] {
-            allCases.filter { $0.group == g && $0 != .alldata }
+            allCases.filter {
+                $0.group == g && $0 != .alldata
+                    && !($0 == .nvdriver && PlatformSupport.isX15Arc)
+            }
         }
     }
 
     @State private var page: Page = .overview
+    init() {
+        if let p = Page(rawValue: UIPreview.initialPageRaw) {
+            _page = State(initialValue: p)
+            _detailPage = State(initialValue: p)
+        }
+    }
     // 2026-12-14（用户反馈）：浅色下从一行切到另一行，旧选中行的白字要「卡一下」
     // 才翻回黑 —— 根因是点行后 page 一变，**同一个 SwiftUI 事务**里既翻侧边栏
     // 文字、又整页换装（新详情页构建 + 整窗 AutoLayout 重排）；macOS 所有视觉
@@ -1117,6 +1305,8 @@ struct RootView: View {
         // 设置页可能根本没打开，sheet/alert 必须任何页面都能弹（拆进独立 ViewModifier，
         // 避免 body 太大触发编译器 type-check 超时）
         .modifier(RootUpdateOverlays())
+        // 尝鲜体验：远程公告解锁 + 持久尝鲜弹窗 + 应用内下载完成提示，同样挂根视图
+        .modifier(TrialCenterRootOverlay())
     }
 
     /// App 自更新 UI（sheet + 两个 alert + 启动静默检查），挂根视图的 modifier。
@@ -1156,6 +1346,7 @@ struct RootView: View {
                 // 2026-12-06：同时启动三个更新源的每日检查（App 静默检查 + 两个驱动的
                 // 徽标检查，见 UpdateBadgeCenter），侧边栏「有更新」胶囊的数据源。
                 .task {
+                    if UIPreview.isActive { return }
                     updater.launchSilentCheck()
                     UpdateBadgeCenter.shared.launchDailyChecks()
                     // 连续互通注入无持久性（LaunchAgent 覆盖副本不在自动加载路径，
@@ -1212,7 +1403,7 @@ private struct SidebarPanel: View {
 
     /// 侧边栏导航列表（SkyMS 标准：毛玻璃 + 自定义分组按钮 + 渐变图标选中态）
     private var navList: some View {
-        ScrollView {
+        PageScrollView(compensateScrollbar: false) {
             VStack(spacing: 2) {
                 ForEach(RootView.Page.groups, id: \.self) { g in
                     VStack(alignment: .leading, spacing: 3) {
@@ -1373,7 +1564,8 @@ private struct DetailHost: View {
         case .control: ControlView()
         case .lighting: RGBView()
         case .drivers: DriversView()
-        case .nvdriver: DriverFeaturesView()
+        case .nvdriver:
+            if PlatformSupport.isX15Arc { DriversView() } else { DriverFeaturesView() }
         case .alldata: AllDataView()
         case .settings: MiscView()
         }

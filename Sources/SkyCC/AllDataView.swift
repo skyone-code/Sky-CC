@@ -202,7 +202,7 @@ struct AllDataView: View {
     }
 
     private var listView: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(cards) { card in
                     cardView(card)
@@ -280,7 +280,7 @@ struct AllDataView: View {
     }
 
     private var rawJSONView: some View {
-        ScrollView([.horizontal, .vertical]) {
+        PageScrollView([.horizontal, .vertical]) {
             Text(rawJSON)
                 .font(.system(size: 11, design: .monospaced))
                 .textSelection(.enabled)

@@ -15,19 +15,33 @@ struct Reply { int32_t  status;   uint32_t result; };   // status = IOReturn
 | selector | arg1 | arg2 | 说明 |
 |---|---|---|---|
 | 0 | — | — | INFO：result = 目标块是否存在 |
-| 1 | 0 普通 / 1 强冷 / 2 自定义 | — | 写 `0x751`（FAN_CTRL 档位） |
-| 2 | 0..7 | — | 写 `0x751` = `0x80 \| 档位` |
-| 3 | WMI methodId | data | methodId=4 时按 `(value<<16)\|addr` 写；其他方法透传 |
-| 4 | EC 地址(16 位) | 数据(16 位) | 写 EC |
-| 5 | EC 地址(16 位) | — | 读 EC，result = 数据 |
+| 1 | 0 普通 / 1 强冷 / 2 自定义 | — | 写 `0x751`（FAN_CTRL 档位）；X15 返回 Unsupported |
+| 2 | 0..7 | — | 写 `0x751` = `0x80 \| 档位`；X15 返回 Unsupported |
+| 3 | WMI methodId | data | methodId=4 时按 `(value<<16)\|addr` 写；其他方法透传；X15 返回 Unsupported |
+| 4 | EC 地址(16 位) | 数据(16 位) | 写 EC；X15 当前只读，返回 Unsupported |
+| 5 | EC 地址(16 位) | — | 读 EC，result = 数据（QC71 / X15 都支持） |
 | 6 | — | — | 已服务的事务数（诊断） |
+| 7 | EC 地址(16 位) | 数据(16 位) | 仅 X15（INOU）的专用写入，供官方三档/Benchmark 序列使用；非 INOU 返回 Unsupported |
 
 另外新增 `IOConnectCallStructMethod(conn, 1, NULL, 0, &sample, 24)`：
 返回 `{u64 aperf, u64 mperf, u64 perf_status}`，实时频率 = 基频 × ΔAPERF/ΔMPERF。
 
-## EC 通道协议（从旧二进制反汇编还原）
+## EC 通道协议
 
-旧 kext 只有二进制，这份实现是照着它的机器码还原的行为，不是抄上游：
+驱动支持两条 ACPI 通道，服务实例的 IORegistry 属性 `SkyCCTransport`
+标明实际使用哪条（`WMI` / `INOU`），用户态据此区分 QC71 与 NUC X15：
+
+- **QC71（PNP0C14 WMI）**：`IONameMatch = PNP0C14` + `_WDG`，协议如下（从旧
+  二进制反汇编还原）。
+- **NUC X15（INOU0000）**：`IONameMatch = INOU0000`，探测 `ECRR` / `ECRW`
+  两个 ACPI 方法，读写分别调用 `ECRR(addr)` / `ECRW(addr, value)`，每笔事务
+  后等 6ms（与 Linux `uniwill-laptop` / `LAPKC71F-Tux` 一致）。X15 的 EC
+  寄存器语义与 QC71 不同（例如 `0x0743` 是 NVIDIA TGP 而不是风扇曲线）。
+  旧 selector 1/2/3/4 在 INOU 上一律返回 `kIOReturnUnsupported`；X15 的官方
+  三档（Quiet/Balanced/Performance）、GPU TGP、PL、FanBoost/Benchmark 写入
+  走独立 selector 7，由用户态的 X15 专用序列调用。
+
+QC71 WMI 协议：
 
 1. 匹配 `IOACPIPlatformDevice` / `IONameMatch = PNP0C14`（ACPI WMI 设备）
 2. 读 `_WDG`，按 20 字节一个块切分（16 字节 GUID + 2 字节 ObjectId +

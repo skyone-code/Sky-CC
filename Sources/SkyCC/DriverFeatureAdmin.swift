@@ -88,17 +88,18 @@ enum DriverFeatureAdmin {
     // MARK: - HEVC 4:4:4（/usr/local/etc/nvencvt.conf）
 
     static func setHEVC444(on: Bool) -> RunResult {
-        let onInt = on ? "1" : "0"
+        let off = on ? "0" : "1"
         let script = """
         #!/bin/bash
         set -u
         CONF=/usr/local/etc/nvencvt.conf
+        NVRM=/Library/GPUBundles/nvmtl/nvrm610.conf
         TMP=$(/usr/bin/mktemp /tmp/skycc-nvencvt.XXXXXX) || { echo "STOP: mktemp 失败" >&2; exit 2; }
         if [ -f "$CONF" ]; then
             /usr/bin/grep -v '^NVENCVT_HEVC_444=' "$CONF" > "$TMP" 2>/dev/null || true
         fi
-        if [ "\(onInt)" = "1" ]; then
-            printf 'NVENCVT_HEVC_444=1\\n' >> "$TMP"
+        if [ "\(off)" = "1" ]; then
+            printf 'NVENCVT_HEVC_444=0\n' >> "$TMP"
         fi
         if [ -s "$TMP" ]; then
             if ! /usr/bin/install -o root -g wheel -m 644 "$TMP" "$CONF"; then
@@ -110,11 +111,25 @@ enum DriverFeatureAdmin {
             [ -f "$CONF" ] && /bin/rm -f "$CONF"
         fi
         /bin/rm -f "$TMP"
-        if [ "\(onInt)" = "1" ] && ! /usr/bin/grep -qx 'NVENCVT_HEVC_444=1' "$CONF"; then
+        if [ "\(off)" = "0" ]; then
+            # 默认开启：清掉 nvrm610.conf 里可能存在的全局关闭覆盖
+            if [ -f "$NVRM" ] && /usr/bin/grep -q '^NVMTL_NVENC_HEVC_444=' "$NVRM"; then
+                cp "$NVRM" "$NVRM.skycc.bak" 2>/dev/null || true
+                TMP2=$(/usr/bin/mktemp /tmp/skycc-hevc-rm.XXXXXX) || { echo "STOP: mktemp 失败" >&2; exit 2; }
+                /usr/bin/grep -v '^NVMTL_NVENC_HEVC_444=' "$NVRM" > "$TMP2" 2>/dev/null || true
+                if ! /usr/bin/install -o root -g wheel -m 644 "$TMP2" "$NVRM"; then
+                    /bin/rm -f "$TMP2"
+                    echo "STOP: 无法清理 $NVRM" >&2
+                    exit 2
+                fi
+                /bin/rm -f "$TMP2"
+            fi
+        fi
+        if [ "\(off)" = "1" ] && ! /usr/bin/grep -qx 'NVENCVT_HEVC_444=0' "$CONF"; then
             echo "STOP: 写入后校验失败" >&2
             exit 2
         fi
-        echo "HEVC444=\(onInt)"
+        echo "HEVC444=\(off == "1" ? "off" : "default")"
         """
         return runAdmin(script, deadline: 60)
     }
@@ -124,6 +139,16 @@ enum DriverFeatureAdmin {
     static func setProfilesEnabled(on: Bool) -> RunResult {
         let line = "NVMTL_APP_PROFILE=\(on ? "1" : "0")"
         return runProfileConf(mode: "setglobal", target: "", addLine: line)
+    }
+
+    static func setGlobal3D(key: String, value: String) -> RunResult {
+        if let reason = NativeDriverFeatures.validateGlobal3D(key: key, value: value) {
+            return RunResult(ok: false, timedOut: false, output: "STOP: \(reason)")
+        }
+        if value == "app" {
+            return runProfileConf(mode: "remove", target: key, addLine: "")
+        }
+        return runProfileConf(mode: "set", target: key, addLine: "\(key)=\(value)")
     }
 
     static func setUserProfile(kind: String, selector: String, knob: String, value: String) -> RunResult {
@@ -221,6 +246,33 @@ enum DriverFeatureAdmin {
         let safeToken = token.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
         let script = bootScript(key: safeToken, mode: "setflag", value: "", on: on ? "1" : "0")
         return runAdmin(script, deadline: 180)
+    }
+
+    /// AWDL 开机默认关闭：写入 itlawdl=0；恢复开启时同时清掉 itlawdl=0 与兼容别名 -itlawdloff
+    static func setAwdlBootOff(_ off: Bool) -> RunResult {
+        let script = bootScript(key: "itlawdl", mode: "setawdl", value: "0", on: off ? "1" : "0")
+        return runAdmin(script, deadline: 180)
+    }
+
+    /// 系统层 awdl0 接口同步（立即生效的可见状态；真正的调度门控仍由驱动硬开关负责）
+    static func setAwdl0Interface(down: Bool) -> RunResult {
+        let script = #"""
+        #!/bin/bash
+        set -u
+        IF=/sbin/ifconfig
+        if ! "$IF" awdl0 >/dev/null 2>&1; then
+            echo "IFACE=absent"
+            echo "OK=1"
+            exit 0
+        fi
+        if ! "$IF" awdl0 \#(down ? "down" : "up") >/dev/null 2>&1; then
+            echo "STOP: 无法切换 awdl0 接口状态（驱动未加载或接口不可用）" >&2
+            exit 2
+        fi
+        echo "IFACE=\#(down ? "down" : "up")"
+        echo "OK=1"
+        """#
+        return runAdmin(script, deadline: 60)
     }
 
     /// 读取管理员脚本输出的 BOOT_ARGS=...（成功时用于立即更新界面，不必等 EFI 重新挂载）
@@ -330,6 +382,10 @@ enum DriverFeatureAdmin {
         for tok in "${TOKS[@]}"; do
             if [ "$MODE" = "setflag" ]; then
                 [ "$tok" = "$KEY" ] && continue
+            elif [ "$MODE" = "setawdl" ]; then
+                case "$tok" in
+                    itlawdl|itlawdl=*|-itlawdloff) continue;;
+                esac
             else
                 case "$tok" in
                     "$KEY"|"$KEY"=*) continue;;
@@ -338,7 +394,9 @@ enum DriverFeatureAdmin {
             OUT+=("$tok")
         done
         if [ "$ON" = "1" ]; then
-            if [ "$MODE" = "setflag" ]; then OUT+=("$KEY"); else OUT+=("$KEY=$VALUE"); fi
+            if [ "$MODE" = "setflag" ]; then OUT+=("$KEY")
+            elif [ "$MODE" = "setawdl" ]; then OUT+=("itlawdl=0")
+            else OUT+=("$KEY=$VALUE"); fi
         fi
         NEW="${OUT[*]}"
 
@@ -357,6 +415,17 @@ enum DriverFeatureAdmin {
             || { cp "$CONFIG.skycc.bak" "$CONFIG"; stop "config.plist 校验失败，已恢复备份"; }
         [ -n "$OWNER" ] && chown "$OWNER" "$CONFIG" 2>/dev/null || true
         [ -n "$MODE_BITS" ] && chmod "$MODE_BITS" "$CONFIG" 2>/dev/null || true
+
+        # AWDL：同一管理员脚本顺手同步 awdl0 接口，避免一次拨动弹两次授权。
+        if [ "$MODE" = "setawdl" ]; then
+            if /sbin/ifconfig awdl0 >/dev/null 2>&1; then
+                if [ "$ON" = "1" ]; then
+                    /sbin/ifconfig awdl0 down >/dev/null 2>&1 || true
+                else
+                    /sbin/ifconfig awdl0 up >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
 
         echo "MOUNT_POINT=$MP"
         echo "OC_DIR=$OCREL"

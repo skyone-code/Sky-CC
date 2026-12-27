@@ -217,6 +217,12 @@ final class GestureHotkey {
 enum TrackpadAPI {
     @MainActor
     static func apply(_ params: [String: Any]) async -> [String: Any] {
+#if SKYCC_UI_PREVIEW
+        if let tp = params["touchpad"] as? Bool {
+            return TrackpadLock.set(!tp)
+        }
+        return ["ok": true, "preview": true]
+#endif
         // 1) 本进程优先：只有 app 有输入监控权限
         if let r = NativeAPI.handlePost("/api/fan", params) as? [String: Any],
            r["ok"] as? Bool == true {

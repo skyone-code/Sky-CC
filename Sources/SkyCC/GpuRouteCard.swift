@@ -15,7 +15,6 @@ import SwiftUI
 /// 独显白名单。自带 @State：进页面读一次当前状态（`/api/gpu`），不轮询。
 struct GpuRouteSection: View {
     @EnvironmentObject var backend: BackendService
-    @Environment(\.hideCardSubs) private var hideCardSubs
 
     @State private var gpuOn: Bool
     @State private var gpuInfo: [String: Any] = [:]
@@ -23,6 +22,7 @@ struct GpuRouteSection: View {
     @State private var gpuMsg: String?
     /// 白名单里当前选中的 bundle id（− 按钮的作用对象；刷新后如果没了自动清空）
     @State private var selectedInclude: String?
+    @State private var showWhitelist = false
 
     // 2026-11-14（首帧记忆）：构造时同步读镜像，首帧即上次选择；
     // /api/gpu 异步回读对不上时再校正。
@@ -32,51 +32,65 @@ struct GpuRouteSection: View {
 
     private var gpuIncludes: [String] { (gpuInfo["include"] as? [String]) ?? [] }
 
-    private var gpuStatusText: String {
-        if gpuInfo["dylibPresent"] as? Bool == false {
-            return "缺少 gpu-router.dylib —— 重装或重新构建 app 后再试"
-        }
-        if gpuBusy { return "正在应用…" }
-        if gpuOn {
-            return gpuIncludes.isEmpty
-                ? "已开启：白名单为空，暂时没有 app 被接管"
-                : "已开启：白名单里的 \(gpuIncludes.count) 个 app 的 Metal / VideoToolbox 走独显，其余跟随系统"
-        }
-        return "已关闭：完全不注入，所有 app 跟随系统（默认核显）"
-    }
-
     var body: some View {
         // 2026-11-17：分组标题上移成卡片标题（ControlView 的 gpuCard），
         // 段内不再重复一行「显卡 · 默认使用哪块 GPU」。
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("启用显卡路由").font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.txt)
-                    if !hideCardSubs {
-                        Text("注入机制的总闸：开启后新启动的进程会载入路由组件，但只有下面白名单里的 app 才会把 Metal（默认设备与设备枚举）和 VideoToolbox 硬件编解码路由到独显（RTX 2070S）；名单外 app 一律跟随系统。系统关键进程由 dylib 自动保护。关闭则完全不注入。")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .cardNote()
-                    }
-                }
+            HStack(alignment: .center, spacing: 8) {
+                Text("启用显卡路由").font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.txt)
                 Spacer(minLength: 4)
                 Toggle("", isOn: Binding(get: { gpuOn }, set: { setGpuMode($0) }))
                     .toggleStyle(SkyMSLookSwitchStyle())
                     .disabled(gpuBusy || gpuInfo["dylibPresent"] as? Bool == false)
             }
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(gpuOn ? Color.green : Theme.dim2)
-                    .frame(width: 6, height: 6)
-                Text(gpuStatusText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            Button {
+                showWhitelist.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Theme.purple.opacity(0.16))
+                        Image(systemName: "app.dashed")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.purple)
+                    }
+                    .frame(width: 22, height: 22)
+                    Text("使用独显的 App")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.txt)
+                    Spacer(minLength: 4)
+                    Chip(text: gpuIncludes.isEmpty ? "未添加" : "\(gpuIncludes.count) 个",
+                         color: gpuIncludes.isEmpty ? Theme.dim : Theme.purple)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .skyMSInnerPanel(radius: Tile.radius)
+            .popover(isPresented: $showWhitelist, arrowEdge: .top) { whitelistPopover }
+        }
+        // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
+        .task { await refreshGpu() }
+    }
+
+    private var whitelistPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("使用独显的 App")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                Text("\(gpuIncludes.count) 个")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(Theme.dim2)
+                Spacer(minLength: 4)
                 if gpuBusy { ProgressView().controlSize(.small) }
+                gpuListButtons
             }
 
             if let m = gpuMsg, !m.isEmpty {
@@ -84,30 +98,6 @@ struct GpuRouteSection: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !hideCardSubs {
-                Text("只对之后启动的 app 生效；已在运行的 app 需退出重开。带 library validation 的 app（Safari、部分商业游戏）会拒绝注入，属于 macOS 限制。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .cardNote()
-            }
-
-            // 2026-11-15（用户要求）：名单改成「带框列表 + 加号/减号」——
-            //   · +：菜单（当前最前面的 App / 其他 App…文件选择器），把 app 加入独显白名单；
-            //   · −：移除列表里选中的 app（未选中时置灰）；
-            //   · 行可点选，选中蓝底高亮；替代原来的 per-row「移除」链接和最前面 App 胶囊按钮。
-            // 2026-11-24：名单语义从「核显例外」反转为「独显白名单」。
-            HStack(spacing: 6) {
-                Text("使用独显的 App")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.txt)
-                Text("（白名单 · 只有这些 app 被路由到独显，其余按系统默认走核显）")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.dim2)
-                Spacer(minLength: 4)
-                gpuListButtons
             }
 
             // 名单框：panel2 底 + 描边，与核心温度块同款容器
@@ -119,35 +109,40 @@ struct GpuRouteSection: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 12)
                 } else {
-                    ForEach(gpuIncludes, id: \.self) { id in
-                        HStack(spacing: 8) {
-                            Image(systemName: "app.dashed")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.dim2)
-                            Text(id)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(id == selectedInclude ? Theme.txt : Theme.dim)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 4)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background {
-                            if id == selectedInclude {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Theme.blue.opacity(0.16))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(gpuIncludes, id: \.self) { id in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "app.dashed")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.dim2)
+                                    Text(id)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(id == selectedInclude ? Theme.txt : Theme.dim)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background {
+                                    if id == selectedInclude {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Theme.blue.opacity(0.16))
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture { selectedInclude = id }
                             }
                         }
-                        .contentShape(Rectangle())
-                        .onTapGesture { selectedInclude = id }
                     }
+                    .frame(maxHeight: 240)
                 }
             }
             .skyMSInnerPanel(radius: Tile.radius)
         }
-        // 进页面读一次当前状态（这条设置只在用户点击时变，不需要轮询）
-        .task { await refreshGpu() }
+        .padding(12)
+        .frame(width: 360)
     }
 
     private func refreshGpu() async {

@@ -863,7 +863,7 @@ struct ContentView: View {
         return dict["CFBundleShortVersionString"] as? String
     }
 
-    /// 构建时注入的更新说明（CHANGELOG 最新一节，ReleaseNotes.txt）
+    /// 构建时注入的更新说明（独立发布 body：templates/release-notes.txt，ReleaseNotes.txt）
     static var releaseNotes: String? {
         guard let url = Bundle.main.url(forResource: "ReleaseNotes", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8)
