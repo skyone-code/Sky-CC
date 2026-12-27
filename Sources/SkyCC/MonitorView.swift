@@ -51,7 +51,7 @@ struct MonitorView: View {
     private static let kThrottleIdleBit = 1
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if !backend.kextLoaded { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
@@ -207,11 +207,13 @@ struct MonitorView: View {
         }
     }
 
-    /// 各核温度 6 列网格（从 cpuCard 拆出）
+    /// 各核温度网格（从 cpuCard 拆出）：按实际核心数排版——
+    /// 6 核一行 6 个，8 核两行各 4 个。
     @ViewBuilder
     private var cpuCoreTempGrid: some View {
         if !coreTemps.isEmpty {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
+            let cols = coreTemps.count == 8 ? 4 : min(6, max(1, coreTemps.count))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols),
                       spacing: 8) {
                 ForEach(Array(coreTemps.enumerated()), id: \.offset) { i, c in
                     let t = BackendService.double(c, "celsius") ?? 0

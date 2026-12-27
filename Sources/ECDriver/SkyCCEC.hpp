@@ -5,14 +5,19 @@
 //  二进制，仓库里一直没有源码，所以既没法加新 selector，也没法审。这里按它
 //  的外部契约重写一份，行为对齐：
 //
-//    · 匹配 IOACPIPlatformDevice / IONameMatch = PNP0C14（ACPI WMI 设备）
-//    · 解析 _WDG 找到 GUID 对应的块，用块里的 2 字节 ObjectId 拼出方法名
-//      "WM<obj>"，调用 (instance, methodId, input) 三个参数
-//    · EC 事务：methodId=4，入参是 8 字节 OSData
-//         [0]=addr 低 8 位 [1]=addr 高 8 位 [2]=data 低 8 位 [3]=data 高 8 位
-//         [4]=0          [5]=1 读 / 0 写        [6]=0 [7]=0
-//      回参可能是 OSData（2/4 字节小端）或 OSNumber；低 16 位为 0xFEFE 表示
-//      EC 忙 / 超时（固件哨兵值），按 kIOReturnIOError 上报。
+//    · 匹配 IOACPIPlatformDevice：两种 EC 通道
+//        - PNP0C14（QC71 家族）：解析 _WDG 找到 GUID 对应的块，用块里的
+//          2 字节 ObjectId 拼出方法名 "WM<obj>"，调用 (instance, methodId,
+//          input) 三个参数；EC 事务 methodId=4，入参是 8 字节 OSData
+//              [0]=addr 低 8 位 [1]=addr 高 8 位 [2]=data 低 8 位 [3]=data 高 8 位
+//              [4]=0          [5]=1 读 / 0 写        [6]=0 [7]=0
+//          回参可能是 OSData（2/4 字节小端）或 OSNumber；低 16 位为 0xFEFE
+//          表示 EC 忙 / 超时（固件哨兵值），按 kIOReturnIOError 上报。
+//        - INOU0000（NUC X15 家族）：调用 ACPI 方法 ECRR(addr) / ECRW(addr, value)
+//          直接读写 Uniwill EC；与 Linux uniwill-laptop / LAPKC71F-Tux 同一路径。
+//          事务后延时 6ms 给 EC 留处理时间（LAPKC71F-Tux 实测值）。
+//      驱动实例的 IORegistry 属性 SkyCCTransport 标明实际通道（WMI / INOU），
+//      用户态据此区分 QC71 与 X15，不靠 SMBIOS 或项目号（0x0740 两平台撞号）。
 //
 //  上半段 ABI 与旧 kext 完全一致（selector 0 + 12 字节命令 + 8 字节回执），
 //  所以用户态不改也能直接换过来。另外新增 selector 1 专门吐 MSR 采样，把
@@ -56,6 +61,13 @@ struct SkyCCECReply {
     uint32_t result;
 };
 
+// EC 传输通道（通过 IORegistry 属性 SkyCCTransport 暴露给用户态）
+enum SkyCCTransport : uint8_t {
+    kSkyCCTransportNone = 0,
+    kSkyCCTransportWMI  = 1,
+    kSkyCCTransportINOU = 2,
+};
+
 // 内部 selector（与旧 kext 的编号一一对应，勿改）
 enum {
     kSkyCCSelInfo       = 0,   // arg1 忽略 -> result = 目标块是否存在
@@ -65,6 +77,7 @@ enum {
     kSkyCCSelECWrite    = 4,   // arg1 = 地址(16 位)，arg2 = 数据(16 位)
     kSkyCCSelECRead     = 5,   // arg1 = 地址(16 位) -> result = 数据
     kSkyCCSelECInfo     = 6,   // result = 已服务的事务数（诊断用）
+    kSkyCCSelX15Write   = 7,   // 仅 INOU：arg1 = 地址，arg2 = 数据（X15 官方档位/风扇写入）
 };
 
 // IOConnectCallStructMethod 的 selector 号
@@ -110,7 +123,8 @@ class SkyCCECDriver : public IOService {
 
 private:
     IOACPIPlatformDevice *_device       = nullptr;
-    bool                  _hasTarget    = false;   // 找到 ABBC0F6F 块
+    SkyCCTransport        _transport    = kSkyCCTransportNone;
+    bool                  _hasTarget    = false;   // WMI 找到 ABBC0F6F 块 / INOU 方法可用
     bool                  _ready        = false;
     char                  _methodName[5] = {0};    // "WMxx"
     uint8_t               _instanceCount = 0;
@@ -120,6 +134,7 @@ private:
 
     bool        loadTargetBlock();
     IOReturn    evaluateWM(uint8_t methodId, OSObject *input, OSObject **result);
+    IOReturn    inouTransaction(uint16_t addr, uint16_t data, bool isRead, uint32_t *out);
     IOReturn    ecTransaction(uint16_t addr, uint16_t data, bool isRead, uint32_t *out);
 
 public:

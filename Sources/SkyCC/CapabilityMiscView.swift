@@ -26,30 +26,53 @@ struct MiscView: View {
     // 自身检查更新（2026-11-15）：逻辑抽到 AppUpdater 全局单例（启动期要静默检查，
     // 那时设置页可能没打开，状态/弹窗都不能挂这里）。本视图只放触发按钮 + 展示状态。
     @ObservedObject private var updater = AppUpdater.shared
+    @ObservedObject private var trialCenter = TrialCenterStore.shared
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
-                // 2026-11-18（用户要求）：两行式两列布局，行内左右等高（EqualHeightHStack）——
-                //   第一行：版本卡 | 系统与启动参数卡（BOOT ARGS 固定槽位补齐高度差）
-                //   第二行：外观与通用卡+自定义背景卡 | 系统调整卡
-                EqualHeightHStack(spacing: 10) {
-                    aboutCard
-                    BootArgsCard()
-                }
+                // 两列布局，左右两列总高度对齐（EqualHeightHStack）：
+                //   第一列：版本、外观与通用
+                //   第二列：系统与启动参数、系统控制、自定义背景
                 EqualHeightHStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 10) {
+                        aboutCard
+                            .fixedSize(horizontal: false, vertical: true)
                         generalCard
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        BootArgsCard()
+                            .fixedSize(horizontal: false, vertical: true)
+                        SystemTweakSection()
+                            .fixedSize(horizontal: false, vertical: true)
                         customBgCard
                     }
-                    SystemTweakSection()
                 }
             }
             .padding(16)
         }
-        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 自定义背景 · 系统调整 · 系统与启动参数", icon: "gearshape") {
-            StatusPill(text: "Build \(AppVersion.build)", color: Theme.dim2)
+        .pageToolbarHeader(title: "设置", sub: "外观与通用 · 系统控制 · 自定义背景 · 系统与启动参数", icon: "gearshape") {
+            HStack(spacing: 8) {
+                if trialCenter.unlocked {
+                    Button {
+                        trialCenter.openTrial()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("尝鲜体验")
+                        }
+                    }
+                    .buttonStyle(SkyMSLookSecondaryButtonStyle())
+                    .help("打开尝鲜体验")
+                }
+                Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
+                    updater.check(silent: false)
+                }
+                .buttonStyle(SkyMSLookPrimaryButtonStyle())
+                .disabled(updater.checkingUpdate || updater.updatePhase != .idle)
+            }
         }
 
         .toastOverlay()
@@ -96,9 +119,9 @@ struct MiscView: View {
     // 2026-11-18（用户定稿）：横版 lockup + 右侧上下摆「版本 Build」/「检查更新」；
     // 「控制台版本」行与底部 GPL 小字去掉。AppVersion 已提到文件作用域（SkyCCApp.swift）
     private static var logoComboHorizontal: NSImage? {
-        // 2026-11-18：BrandAssets 多级减半预缩放（44pt @2x = 88px），消除大压缩比锯齿；
-        // 64pt 会把版本卡撑得比外观卡高，导致左侧留白，缩回 44
-        BrandAssets.prescaled("LogoComboHorizontal", targetPixelHeight: 88)
+        // 2026-12-27：版本卡 logo 行按实际预览收紧到 72pt 高（logo 54pt），
+        // 让右列「自定义背景」卡片底部刚好贴合内容，不再多出一段空白。
+        BrandAssets.prescaled("LogoComboHorizontal", targetPixelHeight: 108)
     }
 
     private func aboutInfoTile(label: String, value: String, icon: String, tint: Color) -> some View {
@@ -116,38 +139,46 @@ struct MiscView: View {
         .tileShell()
     }
 
+    private func aboutMetaBlock(label: String, value: String, valueColor: Color = Theme.txt) -> some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(label)
+                .font(.system(size: 9.5))
+                .foregroundStyle(Theme.dim2)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(valueColor)
+        }
+        .multilineTextAlignment(.trailing)
+    }
+
     private var aboutCard: some View {
         Card(title: "版本", icon: "app.badge", tint: Theme.blue, contentPadding: 12, trailing: {
-            Button(updater.checkingUpdate ? "检查中…" : "检查更新") {
-                updater.check(silent: false)
-            }
-            .buttonStyle(SkyMSLookPrimaryButtonStyle())
-            .disabled(updater.checkingUpdate || updater.updatePhase != .idle)
+            StatusPill(text: "Build \(AppVersion.build)", color: Theme.dim2)
         }) {
             VStack(spacing: 10) {
-                // 头部：横版 lockup + 版本徽章，放在一块内嵌面板里
-                HStack(spacing: 12) {
+                // 头部：logo 左对齐，右侧放开源许可与项目仓库（版本号信息由卡片右上角 Build 胶囊承担）
+                HStack(alignment: .center, spacing: 12) {
                     if let logo = Self.logoComboHorizontal {
                         Image(nsImage: logo)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
-                            .frame(height: 44)
+                            .frame(height: 54)
                     }
                     Spacer(minLength: 8)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Sky CC \(AppVersion.short)")
-                            .font(.system(size: 14, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.txt)
-                        Text("Build \(AppVersion.build)")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Theme.dim2)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        aboutMetaBlock(label: "开源许可", value: "GPL-2.0")
+                        Link(destination: URL(string: "https://github.com/skyone-code/Sky-CC")!) {
+                            aboutMetaBlock(label: "项目仓库", value: "Sky-CC", valueColor: Theme.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开 GitHub 项目仓库")
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity)
                 .skyMSInnerPanel(radius: Tile.panelRadius)
-
-                Spacer(minLength: 0)
 
                 aboutInfoTile(label: "硬件后端", value: "SkyCC/1.0 · \(AppVersion.backend)",
                               icon: "shippingbox.fill", tint: Theme.blue)
@@ -178,10 +209,6 @@ struct MiscView: View {
                              imageName: currentImageName(forKey: SkinCenter.sidebarImagePathKey, present: skin.hasSidebarImage),
                              pick: { pickSidebarImage() },
                              clear: { skin.clearSidebarImage() })
-                Text("选图片后整页铺图并压一层底色蒙层；侧边栏不单独选图时跟随页面背景。选图后玻璃效果暂停生效，恢复默认后自动回到原配色。")
-                    .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .cardNote()
             }
         }
     }

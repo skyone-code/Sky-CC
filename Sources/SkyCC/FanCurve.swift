@@ -114,6 +114,16 @@ final class FanCurveController: ObservableObject {
     private var running = false
 
     func start() {
+#if SKYCC_UI_PREVIEW
+        DispatchQueue.main.async { self.active = false }
+        return
+#endif
+        // NUC X15 的风扇曲线 RAM（0xF00-0xF5F + 0x7C6 commit）尚未接入，
+        // 先不允许 QC71 的 0x80+n 手动档控制环在 X15 上启动。
+        if FanControl.ecTransport() == .inou {
+            DispatchQueue.main.async { self.active = false }
+            return
+        }
         guard loop == nil else { return }
         writeGate.sync { self.running = true }
         DispatchQueue.main.async { self.active = true }
@@ -126,6 +136,12 @@ final class FanCurveController: ObservableObject {
     }
 
     func stop() {
+#if SKYCC_UI_PREVIEW
+        loop?.cancel()
+        loop = nil
+        DispatchQueue.main.async { self.active = false }
+        return
+#endif
         loop?.cancel()
         loop = nil
         // 栅栏：等在途 tick 的写事务收尾，之后 running=false 才生效

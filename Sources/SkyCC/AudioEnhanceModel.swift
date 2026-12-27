@@ -1,0 +1,266 @@
+import Foundation
+import Combine
+
+/// 音频增强的界面状态与持久化参数。
+/// 引擎链路：12 代 X15 官方四模式 + ToneDSP 四项微调 + 10 段均衡器。
+/// 开关仍为单个「音频增强」；仅内建扬声器生效，插耳机/外接输出自动旁路。
+final class AudioEnhanceModel: ObservableObject {
+    static let shared = AudioEnhanceModel()
+
+    enum ToneKey {
+        case bass, detail, voice, surround
+    }
+
+    @Published private(set) var isOn: Bool = false
+    @Published private(set) var available: Bool = true
+    @Published private(set) var routeBlocked: Bool = false
+    @Published private(set) var isBusy: Bool = false
+
+    @Published var tuningMode: NUCMode = .anyContent
+    @Published var bass: Double = 50
+    @Published var detail: Double = 50
+    @Published var voice: Double = 50
+    @Published var surround: Double = 50
+
+    @Published var eqEnabled: Bool = false
+    @Published var eqBands: [Double] = Array(repeating: 0, count: 10)
+    @Published var eqPreset: String = "default"
+
+    private enum Keys {
+        static let tuningMode = "skycc.audioEnhance.tuningMode"
+        static let bass = "skycc.audioEnhance.bass"
+        static let detail = "skycc.audioEnhance.detail"
+        static let voice = "skycc.audioEnhance.voice"
+        static let surround = "skycc.audioEnhance.surround"
+        static let eqEnabled = "skycc.audioEnhance.eqEnabled"
+        static let eqBands = "skycc.audioEnhance.eqBands"
+        static let eqPreset = "skycc.audioEnhance.eqPreset"
+    }
+
+    private let defaults = UserDefaults.standard
+    private var tuningWork: DispatchWorkItem?
+    private var eqWork: DispatchWorkItem?
+    private var observers: [NSObjectProtocol] = []
+    private let previewMode: Bool
+
+    private init() {
+#if SKYCC_UI_PREVIEW
+        previewMode = UIPreview.isActive
+#else
+        previewMode = false
+#endif
+        let d = UserDefaults.standard
+        if let raw = d.string(forKey: Keys.tuningMode), let m = NUCMode(rawValue: raw) {
+            tuningMode = m
+        }
+        bass = Self.clamp(d.object(forKey: Keys.bass) as? Double ?? 50)
+        detail = Self.clamp(d.object(forKey: Keys.detail) as? Double ?? 50)
+        voice = Self.clamp(d.object(forKey: Keys.voice) as? Double ?? 50)
+        surround = Self.clamp(d.object(forKey: Keys.surround) as? Double ?? 50)
+        eqEnabled = d.bool(forKey: Keys.eqEnabled)
+        if let saved = d.array(forKey: Keys.eqBands) as? [Double], saved.count == 10 {
+            eqBands = saved.map { max(-100, min(100, $0)) }
+        }
+        eqPreset = d.string(forKey: Keys.eqPreset) ?? "default"
+
+        if previewMode {
+            available = true
+            routeBlocked = false
+            isOn = Self.previewAudioOn
+        } else {
+            available = AudioEnhanceControl.isAvailable
+            routeBlocked = AudioOutputRoute.shouldBypass
+            isOn = AudioEnhanceControl.isRunning()
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(forName: .audioEnhanceStateChanged,
+                                                object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.isBusy = false
+                self.syncFromSystem()
+            })
+            observers.append(center.addObserver(forName: .audioEnhanceFailed,
+                                                object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.isBusy = false
+                self.syncFromSystem()
+            })
+            applyTuningNow()
+            applyEQNow()
+        }
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+
+#if SKYCC_UI_PREVIEW
+    private static var previewAudioOn: Bool {
+        MainActor.assumeIsolated { UIPreviewStore.shared.audioOn }
+    }
+
+    private static func setPreviewAudioOn(_ on: Bool) {
+        MainActor.assumeIsolated { UIPreviewStore.shared.audioOn = on }
+    }
+#else
+    private static var previewAudioOn: Bool { false }
+    private static func setPreviewAudioOn(_ on: Bool) {}
+#endif
+
+    private static func clamp(_ v: Double) -> Double {
+        max(0, min(100, v.rounded()))
+    }
+
+    // MARK: - 运行状态
+
+    func refresh() {
+        if previewMode {
+            available = true
+            routeBlocked = false
+            isOn = Self.previewAudioOn
+            return
+        }
+        syncFromSystem()
+    }
+
+    func refreshRoute() {
+        guard !previewMode else { return }
+        let blocked = AudioOutputRoute.shouldBypass
+        if blocked != routeBlocked { routeBlocked = blocked }
+        if !isBusy {
+            let running = AudioEnhanceControl.isRunning()
+            if running != isOn { isOn = running }
+        }
+    }
+
+    private func syncFromSystem() {
+        available = AudioEnhanceControl.isAvailable
+        routeBlocked = AudioOutputRoute.shouldBypass
+        let running = AudioEnhanceControl.isRunning()
+        if running != isOn { isOn = running }
+    }
+
+    func setEnabled(_ on: Bool) {
+        if previewMode {
+            Self.setPreviewAudioOn(on)
+            isOn = on
+            return
+        }
+        guard !isBusy else { return }
+        if on && AudioOutputRoute.shouldBypass {
+            routeBlocked = true
+            return
+        }
+        isBusy = true
+        applyTuningNow()
+        applyEQNow()
+        AudioEnhanceControl.setEnabled(on) { [weak self] ok, running, reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                self.isOn = running
+                self.routeBlocked = AudioOutputRoute.shouldBypass
+                if !ok {
+                    ToastCenter.shared.show("音频增强切换失败：\(reason)")
+                }
+            }
+        }
+    }
+
+    // MARK: - 音效调优
+
+    func setTuningMode(_ mode: NUCMode) {
+        guard mode != tuningMode else { return }
+        tuningMode = mode
+        defaults.set(mode.rawValue, forKey: Keys.tuningMode)
+        tuningWork?.cancel()
+        applyTuningNow()
+    }
+
+    func setTone(_ key: ToneKey, _ value: Double) {
+        let v = Self.clamp(value)
+        switch key {
+        case .bass: bass = v
+        case .detail: detail = v
+        case .voice: voice = v
+        case .surround: surround = v
+        }
+        saveToneState()
+        scheduleTuning()
+    }
+
+    private func saveToneState() {
+        defaults.set(tuningMode.rawValue, forKey: Keys.tuningMode)
+        defaults.set(bass, forKey: Keys.bass)
+        defaults.set(detail, forKey: Keys.detail)
+        defaults.set(voice, forKey: Keys.voice)
+        defaults.set(surround, forKey: Keys.surround)
+    }
+
+    private func scheduleTuning() {
+        tuningWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.applyTuningNow()
+        }
+        tuningWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+    }
+
+    private func applyTuningNow() {
+        saveToneState()
+        AudioEnhanceControl.setTuning(mode: tuningMode,
+                                      bass: bass,
+                                      detail: detail,
+                                      voice: voice,
+                                      surround: surround)
+    }
+
+    // MARK: - 均衡器
+
+    func setEQEnabled(_ on: Bool) {
+        eqEnabled = on
+        defaults.set(on, forKey: Keys.eqEnabled)
+        eqWork?.cancel()
+        applyEQNow()
+    }
+
+    func selectEQPreset(_ id: String) {
+        eqPreset = id
+        if let preset = NUCEQ.presets.first(where: { $0.id == id }) {
+            eqBands = preset.bands
+        }
+        saveEQState()
+        eqWork?.cancel()
+        applyEQNow()
+    }
+
+    func setEQBand(_ index: Int, _ value: Double) {
+        guard eqBands.indices.contains(index) else { return }
+        var next = eqBands
+        next[index] = max(-100, min(100, value.rounded()))
+        eqBands = next
+        eqPreset = "custom"
+        saveEQState()
+        scheduleEQ()
+    }
+
+    private func saveEQState() {
+        defaults.set(eqEnabled, forKey: Keys.eqEnabled)
+        defaults.set(eqBands, forKey: Keys.eqBands)
+        defaults.set(eqPreset, forKey: Keys.eqPreset)
+    }
+
+    private func scheduleEQ() {
+        eqWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.applyEQNow()
+        }
+        eqWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+    }
+
+    private func applyEQNow() {
+        saveEQState()
+        AudioEnhanceControl.setEQ(enabled: eqEnabled, bands: eqBands)
+    }
+}

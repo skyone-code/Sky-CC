@@ -23,6 +23,7 @@ import AppKit
 struct ControlView: View {
     @EnvironmentObject var backend: BackendService
     @Environment(MonitorStore.self) var store
+    @ObservedObject private var audio = AudioEnhanceModel.shared
 
     // 散热模式：1 性能 / 2 标准 / 3 安静（EC 0x7AB 低半字节）
     @State private var thermal: String = "2"
@@ -47,12 +48,25 @@ struct ControlView: View {
     /// 手动档位滑条是草稿：拖完必须点「确定应用」才写 EC
     @State private var levelDirty = false
 
+    // 关闭 AWDL 的立即生效状态：true 时无线连续互通相机整段置灰禁用
+    @State private var awdlLiveOff = false
+
+    // 设备树里没有 NVIDIA 显卡时，显卡路由卡整卡置灰并覆盖提示
+    @State private var nvidiaGate: NvidiaGateState = .ready
+    // NVIDIA 设置「开机默认 → 混合输出」非关闭时，画面默认已由 NVIDIA 接管，显卡路由无需启用
+    @State private var hybridBootLevel: Int = 0
+
     // 交互锁：2.8.8 起界面以「软件记忆」为准，不再需要锁窗口防回读覆盖
 
     /// 2.8.9：卡片说明/副标题默认隐藏（实验性页放行）
     @Environment(\.hideCardSubs) private var hideCardSubs
 
     private var kextOK: Bool { backend.kextLoaded }
+    /// NUC X15 没有 QC71 的功耗/散热双半字节，只有 NUC Studio 的 Quiet/Balanced/Performance 三档。
+    private var isNucX15: Bool { FanControl.ecTransport() == .inou }
+    /// X15 全系（KC / LAPAC）都走 INOU selector 7；具体功能差异在 EC 层按机型分流。
+    private var x15Writable: Bool { FanControl.x15WriteSupported() }
+    private var isNucX15Arc: Bool { isNucX15 && !X15EC.isNvidiaKC }
     /// 快照读回来了没有 —— 没读回来之前不显示「标准 / 高性能」这类可能骗人的高亮
     private var synced: Bool { !store.fan.isEmpty }
 
@@ -65,7 +79,9 @@ struct ControlView: View {
         _perfIndex = State(initialValue: UIControlPrefs.int(UIControlPrefs.K.perfIndex) ?? 0x11)
         _chargeThreshold = State(initialValue: Double(UIControlPrefs.int(UIControlPrefs.K.charge) ?? 80))
         _passiveCoolingDisabled = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.passiveCooling) ?? false)
-        _fanMode = State(initialValue: UIControlPrefs.string(UIControlPrefs.K.fanMode) ?? "normal")
+        var initialFanMode = UIControlPrefs.string(UIControlPrefs.K.fanMode) ?? "normal"
+        if FanControl.ecTransport() == .inou && initialFanMode == "custom" { initialFanMode = "normal" }
+        _fanMode = State(initialValue: initialFanMode)
         _fanLevel = State(initialValue: Double(UIControlPrefs.int(UIControlPrefs.K.fanLevel) ?? 0))
     }
 
@@ -73,12 +89,20 @@ struct ControlView: View {
         // 3.0.4.5（用户要求）版式：散热模式｜手动档位/温控曲线｜电池充电阈值，通栏单列。
         // （风扇转速卡在「概览」页；「系统调整」卡在「设置」页。）
         // 3.0.7（2026-11-17 用户要求）：显卡路由卡从设置页拆回本页，置顶于散热模式之上。
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if !kextOK { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
-                continuityCard
-                gpuCard
+                quickSwitchCard
+                if audio.isOn {
+                    AudioEnhanceCard(model: audio)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                // 无线连续互通相机与显卡白名单合并到同一行；X15 Arc 无 NVIDIA 卡时只留相机卡。
+                EqualHeightHStack(spacing: 10) {
+                    continuityCard
+                    if !isNucX15Arc { gpuCard }
+                }
                 thermalCard
                 fanManualCard
                 chargeCard
@@ -86,7 +110,10 @@ struct ControlView: View {
             .padding(16)
         }
         .pageToolbarHeader(title: "设备控制",
-                           sub: "连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读", icon: "slider.horizontal.3") {
+                           sub: isNucX15Arc
+                                ? "设备开关 / 连续互通相机 / 散热 / 功耗 / 充电阈值 · 硬件真实回读"
+                                : "设备开关 / 连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读",
+                           icon: "slider.horizontal.3") {
             HStack(spacing: 6) {
                 if !synced {
                     Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
@@ -99,6 +126,8 @@ struct ControlView: View {
         }
 
         .onAppear {
+            nvidiaGate = NvidiaGate.state()
+            Task { await refreshHybridBoot() }
             // 3.0.4.5：风扇卡已迁去「概览」页，实时转速租约随之搬走，本页不再声明。
             // 2.8.15（用户要求）：进控制页**读一次**当前设置（只这一次，不轮询）。
             // /api/fan/refresh 读模式组 + 开关组 + 充电阈值，不续转速采样租约。
@@ -154,7 +183,9 @@ struct ControlView: View {
         if let b = UIControlPrefs.bool(UIControlPrefs.K.benchmark) { benchmark = b }
         if let ch = UIControlPrefs.int(UIControlPrefs.K.charge) { chargeThreshold = Double(ch) }
         // 风扇手动档位（原实验性页迁入）：记忆为准，草稿没确认前不打回滑条
-        if let m = UIControlPrefs.string(UIControlPrefs.K.fanMode) { fanMode = m }
+        if let m = UIControlPrefs.string(UIControlPrefs.K.fanMode) {
+            fanMode = (isNucX15 && m == "custom") ? "normal" : m
+        }
         if !levelDirty, let lv = UIControlPrefs.int(UIControlPrefs.K.fanLevel) {
             fanLevel = Double(lv)
         }
@@ -164,15 +195,24 @@ struct ControlView: View {
         ToastCenter.shared.show(s)
     }
 
+    // MARK: - 设备开关（2026-12-27：关闭 AWDL + 音频增强 并列）
+    private var quickSwitchCard: some View {
+        Card(title: "设备开关", icon: "switch.2",
+             tint: Theme.blue, contentPadding: 12) {
+            DeviceSwitchRow(awdlLiveOff: $awdlLiveOff)
+        }
+    }
+
     // MARK: - 无线连续互通相机（2026-12-06 引入，置于显卡路由卡上方 —— 用户指定位置）
     //
     // 解锁组件钉死注入 ContinuityCaptureAgent（改 Agent 的 LaunchAgent plist，
     // 不占显卡路由的全局注入通道），App 侧 osascript 提权，不走 XPC。
     // 逻辑见 ContinuityCamera.swift，段内状态见 ContinuityCameraCard.swift。
+    // 关闭 AWDL 开启时整段置灰禁用，不显示额外提示文字。
     private var continuityCard: some View {
         Card(title: "无线连续互通相机", icon: "video.badge.waveform",
              tint: Theme.cyan, contentPadding: 12) {
-            ContinuityCameraSection()
+            ContinuityCameraSection(disabled: awdlLiveOff)
         }
     }
 
@@ -181,16 +221,81 @@ struct ControlView: View {
     // 只套 Card 外壳，段内自带头部说明与 /api/gpu 回读逻辑（GpuRouteCard.swift）。
     // 这张卡不碰 EC，所以**不做 kextGated 置灰** —— kext 没装时它照样可用。
     private var gpuCard: some View {
-        Card(title: "显卡 · 独显白名单", icon: "display",
-             tint: Theme.purple, contentPadding: 12) {
-            GpuRouteSection()
+        let blockedByHybrid = hybridBootLevel > 0 && !nvidiaGate.isNoHardware
+        return ZStack {
+            Card(title: "显卡 · 独显白名单", icon: "display",
+                 tint: Theme.purple, contentPadding: 12) {
+                GpuRouteSection()
+            }
+            .disabled(nvidiaGate.isNoHardware || blockedByHybrid)
+            .opacity((nvidiaGate.isNoHardware || blockedByHybrid) ? 0.42 : 1)
+
+            if nvidiaGate.isNoHardware {
+                NvidiaGateOverlay(state: nvidiaGate, compact: true)
+                    .frame(maxWidth: 300)
+                    .padding(10)
+            } else if blockedByHybrid {
+                hybridRouteOverlay
+                    .frame(maxWidth: 310)
+                    .padding(10)
+            }
         }
+    }
+
+    private var hybridLevelLabel: String {
+        switch hybridBootLevel {
+        case 1: return "L1 · 复制"
+        case 2: return "L2 · 导入"
+        case 3: return "L3 · 自有缓冲"
+        case 4: return "L4 · 拷贝引擎"
+        default: return "L\(hybridBootLevel)"
+        }
+    }
+
+    /// 开机默认混合输出非关闭时的显卡路由置灰说明。
+    private var hybridRouteOverlay: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "rectangle.on.rectangle")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.purple)
+            Text("混合输出已启用，无需显卡路由")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Theme.txt)
+                .multilineTextAlignment(.center)
+            Text("当前「\(hybridLevelLabel)」，NVIDIA 已接管画面")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.dim)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
+    }
+
+    private func refreshHybridBoot() async {
+        guard let d = try? await backend.getJSON("/api/driver") as? [String: Any],
+              let boot = d["boot"] as? [String: Any],
+              let flags = boot["flags"] as? [String: Any] else { return }
+        hybridBootLevel = (flags["hybrid_level"] as? Int) ?? 0
     }
 
     // MARK: - 散热模式（= 原厂「散热模式」，EC 0x7AB 低半字节）
     //
     // 两者共用同一个字节 0x7AB：高半字节 = 功耗档，低半字节 = 散热档。
     // 原厂点「系统功耗设置」是「功耗 + 散热两组一起写」，单独切散热时只有低半字节变。
+    /// X15 三档副标题：LAPAC 不写 GPU PL，只显示 CPU PL；
+    /// KC 按实际检测到的 3070 / 3060 显示对应 GPU 瓦数（3060 DB 15W，3070 DB 20W）。
+    private func x15ModeSubtitle(_ level: Int, iconText: String) -> String {
+        guard !isNucX15Arc, let p = X15EC.profile(level: level) else { return iconText }
+        return "GPU \(p.gpuPowerWatts)W · PL \(p.pl1)/\(p.pl2)W"
+    }
+
     private var thermalCard: some View {
         Card(title: "散热模式", icon: "thermometer.medium", tint: Theme.amber,
              contentPadding: 12, trailing: {
@@ -200,63 +305,140 @@ struct ControlView: View {
             // 置灰靠 .kextGated（disabled 会传染给所有子控件），顶部给「立即安装」。
             if !kextOK { KextRequiredHint() }
 
-            Group {
-                GroupTitle(text: "散热档位", sub: "EC 0x7AB 低半字节")
-                HStack(spacing: 8) {
-                    modeTile(title: "性能", subtitle: "释放最大性能", icon: "bolt.fill",
-                             tint: Theme.amber, selected: thermal == "1") {
-                        thermalBinding.wrappedValue = "1"
+            if isNucX15 {
+                // NUC X15：官方 Performance Tuning 分独立的 Fan Mode（散热档位）
+                // 与 Power Mode（系统功耗设置），分别走 thermal / modeindex。
+                Group {
+                    // 散热档位与系统功耗设置并排同一行
+                    EqualHeightHStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            GroupTitle(text: "散热档位",
+                                       sub: "Fan Mode · Performance / Standard / Quiet")
+                            HStack(spacing: 8) {
+                                modeTile(title: "性能", subtitle: "风扇优先性能",
+                                         icon: "bolt.fill", tint: Theme.amber, selected: thermal == "1") {
+                                    thermalBinding.wrappedValue = "1"
+                                }
+                                modeTile(title: "标准", subtitle: "默认风扇策略",
+                                         icon: "gauge.with.dots.needle.50percent", tint: Theme.blue, selected: thermal == "2") {
+                                    thermalBinding.wrappedValue = "2"
+                                }
+                                modeTile(title: "安静", subtitle: "优先降低噪音",
+                                         icon: "moon.fill", tint: Theme.purple, selected: thermal == "3") {
+                                    thermalBinding.wrappedValue = "3"
+                                }
+                            }
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.5 : 1)
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            GroupTitle(text: "系统功耗设置",
+                                       sub: isNucX15Arc
+                                         ? "Power Mode · Performance / Balanced / Battery Saver（LAPAC：CPU PL，不写 NVIDIA TGP）"
+                                         : "Power Mode · Performance / Balanced / Battery Saver")
+                            HStack(spacing: 8) {
+                                modeTile(title: "性能",
+                                         subtitle: x15ModeSubtitle(1, iconText: "CPU PL 65/90W"),
+                                         icon: "speedometer", tint: Theme.amber, selected: perfIndex == 0x11) {
+                                    selectPerf(0x11)
+                                }
+                                modeTile(title: "平衡",
+                                         subtitle: x15ModeSubtitle(2, iconText: "CPU PL 45/65W"),
+                                         icon: "equal.circle.fill", tint: Theme.blue, selected: perfIndex == 0x22) {
+                                    selectPerf(0x22)
+                                }
+                                modeTile(title: "节能",
+                                         subtitle: x15ModeSubtitle(3, iconText: "CPU PL 30/60W"),
+                                         icon: "leaf.fill", tint: Theme.green, selected: perfIndex == 0x33) {
+                                    selectPerf(0x33)
+                                }
+                            }
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.5 : 1)
+                        }
                     }
-                    modeTile(title: "标准", subtitle: "均衡风扇策略", icon: "gauge.with.dots.needle.50percent",
-                             tint: Theme.blue, selected: thermal == "2") {
-                        thermalBinding.wrappedValue = "2"
+
+                    Divider().overlay(Theme.line).padding(.top, 2)
+
+                    EqualHeightHStack(spacing: 10) {
+                        controlSwitchTile(icon: "thermometer.snowflake", title: "禁用被动散热模式",
+                                          subtitle: "EC 0x7A3 bit6，NUC Studio Passive Cooling 开关",
+                                          tint: Theme.blue, isOn: passiveCoolingBinding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.45 : 1)
+                        controlSwitchTile(icon: "bolt.fill", title: "启用基准模式",
+                                          subtitle: "NUC Studio Benchmark 预设：Fan Boost + PL1 100W / PL2 110W",
+                                          tint: Theme.amber, isOn: benchmarkBinding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    modeTile(title: "安静", subtitle: "优先降低噪音", icon: "moon.fill",
-                             tint: Theme.purple, selected: thermal == "3") {
-                        thermalBinding.wrappedValue = "3"
-                    }
+                    .padding(.top, 2)
                 }
-                .disabled(benchmark)
-                .opacity(benchmark ? 0.5 : 1)
+                .kextGated(kextOK)
+            } else {
+                Group {
+                    // 散热档位与系统功耗设置并排同一行
+                    EqualHeightHStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            GroupTitle(text: "散热档位", sub: "EC 0x7AB 低半字节")
+                            HStack(spacing: 8) {
+                                modeTile(title: "性能", subtitle: "释放最大性能", icon: "bolt.fill",
+                                         tint: Theme.amber, selected: thermal == "1") {
+                                    thermalBinding.wrappedValue = "1"
+                                }
+                                modeTile(title: "标准", subtitle: "均衡风扇策略", icon: "gauge.with.dots.needle.50percent",
+                                         tint: Theme.blue, selected: thermal == "2") {
+                                    thermalBinding.wrappedValue = "2"
+                                }
+                                modeTile(title: "安静", subtitle: "优先降低噪音", icon: "moon.fill",
+                                         tint: Theme.purple, selected: thermal == "3") {
+                                    thermalBinding.wrappedValue = "3"
+                                }
+                            }
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.5 : 1)
+                        }
 
-                // 与「系统功耗设置」之间的分隔（样式沿用原来的横线）
-                Divider().overlay(Theme.line).padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 8) {
+                            GroupTitle(text: "系统功耗设置", sub: "FAN_MODE_INDEX 0x11 / 0x22 / 0x33")
+                            HStack(spacing: 8) {
+                                modeTile(title: "高性能", subtitle: "性能优先", icon: "speedometer",
+                                         tint: Theme.amber, selected: perfIndex == 0x11) {
+                                    selectPerf(0x11)
+                                }
+                                modeTile(title: "平衡", subtitle: "默认档位", icon: "equal.circle.fill",
+                                         tint: Theme.blue, selected: perfIndex == 0x22) {
+                                    selectPerf(0x22)
+                                }
+                                modeTile(title: "节能", subtitle: "延长续航", icon: "leaf.fill",
+                                         tint: Theme.green, selected: perfIndex == 0x33) {
+                                    selectPerf(0x33)
+                                }
+                            }
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.5 : 1)
+                        }
+                    }
 
-                GroupTitle(text: "系统功耗设置", sub: "FAN_MODE_INDEX 0x11 / 0x22 / 0x33")
-                HStack(spacing: 8) {
-                    modeTile(title: "高性能", subtitle: "性能优先", icon: "speedometer",
-                             tint: Theme.amber, selected: perfIndex == 0x11) {
-                        selectPerf(0x11)
+                    Divider().overlay(Theme.line).padding(.top, 2)
+
+                    EqualHeightHStack(spacing: 10) {
+                        controlSwitchTile(icon: "thermometer.snowflake", title: "禁用被动散热模式",
+                                          subtitle: "EC 0x7A3 bit6，BIOS 持久设置项（三次实测双向确认）",
+                                          tint: Theme.blue, isOn: passiveCoolingBinding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .disabled(benchmark)
+                            .opacity(benchmark ? 0.45 : 1)
+                        controlSwitchTile(icon: "bolt.fill", title: "启用基准模式",
+                                          subtitle: "0x751=0x40 风扇全速，实测 5600 RPM；开启期间上面的散热档与功耗档会被接管",
+                                          tint: Theme.amber, isOn: benchmarkBinding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    modeTile(title: "平衡", subtitle: "默认档位", icon: "equal.circle.fill",
-                             tint: Theme.blue, selected: perfIndex == 0x22) {
-                        selectPerf(0x22)
-                    }
-                    modeTile(title: "节能", subtitle: "延长续航", icon: "leaf.fill",
-                             tint: Theme.green, selected: perfIndex == 0x33) {
-                        selectPerf(0x33)
-                    }
+                    .padding(.top, 2)
                 }
-                .disabled(benchmark)
-                .opacity(benchmark ? 0.5 : 1)
-
-                // 2026-11-14（用户要求）：分隔线把「基准模式 + 禁用被动散热」两个开关
-                // 与上方的系统功耗设置隔开（样式与散热模式/系统功耗设置之间那条一致）。
-                Divider().overlay(Theme.line).padding(.top, 2)
-
-                VStack(spacing: 7) {
-                    controlSwitchTile(icon: "bolt.fill", title: "启用基准模式",
-                                      subtitle: "0x751=0x40 风扇全速，实测 5600 RPM；开启期间上面的散热档与功耗档会被接管",
-                                      tint: Theme.amber, isOn: benchmarkBinding)
-                    controlSwitchTile(icon: "thermometer.snowflake", title: "禁用被动散热模式",
-                                      subtitle: "EC 0x7A3 bit6，BIOS 持久设置项（三次实测双向确认）",
-                                      tint: Theme.blue, isOn: passiveCoolingBinding)
-                        .disabled(benchmark)
-                        .opacity(benchmark ? 0.45 : 1)
-                }
-                .padding(.top, 2)
+                .kextGated(kextOK)
             }
-            .kextGated(kextOK)
         }
     }
 
@@ -327,8 +509,10 @@ struct ControlView: View {
                 .tint(tint)
                 .labelsHidden()
         }
-        .frame(minHeight: 46)
-        .tileShell()
+        .padding(.horizontal, Tile.padH)
+        .padding(.vertical, Tile.padV)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .skyMSInnerPanel(radius: Tile.radius)
         .overlay(RoundedRectangle(cornerRadius: Tile.radius, style: .continuous)
             .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
         .animation(.easeOut(duration: 0.16), value: on)
@@ -349,7 +533,9 @@ struct ControlView: View {
                     HStack(alignment: .center, spacing: 10) {
                         Text("控制方式").font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Theme.dim2).frame(width: 62, alignment: .leading)
-                        SegmentedPicker(options: [("normal", "自动"), ("custom", "手动"), ("curve", "曲线")],
+                        SegmentedPicker(options: isNucX15
+                                        ? [("normal", "自动"), ("curve", "曲线")]
+                                        : [("normal", "自动"), ("custom", "手动"), ("curve", "曲线")],
                                         selection: fanModeBinding)
                         Spacer(minLength: 0)
                     }
@@ -359,8 +545,10 @@ struct ControlView: View {
                     .opacity(benchmark ? 0.45 : 1)
 
                     if benchmark {
-                        Text("基准模式开着（0x0751 = 0x40）。放开手动档位会把 0x0751 打回，增压失效但门还开着 —— "
-                             + "请先关掉上面的基准模式。")
+                        Text(isNucX15
+                             ? "基准模式开着（0x0751 bit6 = Fan Boost）。请先关掉上面的基准模式，再切换自动/曲线。"
+                             : "基准模式开着（0x0751 = 0x40）。放开手动档位会把 0x0751 打回，增压失效但门还开着 —— "
+                               + "请先关掉上面的基准模式。")
                             .font(.system(size: 10.5)).foregroundStyle(Theme.amber)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -407,7 +595,9 @@ struct ControlView: View {
                             Image(systemName: "checkmark.seal.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(Theme.cyan)
-                            Text("手动与曲线都关闭：散热回到自动模式，由 EC 固件接管，上面的「散热模式」三档照常生效。")
+                            Text(isNucX15
+                                 ? "自动：EC 内置风扇曲线按官方三档接管；上面的性能模式照常生效。"
+                                 : "手动与曲线都关闭：散热回到自动模式，由 EC 固件接管，上面的「散热模式」三档照常生效。")
                                 .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -518,10 +708,21 @@ struct ControlView: View {
     }
 
     private var thermalLabel: String {
-        ["1": "散热 性能", "2": "散热 标准", "3": "散热 安静"][thermal] ?? "散热 —"
+        if isNucX15 {
+            return ["1": "散热 性能", "2": "散热 标准", "3": "散热 安静"][thermal] ?? "散热 —"
+        }
+        return ["1": "散热 性能", "2": "散热 标准", "3": "散热 安静"][thermal] ?? "散热 —"
     }
 
     private var powerLabel: String {
+        if isNucX15 {
+            switch perfIndex {
+            case 0x11: return "功耗 性能"
+            case 0x22: return "功耗 平衡"
+            case 0x33: return "功耗 节能"
+            default: return "功耗 —"
+            }
+        }
         switch perfIndex {
         case 0x11: return "功耗 高性能"
         case 0x22: return "功耗 平衡"
@@ -533,7 +734,11 @@ struct ControlView: View {
     private func applyThermal(_ level: Int) async {
         let r = await backend.post("/api/fan", ["thermal": level])
         if r["ok"] as? Bool == true {
-            showToast("已切换到散热 \(["", "性能", "标准", "安静"][max(1, min(3, level))])")
+            if isNucX15 {
+                showToast("已切换到散热 \(["", "性能", "标准", "安静"][max(1, min(3, level))])")
+            } else {
+                showToast("已切换到散热 \(["", "性能", "标准", "安静"][max(1, min(3, level))])")
+            }
         } else {
             showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
             // 被基准模式拒了：把记忆与界面一起弹回上一个值，别让界面骗人
@@ -548,7 +753,11 @@ struct ControlView: View {
     private func applyBenchmark(_ on: Bool) async {
         let r = await backend.post("/api/fan", ["benchmark": on])
         if r["ok"] as? Bool == true {
-            showToast(on ? "基准模式已开启 · 5600 RPM" : "基准模式已关闭 · 回到 \(thermalLabel)")
+            if isNucX15 {
+                showToast(on ? "基准模式已开启 · Fan Boost" : "基准模式已关闭 · 回到 \(thermalLabel) / \(powerLabel)")
+            } else {
+                showToast(on ? "基准模式已开启 · 5600 RPM" : "基准模式已关闭 · 回到 \(thermalLabel)")
+            }
         } else {
             showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
             UIControlPrefs.set(UIControlPrefs.K.benchmark, !on)
@@ -568,11 +777,14 @@ struct ControlView: View {
         // helper 用该功耗档的默认散热档（高性能→性能 / 平衡→标准 / 节能→安静）。
         let r = await backend.post("/api/fan", ["modeindex": code])
         if r["ok"] as? Bool == true {
-            let names = [0x11: "高性能", 0x22: "平衡", 0x33: "节能"]
+            let names = isNucX15
+                ? [0x11: "性能", 0x22: "平衡", 0x33: "节能"]
+                : [0x11: "高性能", 0x22: "平衡", 0x33: "节能"]
             var msg = "已切换到\(names[code] ?? "")"
             if r["curve_stopped"] as? Bool == true { msg += "（已退出曲线模式）" }
             showToast(msg)
-            // 原厂这一下同时带散热档，记忆里的散热档也要跟着更新
+            // X15 官方功耗档与散热档独立，响应里的 thermal_level 是当前散热档真值；
+            // QC71 原厂这一下同时带散热档，记忆里的散热档也要跟着更新。
             if let t = BackendService.int(r, "thermal_level"), (1...3).contains(t) {
                 thermal = String(t)
                 UIControlPrefs.set(UIControlPrefs.K.thermal, String(t))

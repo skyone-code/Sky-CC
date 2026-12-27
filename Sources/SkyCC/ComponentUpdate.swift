@@ -2,44 +2,54 @@
 //  ComponentUpdate.swift
 //  「组件」数据层 + 安装器（2026-12-11 用户定案；2026-12-13 命名去 AI 化）
 //
-//  组件 = Hackintosh CUDA sm_75 可选包，装到 /Library/SkyOneCode 下。
-//  2026-12-13 起组件扩成两个：
-//  llama（llama.cpp CUDA backend）+ pytorch（PyTorch），同一套版式两张卡。
+//  组件 = Hackintosh CUDA sm_75 可选包：llama / userland 装到 /Library/SkyOneCode；
+//  Cuda-torch / Cuda-triton 装进 Python 3.13 site-packages 的 cuda_*_runtime 辅助目录。
 //
 //  发版口径（2026-12-13 用户定案）：**三个独立 release**（GitHub + Gitee 双端
 //  各发三个，同一对仓库）——
 //    ① 基础驱动 v3.4.3（tag 打在 kext main，NvidiaUpdate 管这条线，不动）
 //    ② llama：tag 形如 llama-b12921（打在 cuda-userland）
 //    ③ pytorch：tag 形如 pytorch-v2.8.0（打在 cuda-userland）
-//  组件**各自查自己的 release**：releases 列表按 tag 前缀过滤（llama- / pytorch-），
-//  不再从驱动 release 里顺带匹配资产；更新说明也不再拆块（各 release 的 body
-//  本来就是自己一块，全文直显）。
+//  组件**各自查自己的独立仓库 release**（2026-12-24 更新）：
+//    · llama：skyone-code/llama.cpp，tag 形如 llama-b12921
+//    · pytorch：skyone-code/pytorch，tag 形如 cuda-torch-v2.8.0
+//    · userland：仍查驱动仓库（NvidiaUpdate.repo），tag 形如 userland-...
+//    · triton：skyone-code/triton，tag 形如 cuda-triton-v3.9.0
+//  Gitee 备源：llama 使用同名仓库 llama.cpp；Cuda-torch / Cuda-triton 超附件大小限制，只走 GitHub。
+//  releases 列表优先取 tag 前缀命中的 release，找不到再按资产名兜底匹配；
+//  更新说明不再拆块（各 release 的 body 本来就是自己一块，全文直显）。
 //
-//  资产名形如 `Hackintosh-cuda-llama-b12921-sm75.zip`——按「-」切第 4 段就是
-//  版本号（b12921 / v2.8.0），展示与比较时剥掉 v 前缀（保留 b 构建号前缀）。
-//  资产匹配按「前缀-版本-sm75.zip」模式匹配（ReleaseFallback.componentAssetURL）。
+//  资产名格式（由 ComponentSpec.assetPrefix / assetSuffix 描述）：
+//    · llama：Hackintosh-cuda-llama-b12921-sm75.zip
+//    · pytorch：cuda-torch-v2.8.0-x86_64.zip
+//    · userland：Hackintosh-cuda-userland-v1.0.0-sm75.zip
+//    · triton：cuda-triton-v3.9.0-x86_64.zip
+//  版本号从资产名「前缀 + 后缀」之间抽取，剥掉 v 前缀（保留 b 构建号前缀）。
 //  旧名字 Hackintosh-cuda-v{tag}-sm75.zip 不回退。
 //
 //  安装需**管理员授权**（2026-12-11 用户定）：install.sh 校验 SHA256SUMS 后装到
-//  /Library/SkyOneCode 下，装完重建内核缓存——复用 DriverInstaller 的
+//  对应落点；卸载改为优先调用包内 uninstall.sh——复用 DriverInstaller 的
 //  runWithAdminPrivileges 提权 + 日志轮询（与驱动/网卡安装同一套机制）。
 //
 
 import Foundation
 import SwiftUI
 
-/// 一个可选组件的全部身份信息（llama / pytorch 共用一套版式与安装器）
+/// 一个可选组件（Cuda-torch / Cuda-triton 走 Python 3.13 site-packages，其余走固定目录）
 struct ComponentSpec {
-    let id: String               // "llama" / "pytorch"（DriverInstallCenter 槽位选择用）
+    let id: String               // "llama" / "pytorch" / "userland" / "triton"
     let title: String            // 卡片标题
     let entryName: String        // 卡内组件条目名
     let entrySub: String         // 卡内组件条目副题
-    let installRootPath: String  // 安装目录（install.sh 的固定落点）
-    let assetPrefix: String      // 资产名前缀（匹配「前缀-版本-sm75.zip」）
-    let tagPrefix: String        // 独立 release 的 tag 前缀（releases 列表过滤用）
-    let logPath: String          // 安装/卸载日志（两个组件各一份，防并发互踩）
-
-    var installRoot: URL { URL(fileURLWithPath: installRootPath) }
+    let installRootPath: String  // 旧式固定安装目录（Python runtime 组件为空）
+    let pythonRuntimeDir: String? // Python 3.13 site-packages 下的 runtime 目录名
+    let legacyInstallRootPath: String? // 旧版固定目录（仅 Cuda-torch 2.8 兼容识别/卸载）
+    let githubRepo: String       // GitHub 仓库（owner/repo），组件各自独立
+    let giteeRepo: String?       // Gitee 镜像仓库名；nil = 仅 GitHub 源
+    let assetPrefix: String      // 资产名前缀（含版本前的连接符/字母）
+    let assetSuffix: String      // 资产名后缀（含连接符和扩展名）
+    let tagPrefix: String        // 独立 release 的 tag 前缀（优先匹配用）
+    let logPath: String          // 安装/卸载日志（各组件一份，防并发互踩）
 }
 
 enum ComponentUpdate {
@@ -52,43 +62,76 @@ enum ComponentUpdate {
         entryName: "llama CUDA sm_75",
         entrySub: "N 卡 AI 环境 · llama.cpp CUDA backend（NVK 用户态 CUDA 兼容层）",
         installRootPath: "/Library/SkyOneCode/hackintosh-cuda-sm75",
-        assetPrefix: "Hackintosh-cuda-llama",
+        pythonRuntimeDir: nil,
+        legacyInstallRootPath: nil,
+        githubRepo: "skyone-code/llama.cpp",
+        giteeRepo: "llama.cpp",   // Gitee 同名镜像仓（已有资产，作为备源）
+        assetPrefix: "Hackintosh-cuda-llama-",
+        assetSuffix: "-sm75.zip",
         tagPrefix: "llama-",
         logPath: "/tmp/mc-llama-install.log")
 
     static let pytorch = ComponentSpec(
         id: "pytorch",
-        title: "Hackintosh-cuda-pytorch",
-        entryName: "pytorch CUDA sm_75",
-        entrySub: "PyTorch 2.8 GPU 版（基于 CUDA 用户态在 sm_75 上全量构建）",
-        // 2026-12-13 实测包内 install.sh：dest=/Library/SkyOneCode/pytorch-sm75
-        installRootPath: "/Library/SkyOneCode/pytorch-sm75",
-        assetPrefix: "Hackintosh-cuda-pytorch",
-        tagPrefix: "pytorch-",
+        title: "Torch-cuda-macos-x86_64",
+        entryName: "Torch CUDA sm_75",
+        entrySub: "适配intel芯片+cuda运行的torch2.16.0",
+        // 2026-12-25 起新版装进 Python 3.13 site-packages（cuda_torch_runtime）；
+        // /Library/SkyOneCode/pytorch-sm75 只保留给旧版 2.8 兼容识别与卸载。
+        installRootPath: "",
+        pythonRuntimeDir: "cuda_torch_runtime",
+        legacyInstallRootPath: "/Library/SkyOneCode/pytorch-sm75",
+        githubRepo: "skyone-code/pytorch",
+        giteeRepo: nil,   // 主包超过 Gitee 附件大小限制，Cuda-torch 只走 GitHub 源
+        assetPrefix: "cuda-torch-v",
+        assetSuffix: "-x86_64.zip",
+        tagPrefix: "cuda-torch-",
         logPath: "/tmp/mc-pytorch-install.log")
 
     static let userland = ComponentSpec(
         id: "userland",
         title: "Hackintosh-cuda-userland",
         entryName: "CUDA Userland sm_75",
-        entrySub: "CUDA 用户态运行时 · 13 库 + sm_75 内核镜像 · llama / pytorch 依赖底座",
+        entrySub: "CUDA 用户态运行时 · 13 库 + sm_75 内核镜像 · llama / Torch 依赖底座",
         // 2026-12-14 release body 明确：安装到 /Library/SkyOneCode/cuda-sm75
         installRootPath: "/Library/SkyOneCode/cuda-sm75",
-        assetPrefix: "Hackintosh-cuda-userland",
+        pythonRuntimeDir: nil,
+        legacyInstallRootPath: nil,
+        githubRepo: NvidiaUpdate.repo,
+        giteeRepo: NvidiaUpdate.giteeRepo,
+        assetPrefix: "Hackintosh-cuda-userland-",
+        assetSuffix: "-sm75.zip",
         tagPrefix: "userland-",
         logPath: "/tmp/mc-userland-install.log")
 
+    static let triton = ComponentSpec(
+        id: "triton",
+        title: "Triton-cuda-macos-x86_64",
+        entryName: "Triton CUDA sm_75",
+        entrySub: "适配intel芯片+cuda运行的triton3.9",
+        // 2026-12-25 实测包内 install.sh：装进 Python 3.13 site-packages（cuda_triton_runtime）
+        installRootPath: "",
+        pythonRuntimeDir: "cuda_triton_runtime",
+        legacyInstallRootPath: nil,
+        githubRepo: "skyone-code/triton",
+        giteeRepo: nil,   // 主包超过 Gitee 附件大小限制，Cuda-triton 只走 GitHub 源
+        assetPrefix: "cuda-triton-v",
+        assetSuffix: "-x86_64.zip",
+        tagPrefix: "cuda-triton-",
+        logPath: "/tmp/mc-triton-install.log")
+
     // MARK: - 版本与资产
 
-    /// 从资产下载地址里抽版本号（资产名「前缀-版本-sm75.zip」的第 4 段，
-    /// 如 …/Hackintosh-cuda-llama-b12921-sm75.zip → "b12921"），
-    /// 剥掉 v 前缀（pytorch 资产 v2.8.0 → 2.8.0，与已装版本的 README 解析对齐）
+    /// 从资产下载地址里抽版本号（资产名「前缀 + 版本 + 后缀」中间那段，
+    /// 如 …/Hackintosh-cuda-llama-b12921-sm75.zip → "b12921"、
+    /// …/cuda-torch-v2.8.0-x86_64.zip → "2.8.0"），
+    /// 剥掉 v 前缀（与已装版本的 README 解析对齐）
     static func assetVersion(_ spec: ComponentSpec, assetURL: String) -> String? {
         let name = URL(string: assetURL)?.lastPathComponent ?? assetURL
-        let head = "\(spec.assetPrefix)-"
-        let tail = "-sm75.zip"
+        let head = spec.assetPrefix
+        let tail = spec.assetSuffix
         guard name.hasPrefix(head), name.hasSuffix(tail),
-              head.count + tail.count <= name.count else { return nil }
+              head.count + tail.count < name.count else { return nil }
         var v = String(name.dropFirst(head.count).dropLast(tail.count))
         if v.hasPrefix("v") || v.hasPrefix("V") { v.removeFirst() }
         return v.isEmpty ? nil : v
@@ -132,32 +175,59 @@ enum ComponentUpdate {
         return true
     }
 
-    /// 本机已装版本（2026-12-15 更新）：优先 Sky CC 自己记账（本 App 装的包，
-    /// install.sh 成功后写入 UserDefaults、卸载清掉）；包外安装按包内 VERSION 文件
-    /// 或 README 首行正则兜底（详见 installedVersion 内注释，三种形态都支持）。
+    /// 本机已装版本：
+    /// · Python runtime 组件（Cuda-torch / Cuda-triton）优先读 site-packages 下
+    ///   `cuda_*_runtime/VERSION`，再兼容旧版固定目录，最后才兜底 App 记账；
+    ///   （旧版 Cuda-torch 2.8 的 UserDefaults 记录不能盖过新版 site-packages 安装）
+    /// · 固定目录组件（llama / userland）沿用 App 记账优先，再 VERSION / README。
     static func installedVersion(_ spec: ComponentSpec) -> String? {
-        // 1) Sky CC 自己记的账（本 App 安装的包；卸载时清空）
         let d = UserDefaults.standard
-        if let v = d.string(forKey: "aicomp.\(spec.id).installedVer"), !v.isEmpty {
-            return v
+        let recorded = d.string(forKey: "aicomp.\(spec.id).installedVer")
+
+        if spec.pythonRuntimeDir != nil {
+            // 1) 新版 Python 3.13 site-packages 安装
+            if let runtime = runtimeDirURL(spec), let v = versionFromVersionFile(runtime) {
+                return v
+            }
+            // 2) 旧版固定目录兼容（Cuda-torch 2.8 的 /Library/SkyOneCode/pytorch-sm75）
+            if let legacy = legacyInstallRootURL(spec) {
+                if let v = versionFromVersionFile(legacy) { return v }
+                if let v = versionFromReadme(legacy) { return v }
+            }
+            // 3) App 记账兜底
+            if let recorded, !recorded.isEmpty { return recorded }
+            return nil
         }
-        // 2) 包内 VERSION 文件（2026-12-13 实测：pytorch 包自带，首行 "version: 2.8.0"）
-        let verFile = spec.installRoot.appendingPathComponent("VERSION")
-        if let text = try? String(contentsOf: verFile, encoding: .utf8) {
-            for line in text.split(separator: "\n") {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.hasPrefix("version:") {
-                    let v = t.dropFirst("version:".count).trimmingCharacters(in: .whitespaces)
-                    if !v.isEmpty { return v }
-                }
+
+        // 1) Sky CC 自己记的账（本 App 安装的包；卸载时清空）
+        if let recorded, !recorded.isEmpty { return recorded }
+        // 2) 固定目录里的 VERSION / README
+        guard let root = legacyInstallRootURL(spec) else { return nil }
+        if let v = versionFromVersionFile(root) { return v }
+        return versionFromReadme(root)
+    }
+
+    /// 读取包内 VERSION 的 `version: x.y.z` 行
+    private static func versionFromVersionFile(_ dir: URL) -> String? {
+        let verFile = dir.appendingPathComponent("VERSION")
+        guard let text = try? String(contentsOf: verFile, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("version:") {
+                let v = t.dropFirst("version:".count).trimmingCharacters(in: .whitespaces)
+                if !v.isEmpty { return v }
             }
         }
-        // 3) 兜底：包外安装（非本 App 装的）按 README 首行正则抽版本。
-        //    三种形态（2026-12-15 实测 llama 新包首行是括号格式）：
-        //    旧式 "# Hackintosh-cuda v3.4.2-sm75" → "3.4.2"；
-        //    构建号式 "… b12921-sm75" → "b12921"；
-        //    新式 "# Hackintosh-cuda llama (b12921) — …" → "b12921"（括号格式，无 -sm75 后缀）
-        let readme = spec.installRoot.appendingPathComponent("README.md")
+        return nil
+    }
+
+    /// 兜底：包外安装（非本 App 装的）按 README 首行正则抽版本。
+    /// 三种形态（2026-12-15 实测 llama 新包首行是括号格式）：
+    /// 旧式 "# Hackintosh-cuda v3.4.2-sm75" → "3.4.2"；
+    /// 构建号式 "… b12921-sm75" → "b12921"；
+    /// 新式 "# Hackintosh-cuda llama (b12921) — …" → "b12921"（括号格式，无 -sm75 后缀）
+    private static func versionFromReadme(_ dir: URL) -> String? {
+        let readme = dir.appendingPathComponent("README.md")
         guard let text = try? String(contentsOf: readme, encoding: .utf8) else { return nil }
         let first = text.split(separator: "\n").first.map(String.init) ?? text
         // 新式：括号格式 "(b12921)" / "(1.0.0)"——b/B 并入（构建号），v 剥掉
@@ -184,6 +254,30 @@ enum ComponentUpdate {
         return String(token[..<cut.lowerBound])
     }
 
+    /// Python runtime 组件在 site-packages 下的辅助目录（cuda_torch_runtime / cuda_triton_runtime）
+    static func runtimeDirURL(_ spec: ComponentSpec) -> URL? {
+        guard let name = spec.pythonRuntimeDir,
+              let sp = python313SitePackages() else { return nil }
+        return URL(fileURLWithPath: sp).appendingPathComponent(name)
+    }
+
+    /// 旧式固定安装目录；Python runtime 组件只返回它的旧版兼容目录（Cuda-torch 2.8）
+    static func legacyInstallRootURL(_ spec: ComponentSpec) -> URL? {
+        let path = spec.installRootPath.isEmpty
+            ? (spec.legacyInstallRootPath ?? "")
+            : spec.installRootPath
+        guard !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    /// 安装完成 / 安装进度里展示的落点文案
+    static func installTargetLabel(_ spec: ComponentSpec) -> String {
+        if spec.pythonRuntimeDir != nil {
+            return "Python 3.13 site-packages（\(spec.pythonRuntimeDir ?? "")）"
+        }
+        return spec.installRootPath
+    }
+
     /// 下载地址：只信组件自己 release 缓存里按「前缀-版本-sm75.zip」匹配到的
     /// 精确地址（版本在名字里，拼不出来）
     static func downloadURL(_ spec: ComponentSpec, tag: String) -> String? {
@@ -192,12 +286,12 @@ enum ComponentUpdate {
         return rel.assetURL
     }
 
-    // MARK: - Python 3.13 预检（pytorch 卡专用）
+    // MARK: - Python 3.13 预检（Cuda-torch / Cuda-triton 共用）
 
-    /// pytorch 包是 cp313 构建，必须 CPython 3.13。检查路径与包内 install.sh 的
-    /// find_py313 完全一致（绝对路径优先，最后落到 invoking user 的 PATH）。
-    /// 找到返回可执行文件路径，nil = 没有（install.sh 会静默下载并安装
-    /// python.org 官方 3.13.16，Sky CC 在装之前弹窗征得用户同意）。
+    /// Cuda-torch / Cuda-triton 都是 cp313 构建，必须 CPython 3.13。
+    /// 检查路径与包内 install.sh 的 find_py313 一致（绝对路径优先，最后落到 PATH）。
+    /// 找到返回可执行文件路径，nil = 没有（旧版 Cuda-torch 的 install.sh 会静默下载并
+    /// 安装 python.org 官方 3.13.16；Cuda-triton 不会，Sky CC 在装之前直接提示）。
     static func python313Path() -> String? {
         let fm = FileManager.default
         // 与 install.sh 一致的绝对路径清单（sudo secure_path 没有 /usr/local/bin）
@@ -210,25 +304,45 @@ enum ComponentUpdate {
             guard fm.isExecutableFile(atPath: c) else { continue }
             if Self.verifyPython313(at: c) { return c }
         }
-        // 用户 PATH 里的 python3.13 / python3（以当前用户身份解析）
-        for name in ["python3.13", "python3"] {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            proc.arguments = ["-lc", "command -v \(name) 2>/dev/null"]
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { continue }
-                let path = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !path.isEmpty, fm.isExecutableFile(atPath: path),
-                      Self.verifyPython313(at: path) else { continue }
-                return path
-            } catch { continue }
+        // 用户 PATH 里的 python3.13：只找 3.13 专用可执行文件，直接遍历 PATH，
+        // 不经过 shell，也不碰 /usr/bin/python3（macOS 的 python3 是开发者工具桩，
+        // 启动它会弹「安装命令行开发者工具」下载窗）。
+        let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":")
+            .map(String.init)
+        for dir in pathDirs {
+            let path = (dir as NSString).appendingPathComponent("python3.13")
+            guard path != "/usr/bin/python3.13",
+                  fm.isExecutableFile(atPath: path),
+                  Self.verifyPython313(at: path) else { continue }
+            return path
+        }
+        return nil
+    }
+
+    private static let sitePackagesLock = NSLock()
+    private static var cachedPython313SitePackages: String?
+
+    /// Python 3.13 官方 site-packages 路径。只检查固定目录，用于启动期和页面
+    /// 刷新时判断组件安装位置——绝不能在这里探测或启动 Python 进程，否则没有
+    /// Python 3.13 的机器会被 PATH 里的 /usr/bin/python3 触发系统开发者工具下载弹窗。
+    static func python313SitePackages() -> String? {
+        sitePackagesLock.lock()
+        let cached = cachedPython313SitePackages
+        sitePackagesLock.unlock()
+        if let cached { return cached }
+
+        let fm = FileManager.default
+        let known = [
+            "/Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages",
+            "/opt/homebrew/lib/python3.13/site-packages",
+            "/usr/local/lib/python3.13/site-packages",
+        ]
+        for p in known where fm.fileExists(atPath: p) {
+            sitePackagesLock.lock()
+            cachedPython313SitePackages = p
+            sitePackagesLock.unlock()
+            return p
         }
         return nil
     }
@@ -275,15 +389,16 @@ enum ComponentUpdate {
 
 /// 组件自己的 release 检查结果
 struct ComponentRelease {
-    var tag: String          // "llama-b12921" / "pytorch-v2.8.0"
-    var version: String      // 资产名第 4 段（剥 v）：b12921 / 2.8.0
-    var assetURL: String     // 「前缀-版本-sm75.zip」匹配到的精确下载地址
+    var tag: String          // "llama-b12921" / "cuda-torch-v2.8.0"
+    var version: String      // 资产名里抽出的版本（剥 v）：b12921 / 2.8.0
+    var assetURL: String     // 按「前缀 + 版本 + 后缀」匹配到的精确下载地址
     var notes: String        // release body 全文（组件自己的块，不再拆分）
     var published: Date?
+    var sourceRepo: String = ""   // 该缓存来自哪个 GitHub 仓库（换仓后旧缓存自动失效）
 }
 
 /// 组件 release 检查 + 缓存（与 NvidiaUpdate 同一套口径：60s 软节流，
-/// 超窗重拉；GitHub 主源 → Gitee 备源；releases 列表按 tag 前缀过滤）
+/// 超窗重拉；GitHub 主源 → Gitee 备源（仅配置了 giteeRepo 的组件）；按 tag/资产匹配）
 enum ComponentReleaseStore {
 
     private static let throttle: TimeInterval = 60
@@ -296,7 +411,8 @@ enum ComponentReleaseStore {
 
     static func cachedRelease(_ spec: ComponentSpec) -> ComponentRelease? {
         let d = UserDefaults.standard
-        guard let tag = d.string(forKey: key(spec, "tag")), !tag.isEmpty else { return nil }
+        guard let tag = d.string(forKey: key(spec, "tag")), !tag.isEmpty,
+              d.string(forKey: key(spec, "repo")) == spec.githubRepo else { return nil }
         var published: Date?
         if let s = d.string(forKey: key(spec, "published")), !s.isEmpty {
             published = ISO8601DateFormatter().date(from: s)
@@ -305,7 +421,8 @@ enum ComponentReleaseStore {
                                   version: d.string(forKey: key(spec, "version")) ?? "",
                                   assetURL: d.string(forKey: key(spec, "assetURL")) ?? "",
                                   notes: d.string(forKey: key(spec, "notes")) ?? "",
-                                  published: published)
+                                  published: published,
+                                  sourceRepo: d.string(forKey: key(spec, "repo")) ?? "")
     }
 
     private static func save(_ spec: ComponentSpec, _ rel: ComponentRelease) {
@@ -316,6 +433,7 @@ enum ComponentReleaseStore {
         d.set(rel.assetURL, forKey: key(spec, "assetURL"))
         d.set(rel.notes, forKey: key(spec, "notes"))
         d.set(rel.published.map { iso.string(from: $0) } ?? "", forKey: key(spec, "published"))
+        d.set(rel.sourceRepo, forKey: key(spec, "repo"))
     }
 
     static func lastChecked(_ spec: ComponentSpec) -> Date? {
@@ -325,7 +443,7 @@ enum ComponentReleaseStore {
 
     private static func clearReleaseCache(_ spec: ComponentSpec) {
         let d = UserDefaults.standard
-        for field in ["tag", "version", "assetURL", "notes", "published"] {
+        for field in ["tag", "version", "assetURL", "notes", "published", "repo"] {
             d.removeObject(forKey: key(spec, field))
         }
     }
@@ -353,8 +471,13 @@ enum ComponentReleaseStore {
                 if let rel { save(spec, rel) } else { clearReleaseCache(spec) }
                 markChecked(spec)
                 DispatchQueue.main.async { completion(.success(rel)) }
-            case .failure:
-                // GitHub 挂了换 Gitee（tag 与资产名双端一致）
+            case .failure(let ghError):
+                // 配有 Gitee 镜像仓的组件走备源（llama / pytorch 同名仓尚未创建，失败后报错）
+                guard spec.giteeRepo != nil else {
+                    markChecked(spec)
+                    DispatchQueue.main.async { completion(.failure(ghError)) }
+                    return
+                }
                 fetchFrom(.gitee, spec) { geResult in
                     if case .success(let rel) = geResult {
                         if let rel { save(spec, rel) } else { clearReleaseCache(spec) }
@@ -375,11 +498,16 @@ enum ComponentReleaseStore {
         let urlString: String
         switch source {
         case .github:
-            urlString = "https://api.github.com/repos/\(NvidiaUpdate.repo)/releases?per_page=20"
+            urlString = "https://api.github.com/repos/\(spec.githubRepo)/releases?per_page=100"
         case .gitee:
+            guard let giteeRepo = spec.giteeRepo else {
+                completion(.failure(NSError(domain: "ComponentUpdate", code: -1,
+                                            userInfo: [NSLocalizedDescriptionKey: "该组件未配置 Gitee 镜像仓"])))
+                return
+            }
             // direction=desc 必须带：Gitee 列表默认按创建时间升序（最老在前），
             // 不带的话组件发第二个版本后会过滤到最老的 release（2026-12-13）
-            urlString = "https://gitee.com/api/v5/repos/\(ReleaseFallback.giteeOwner)/\(NvidiaUpdate.giteeRepo)/releases?per_page=20&direction=desc"
+            urlString = "https://gitee.com/api/v5/repos/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases?per_page=100&direction=desc"
         }
         guard let url = URL(string: urlString) else {
             completion(.failure(NSError(domain: "ComponentUpdate", code: -1,
@@ -400,25 +528,35 @@ enum ComponentReleaseStore {
                                             userInfo: [NSLocalizedDescriptionKey: msg])))
                 return
             }
-            // 列表最新在前：第一个 tag 命中前缀的就是本组件最新 release
-            for dict in list {
-                guard let tag = dict["tag_name"] as? String,
-                      tag.hasPrefix(spec.tagPrefix) else { continue }
-                let assetURL = ReleaseFallback.componentAssetURL(in: dict, prefix: spec.assetPrefix) ?? ""
-                let version = assetURL.isEmpty ? "" : (ComponentUpdate.assetVersion(spec, assetURL: assetURL) ?? "")
-                var published: Date?
-                if let s = (dict["published_at"] as? String) ?? (dict["created_at"] as? String) {
-                    published = ISO8601DateFormatter().date(from: s)
+            // 列表最新在前：优先找 tag 前缀命中且带本组件资产的 release；
+            // 若独立仓库的 tag 命名有变化，再按资产名兜底匹配（资产前缀已按组件区分）。
+            func matchRelease(requireTagPrefix: Bool) -> (dict: [String: Any], tag: String, assetURL: String)? {
+                for dict in list {
+                    guard let tag = dict["tag_name"] as? String, !tag.isEmpty else { continue }
+                    if requireTagPrefix, !tag.hasPrefix(spec.tagPrefix) { continue }
+                    guard let assetURL = ReleaseFallback.componentAssetURL(
+                        in: dict, prefix: spec.assetPrefix, suffix: spec.assetSuffix) else { continue }
+                    return (dict, tag, assetURL)
                 }
-                let notes = ((dict["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                completion(.success(ComponentRelease(tag: tag,
-                                                       version: version,
-                                                       assetURL: assetURL,
-                                                       notes: notes,
-                                                       published: published)))
+                return nil
+            }
+            guard let hit = matchRelease(requireTagPrefix: true) ?? matchRelease(requireTagPrefix: false) else {
+                completion(.success(nil))
                 return
             }
-            completion(.success(nil))
+            let dict = hit.dict, tag = hit.tag, assetURL = hit.assetURL
+            let version = ComponentUpdate.assetVersion(spec, assetURL: assetURL) ?? ""
+            let notes = ((dict["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var published: Date?
+            if let s = (dict["published_at"] as? String) ?? (dict["created_at"] as? String) {
+                published = ISO8601DateFormatter().date(from: s)
+            }
+            completion(.success(ComponentRelease(tag: tag,
+                                                   version: version,
+                                                   assetURL: assetURL,
+                                                   notes: notes,
+                                                   published: published,
+                                                   sourceRepo: spec.githubRepo)))
         }.resume()
     }
 }
@@ -447,7 +585,7 @@ struct ComponentInstaller {
             // 1) 下载组件资产（检查更新时按「前缀-版本-sm75.zip」模式匹配到的精确地址）
             guard let urlString = ComponentUpdate.downloadURL(spec, tag: tag),
                   let url = URL(string: urlString) else {
-                emit(.failed("组件 release 缓存里没有 \(spec.assetPrefix) 组件包——先检查更新"))
+                emit(.failed("组件 release 缓存里没有 \(spec.title) 组件包——先检查更新"))
                 return
             }
             // 从资产名抽版本号（安装成功后记账用；新包 README 没有版本号，
@@ -464,7 +602,7 @@ struct ComponentInstaller {
                     return
                 }
                 if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
-                    moveError = "下载失败（HTTP \(code)）：确认 release \(tag) 里有 \(spec.assetPrefix) 组件包"
+                    moveError = "下载失败（HTTP \(code)）：确认 release \(tag) 里有 \(spec.title) 组件包"
                     return
                 }
                 guard let tmpURL else { moveError = "下载未返回文件"; return }
@@ -542,7 +680,7 @@ struct ComponentInstaller {
                 if let assetVer {
                     UserDefaults.standard.set(assetVer, forKey: "aicomp.\(spec.id).installedVer")
                 }
-                emitLog("安装完成 → \(spec.installRootPath)（如提示需重建内核缓存请按包内说明重启）")
+                emitLog("安装完成 → \(ComponentUpdate.installTargetLabel(spec))（如提示需重建内核缓存请按包内说明重启）")
                 emit(.succeeded)
             } else {
                 let logText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
@@ -552,7 +690,10 @@ struct ComponentInstaller {
         }
     }
 
-    /// 卸载：提权删除整个安装目录
+    /// 卸载：
+    /// · Cuda-torch / Cuda-triton：执行 site-packages 下各自 runtime 目录里的 uninstall.sh；
+    ///   Cuda-torch 若还残留旧版 /Library/SkyOneCode/pytorch-sm75，也一并清掉。
+    /// · llama / userland：保持提权删除固定安装目录。
     /// （2026-12-12 用户要求：组件卡也要有卸载，与重新安装合并进下拉菜单）
     static func uninstall(_ spec: ComponentSpec,
                           onPhase: @escaping (DriverInstallPhase) -> Void,
@@ -565,9 +706,45 @@ struct ComponentInstaller {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
-            let root = spec.installRootPath
-            guard fm.fileExists(atPath: root) else {
-                emit(.failed("未发现已安装的组件（\(root) 不存在）")); return
+            let runtimeDir = spec.pythonRuntimeDir != nil ? ComponentUpdate.runtimeDirURL(spec) : nil
+            let fixedRoot = spec.pythonRuntimeDir == nil ? ComponentUpdate.legacyInstallRootURL(spec) : nil
+            let legacyRoot = spec.pythonRuntimeDir != nil ? ComponentUpdate.legacyInstallRootURL(spec) : nil
+
+            let hasRuntime = runtimeDir.map { fm.fileExists(atPath: $0.path) } ?? false
+            let hasFixed = fixedRoot.map { fm.fileExists(atPath: $0.path) } ?? false
+            let hasLegacy = legacyRoot.map { fm.fileExists(atPath: $0.path) } ?? false
+            guard hasRuntime || hasFixed || hasLegacy else {
+                let target = runtimeDir?.path ?? fixedRoot?.path ?? legacyRoot?.path ?? spec.title
+                emit(.failed("未发现已安装的组件（\(target) 不存在）")); return
+            }
+
+            enum Step {
+                case runScript(URL)
+                case removeDir(URL)
+            }
+            var steps: [Step] = []
+            var targets: [String] = []
+
+            if hasRuntime, let runtimeDir {
+                let script = runtimeDir.appendingPathComponent("uninstall.sh")
+                guard fm.fileExists(atPath: script.path) else {
+                    emit(.failed("未找到卸载脚本：\(script.path)")); return
+                }
+                steps.append(.runScript(script))
+                targets.append(runtimeDir.path)
+            }
+            if hasFixed, let fixedRoot {
+                steps.append(.removeDir(fixedRoot))
+                targets.append(fixedRoot.path)
+            }
+            if hasLegacy, let legacyRoot {
+                let script = legacyRoot.appendingPathComponent("uninstall.sh")
+                if fm.fileExists(atPath: script.path) {
+                    steps.append(.runScript(script))
+                } else {
+                    steps.append(.removeDir(legacyRoot))
+                }
+                targets.append(legacyRoot.path)
             }
 
             emit(.authorizing)
@@ -577,14 +754,29 @@ struct ComponentInstaller {
                 emit(.failed("无法创建临时目录")); return
             }
             let runner = work.appendingPathComponent("mc-comp-uninstall.sh")
+            let commandLines = steps.map { step -> String in
+                switch step {
+                case .runScript(let script):
+                    return """
+                    printf '\\n-- 运行 %s --\\n' \(DriverInstaller.sh(script.path)) >> "$LOG"
+                    /bin/bash \(DriverInstaller.sh(script.path)) >> "$LOG" 2>&1 || status=$?
+                    """
+                case .removeDir(let dir):
+                    return """
+                    printf '\\n-- 删除 %s --\\n' \(DriverInstaller.sh(dir.path)) >> "$LOG"
+                    rm -rf \(DriverInstaller.sh(dir.path)) >> "$LOG" 2>&1 || status=$?
+                    """
+                }
+            }.joined(separator: "\n")
             let body = """
             #!/bin/bash
             export LOG=\(DriverInstaller.sh(spec.logPath))
             : > "$LOG"
             printf '== Sky CC：开始卸载组件 %s ==\\n' "$(date)" >> "$LOG"
-            set -x
-            rm -rf \(DriverInstaller.sh(root))
+            status=0
+            \(commandLines)
             printf 'UNINSTALL_DONE\\n' >> "$LOG"
+            exit "$status"
             """
             do {
                 try body.write(to: runner, atomically: true, encoding: .utf8)
@@ -602,12 +794,15 @@ struct ComponentInstaller {
                 if let line { emitLog(line) }
             }
 
+            let stillThere = (hasRuntime && runtimeDir.map { fm.fileExists(atPath: $0.path) } == true)
+                || (hasFixed && fixedRoot.map { fm.fileExists(atPath: $0.path) } == true)
+                || (hasLegacy && legacyRoot.map { fm.fileExists(atPath: $0.path) } == true)
             if result.timedOut {
                 emit(.failed("卸载超过 5 分钟仍未结束，已中断等待（日志：\(spec.logPath)）"))
-            } else if result.ok, !fm.fileExists(atPath: root) {
-                // 清账：目录都删了，本 App 记的版本号也清掉
+            } else if result.ok, !stillThere {
+                // 清账：安装项都移除了，本 App 记的版本号也清掉
                 UserDefaults.standard.removeObject(forKey: "aicomp.\(spec.id).installedVer")
-                emitLog("卸载完成 → 已移除 \(root)")
+                emitLog("卸载完成 → 已移除 \(targets.joined(separator: "、"))")
                 emit(.succeeded)
             } else {
                 emit(.failed("卸载失败（详见日志 \(spec.logPath)）"))

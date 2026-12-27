@@ -14,7 +14,7 @@ struct MenuBarStatusView: View {
     ]
 
     var body: some View {
-        ScrollView {
+        PageScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 previewCard
                 cpuCard
@@ -66,36 +66,7 @@ struct MenuBarStatusView: View {
                     .foregroundStyle(Theme.dim)
             }
         }) {
-            VStack(alignment: .leading, spacing: 8) {
-                MenuBarMonitorBarPreview()
-                // 全局预设（2026-12-19）：一键统一全部监控项样式，逐项仍可在下方卡片里单独覆盖
-                HStack(spacing: 5) {
-                    Text("统一套用")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.dim2)
-                    ForEach(MenuBarSegmentStyle.allCases) { st in
-                        Button {
-                            MenuBarMonitors.applyStyleToAll(st)
-                            NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
-                        } label: {
-                            Text(st.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Theme.txt)
-                                .padding(.horizontal, 7)
-                                .frame(height: 20)
-                                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
-                        }
-                        .buttonStyle(.plain)
-                        .help("全部监控项套用「\(st.note)」；无占比语义的项自动回退到底条")
-                    }
-                    Spacer(minLength: 0)
-                }
-                Text("实际渲染在菜单栏上（跟随系统深浅色），此处仅示意内容与顺序；窗口窄时预览自动换行，菜单栏里仍是一行拼接。下方每项启用后可单独选样式。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            MenuBarMonitorBarPreview()
         }
     }
 
@@ -170,9 +141,8 @@ struct MenuBarStatusView: View {
     }
 }
 
-/// 状态栏开关磁贴：整块可点，图标、标题、采样来源与开关全部对齐。
-/// 开关视觉与全局 SkyMSLookSwitchStyle 保持一致（蓝紫渐变 + 白色滑块）。
-/// 2026-12-19：启用后在磁贴下方展开该项的样式选择器（逐项可选，非全局统一）。
+/// 状态栏开关磁贴：图标 + 标题/来源 + 样式按钮 + 开关。
+/// 样式选择收进开关旁的按钮弹窗，不再在磁贴下方展开一行样式胶囊。
 struct MenuBarToggleTile: View {
     let icon: String
     let title: String
@@ -180,6 +150,8 @@ struct MenuBarToggleTile: View {
     let tint: Color
     var ref: SegmentRef? = nil
     @AppStorage private var on: Bool
+    @State private var style: MenuBarSegmentStyle = .bar
+    @State private var showStyle = false
 
     init(icon: String, title: String, note: String, key: String, defaultOn: Bool, tint: Color,
          ref: SegmentRef? = nil) {
@@ -191,14 +163,32 @@ struct MenuBarToggleTile: View {
         _on = AppStorage(wrappedValue: defaultOn, key)
     }
 
+    private func toggle() {
+        withAnimation(.easeOut(duration: 0.16)) { on.toggle() }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
+        }
+    }
+
+    private var switchView: some View {
+        ZStack(alignment: on ? .trailing : .leading) {
+            Capsule()
+                .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.22)))
+            Capsule()
+                .strokeBorder(on ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
+            Circle()
+                .fill(Color.white)
+                .frame(width: 16, height: 16)
+                .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
+                .padding(2)
+        }
+        .frame(width: 38, height: 20)
+        .animation(.easeOut(duration: 0.16), value: on)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { on.toggle() }
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
-                }
-            } label: {
+        HStack(spacing: 6) {
+            Button(action: toggle) {
                 HStack(spacing: 9) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -223,33 +213,48 @@ struct MenuBarToggleTile: View {
                     }
 
                     Spacer(minLength: 4)
-
-                    ZStack(alignment: on ? .trailing : .leading) {
-                        Capsule()
-                            .fill(on ? AnyShapeStyle(SkyCCMTheme.accentGradient) : AnyShapeStyle(Color.primary.opacity(0.22)))
-                        Capsule()
-                            .strokeBorder(on ? Color.white.opacity(0.26) : Color.primary.opacity(0.16), lineWidth: 0.8)
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 16, height: 16)
-                            .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
-                            .padding(2)
-                    }
-                    .frame(width: 38, height: 20)
-                    .animation(.easeOut(duration: 0.16), value: on)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(note)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(on ? "已开启" : "已关闭"))
-            .accessibilityAddTraits(.isButton)
 
-            if on, let ref {
-                MenuBarStylePicker(ref: ref, tint: tint)
+            if let ref {
+                Button {
+                    showStyle.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "paintbrush")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(style.title)
+                            .font(.system(size: 9.5, weight: .medium))
+                    }
+                    .foregroundStyle(on ? tint : Theme.dim)
+                    .padding(.horizontal, 6)
+                    .frame(height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(on ? tint.opacity(0.12) : Color.primary.opacity(0.05))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(on ? tint.opacity(0.30) : Color.primary.opacity(0.07), lineWidth: 0.8)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("选择样式")
+                .popover(isPresented: $showStyle, arrowEdge: .top) {
+                    MenuBarStylePopover(ref: ref, tint: tint, style: $style, isPresented: $showStyle)
+                }
             }
+
+            Button(action: toggle) {
+                switchView
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(on ? "关闭 \(title)" : "开启 \(title)")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -257,46 +262,79 @@ struct MenuBarToggleTile: View {
         .skyMSInnerPanel(radius: Tile.panelRadius)
         .overlay(RoundedRectangle(cornerRadius: Tile.panelRadius, style: .continuous)
             .strokeBorder(on ? tint.opacity(0.30) : .clear, lineWidth: 0.8))
+        .onAppear {
+            if let ref { style = MenuBarMonitors.style(for: ref) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
+            if let ref { style = MenuBarMonitors.style(for: ref) }
+        }
     }
 }
 
-/// 逐项样式选择器（2026-12-19）：横向胶囊按钮，只列该项支持的样式（网速/频率等无占比项不显示「填充」）。
-private struct MenuBarStylePicker: View {
+/// 开关旁样式按钮的弹出选择器：只列该项支持的样式（无占比语义项不显示「填充」）。
+private struct MenuBarStylePopover: View {
     let ref: SegmentRef
     let tint: Color
-    @State private var style: MenuBarSegmentStyle = .bar
+    @Binding var style: MenuBarSegmentStyle
+    @Binding var isPresented: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("样式")
-                .font(.system(size: 9.5))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.dim2)
-                .padding(.trailing, 1)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 2)
             ForEach(ref.availableStyles) { st in
                 Button {
                     MenuBarMonitors.setStyle(st, for: ref)
                     style = st
+                    isPresented = false
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: MenuBarMonitors.iconsChanged, object: nil)
                     }
                 } label: {
-                    Text(st.title)
-                        .font(.system(size: 9.5, weight: st == style ? .semibold : .medium))
-                        .foregroundStyle(st == style ? tint : Theme.dim)
-                        .padding(.horizontal, 6)
-                        .frame(height: 18)
-                        .background(Capsule().fill(st == style ? tint.opacity(0.20) : Color.primary.opacity(0.05)))
-                        .overlay(Capsule().strokeBorder(st == style ? tint.opacity(0.45) : Color.clear, lineWidth: 0.8))
+                    HStack(spacing: 8) {
+                        MenuBarStylePreview(style: st, tint: tint)
+                            .frame(width: 52, height: 26)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(0.045))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+                            )
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(st.title)
+                                .font(.system(size: 11.5, weight: st == style ? .semibold : .regular))
+                                .foregroundStyle(st == style ? tint : Theme.txt)
+                            Text(st.note)
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(Theme.dim2)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if st == style {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(tint)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(st == style ? tint.opacity(0.14) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(st.note)
             }
-            Spacer(minLength: 0)
         }
-        .onAppear { style = MenuBarMonitors.style(for: ref) }
-        .onReceive(NotificationCenter.default.publisher(for: MenuBarMonitors.iconsChanged)) { _ in
-            style = MenuBarMonitors.style(for: ref)
-        }
+        .padding(8)
+        .frame(width: 236)
     }
 }
 

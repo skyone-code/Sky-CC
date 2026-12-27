@@ -51,7 +51,7 @@ PROJ="$BUILD/app-resources"
 [ -d "$PROJ" ] || { echo "错误：找不到资源目录 $PROJ" >&2; exit 1; }
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
-VERSION="4.0.3"
+VERSION="4.0.4"
 # 显示版本（侧边栏/设置页文案）：纯数字版本（2026-11-18 用户要求：全 app 去掉
 # 版本号里的机型后缀字样；PKGBASE 文件名里的 LAPQC71x 保留仅作分发区分）
 DISPLAY_VERSION="$VERSION"
@@ -339,6 +339,8 @@ cp "$BUILD/icons/NvidiaLogo.svg" "$RES/NvidiaLogo.svg"
 cp "$BUILD/icons/PyTorchLogo.svg" "$RES/PyTorchLogo.svg"
 # llama.cpp 官方图标（ggml-org/llama.brand logo/svg/icon，组件卡 llama 用，2026-12-13）
 cp "$BUILD/icons/LlamaLogo.svg" "$RES/LlamaLogo.svg"
+# Triton 官方图标（triton-lang.org，组件卡 triton 用，2026-12-25）
+cp "$BUILD/icons/TritonLogo.png" "$RES/TritonLogo.png"
 cp "$BUILD/templates/Info.plist" "$APP/Contents/Info.plist"
 # 版本号统一由脚本顶部 VERSION 注入，避免模板硬编码与脚本不同步（2.3.1 曾因此跑偏）
 # CFBundleVersion 必须保持纯数字：BackendService 用它跟 helper 的 BuildVersion 比对，
@@ -407,6 +409,9 @@ echo "==> 6/8 签名（ad-hoc，本机无开发者证书）"
 codesign --force --sign - "$APP/Contents/MacOS/SkyCCHelper"
 codesign --force --deep --sign - "$APP"
 codesign --verify "$APP" && echo "签名校验通过"
+# 内置音频增强（CoreAudio Process Tap）需要「仅系统音频录制」权限；
+# 本机 ad-hoc 签名无法弹授权窗，按 CDHash 写入用户 TCC（每次重编 CDHash 变化都要重写）。
+python3 "$BUILD/templates/grant_audio_capture_tcc.py" "$APP" "com.skycc.console" || true
 
 echo "==> 6.5/8 编译自研安装器（DMG 载体，取代 pkg 的 Installer 界面）"
 # 3.2.0：macOS 自带 Installer 的窗口布局是死的——侧栏和文字卡直接压在
@@ -431,19 +436,16 @@ cp "$BUILD/brand/Brand/Wordmark/logo-combo-vertical-transparent.png" "$INSTRES/L
 cp "$BUILD/templates/installer-install.sh" "$INSTRES/install.sh"
 chmod 755 "$INSTRES/install.sh"
 zsh -n "$INSTRES/install.sh"
-# 更新说明：从 CHANGELOG 抽最新一节（## 标题到下一个 ## / ---），轻量去 Markdown
-# 后注入 Resources/ReleaseNotes.txt —— 安装器首页「本次更新」卡读这份文件
-NOTES_TMP="$(mktemp -t notes)"
-awk '/^## /{n++} n==1 && $0 !~ /^---/' "$BUILD/CHANGELOG.md" \
-  | sed -e 's/^## /「Sky CC」/' -e 's/^### /◆ /' -e 's/^- /· /' -e 's/\*\*//g' -e 's/[<>]//g' \
-  | grep -v '^$' | head -40 > "$NOTES_TMP" || true
-if [[ -s "$NOTES_TMP" ]]; then
-  install -m 644 "$NOTES_TMP" "$INSTRES/ReleaseNotes.txt"
+# 更新说明：使用独立发布 body（templates/release-notes.txt），不再从 CHANGELOG 抽取
+# 直接注入 Resources/ReleaseNotes.txt —— 安装器首页「本次更新」卡读这份文件
+RELEASE_NOTES="$BUILD/templates/release-notes.txt"
+if [[ -s "$RELEASE_NOTES" ]]; then
+  install -m 644 "$RELEASE_NOTES" "$INSTRES/ReleaseNotes.txt"
   echo "    更新说明已注入（$(grep -c '' "$INSTRES/ReleaseNotes.txt") 行）"
 else
-  echo "    !! CHANGELOG 抽取为空，安装器将不显示更新说明"
+  echo "    !! 缺少 templates/release-notes.txt，安装器将不显示更新说明"
+  rm -f "$INSTRES/ReleaseNotes.txt"
 fi
-rm -f "$NOTES_TMP"
 # 版本注入（模板里两处 __VERSION__）
 cp "$BUILD/templates/InstallerInfo.plist" "$INSTAPP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" \

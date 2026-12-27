@@ -85,64 +85,14 @@ struct MiscToggleRow: View {
 
 struct SystemTweakSection: View {
     @EnvironmentObject var backend: BackendService
-    @Environment(MonitorStore.self) var store
     @Environment(\.hideCardSubs) private var hideCardSubs
-
-    // 系统调整（原厂 FastSwitch 页）：Win 键锁定 + Fn 锁（用户要求删 OSD / 安静模式 / 保持唤醒）
-    @State private var winLock: Bool
-
-    // 触控板开关（3.0.7）：固件 Feature Report 0x07 为主、HID 独占兜底；
-    // 与双击触控板左上角手势同一通道。
-    // 【2026-11-17 修正】真值只能在本进程读（TrackpadLock.status()）：
-    // 写在本进程（app 有「输入监控」），而快照 misc 是 helper 生成的 —— helper
-    // 打不开 HID，旧代码在它那边永远读到「未禁用」，UI 每秒被假值覆盖，
-    // 表现就是「关了之后开关自己弹回开」。本卡不再看 misc 的这一项。
-    @State private var trackpadOn: Bool = true
-    /// 上次真实探测触控板的时间（每次探测要开一次 HID 设备，3 秒节流）
-    @State private var lastPadProbe = Date.distantPast
-    /// 写入代数：拨动开关时 +1，用来丢弃「写入前发起、写入后才回来」的旧读数
-    @State private var padEpoch = 0
-
-    // Fn 锁（2026-11-17）：就是键盘上 Esc 那颗 Fn Lk、Fn+Esc 切的那个功能。
-    // 【实测结论】两位语义不同，不是「一起写」那么简单：
-    //   · 0x07A4 bit3 = 功能总闸（AP 侧使能），必须常开 —— 它为 0 时 EC 根本不处理
-    //     Fn+Esc（连按 6 次寄存器一秒都没动）；它为 1 时按一次 Fn+Esc，0x074E 立刻翻转；
-    //   · 0x074E bit4 = 当前状态，Fn+Esc 翻的就是这一位。
-    // 所以后端 `setFnLock` 现在「总闸常开、只切状态位」，本卡只管状态。
-    // 语义：1 = F 区直接出媒体功能，0 = 需加 Fn。真值取两者之与。
-    //
-    // 【2026-11-17 二次修正】真值**不能**读 store.fan["misc"]["fn_lock"]：
-    // 那份 misc 由 /api/fan 生成，非 fresh 路径吃的是 24 小时缓存（NativeAPI.fanState
-    // 明确写了「非 fresh 路径不主动读 EC」），而 Fn+Esc 是硬件事件、不会让缓存失效。
-    // 结果就是用户按了快捷键、功能真的切了，开关却纹丝不动 —— 也就是「两边状态没绑定」。
-    // 现在改读独立端点 /api/fnlock（每次现读 0x074E / 0x07A4，~130 ms），
-    // 页面可见时 1.2 秒轮询一次，硬件怎么切、开关就怎么跟。
-    @State private var fnLock: Bool = false
-    /// 上次自己写 Fn 锁的时间（写入后 1.6 秒内不让轮询覆盖，避开 EC 过渡态）
-    @State private var lastFnWrite = Date.distantPast
-
-    // 接电自动开机（2026-11-17）：0x0726 bit3，内核 AC_AUTO_BOOT_ENABLE。
-    // 1 = 断电恢复 / 插上适配器即自动上电，0 = 必须按电源键。
-    // 同一字节另 7 位含义未知，后端走读-改-写单 bit；真值取 misc.ac_auto_boot 回读。
-    @State private var acAutoBoot: Bool = false
 
     // 挂载 EFI（2026-11-16 用户要求，1401 方案）
     @State private var efiMounting = false
 
-    private var kextOK: Bool { backend.kextLoaded }
-
-    // 2026-11-14（首帧记忆）：构造时同步读软件记忆，首帧即上次选择；
-    // EC 回读对不上时再校正（用户允许）。
-    init() {
-        _winLock = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.winLock) ?? false)
-        _fnLock   = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.fnLock) ?? false)
-        _acAutoBoot = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.acAutoBoot) ?? false)
-    }
-
-    /// 卡片内容（从 body 拆出，body 只剩 Card 外壳 + 生命周期回调）
+    /// 卡片内容（从 body 拆出，body 只剩 Card 外壳）
     @ViewBuilder
     private var tweakBody: some View {
-        if !kextOK { KextRequiredHint(text: "Win 键锁定要 SkyCCEC.kext") }
         VStack(alignment: .leading, spacing: 11) {
             // 2026-11-16（用户要求）：挂载 EFI 放本卡第一位（显示屏上面）——
             // 1401 方案定位本机 OpenCore 所在的 EFI 分区并挂载。
@@ -185,132 +135,14 @@ struct SystemTweakSection: View {
                     Task { await displaySleep() }
                 }
             }
-
-            Divider().overlay(Theme.line)
-
-            GroupTitle(text: "其他设置", sub: "0x767 触发位 / 0x74E bit4")
-            MiscToggleRow(title: "触控板",
-                          sub: "关闭后系统收不到触摸输入；双击触控板左上角也可切换",
-                          on: $trackpadOn,
-                          action: { Task { await applyTrackpad(trackpadOn) } },
-                          icon: "hand.tap.fill", tint: Theme.cyan)
-
-            MiscToggleRow(title: "Fn 锁",
-                          sub: "",
-                          on: $fnLock,
-                          action: { Task { await applyFnLock(fnLock) } },
-                          icon: "keyboard.fill", tint: Theme.purple)
-            .kextGated(kextOK)
-
-            // 2026-11-17（用户要求）：接电自动开机，放 Win 键锁定上方
-            MiscToggleRow(title: "接电自动开机",
-                          sub: "",
-                          on: $acAutoBoot,
-                          action: { Task { await applyAcAutoBoot(acAutoBoot) } },
-                          icon: "power", tint: Theme.green)
-            .kextGated(kextOK)
-
-            MiscToggleRow(title: "Win 键锁定",
-                          sub: "0x767 bit0 触发 → 0x768 bit0 回读，状态 ~600ms 才跟上",
-                          on: $winLock,
-                          action: { Task { await applySystem("win_lock", winLock, "Win 键锁定") } },
-                          note: "会触发睡眠，目前有BUG",
-                          icon: "lock.fill", tint: Theme.amber)
-            .kextGated(kextOK)
-
-            // 2026-11-18（用户定稿文案）：警告内联在标题后方，措辞去掉「属于 EC 副作用」。
-            // 成因备注（留档）：EC 响应 0x767 bit0 时会额外抛一次 PWRBTN 固定事件，macOS 直接当
-            // 「电源键」消费 → 关屏 / 睡眠。锁功能本身不受影响（0x768 bit0 回读正常）。
-
-            // 2026-11-17（用户要求）：显卡路由段已从本卡拆出，
-            // 独立成卡放「设备控制」页（见 ControlView.swift 的 gpuCard）。
+        }
     }
-    }
-
 
     var body: some View {
-        Card(title: "系统调整", icon: "switch.2", tint: Theme.amber, contentPadding: 12, trailing: {
+        Card(title: "系统控制", icon: "switch.2", tint: Theme.amber, contentPadding: 12, trailing: {
             Chip(text: "FastSwitch", color: Theme.dim2)
         }) {
             tweakBody
-        }
-        .onAppear {
-            // 迁来本页后自己读一次当前设置（只这一次，不轮询）——
-            // /api/fan/refresh 读模式组 + 开关组 + 充电阈值，合进 store.fan 后再对齐 UI。
-            Task {
-                if let fresh = try? await backend.getJSON("/api/fan/refresh") as? [String: Any],
-                   !fresh.isEmpty {
-                    var f = store.fan
-                    for k in ["live", "thermal_level", "power_level", "modeindex",
-                              "benchmark", "misc", "charge", "actual", "actual_level"] {
-                        if let v = fresh[k] { f[k] = v }
-                    }
-                    store.fan = f
-                }
-                syncFromBackend()
-                // 触控板状态：进页面强制读一次真实固件开关（不受 3 秒节流限制）
-                refreshTrackpad(force: true)
-                // Fn 锁：进页面立刻对一次真值，别等 1.2 秒后的第一次轮询
-                probeFnLock()
-            }
-        }
-        // Fn 锁跟随 Fn+Esc（2026-11-17 用户要求「两边状态必须一致」）：
-        // 快捷键是纯硬件事件、没有通知源，只能轮询独立端点。
-        // 视图消失时 .task 自动取消，不会在别的页面白读 EC。
-        //
-        // 2026-11-17（CPU 自查）：两处收紧 ——
-        //   ① 间隔 1.2s → 1.5s（一次探测 = 一次 XPC + 两次 EC 读 ≈130ms，
-        //      本机是设置页里最贵的一条周期任务）；
-        //   ② **只在 app 前台时轮询**：用户切到别的窗口后，EC 里那一位变了也
-        //      没人看，白读一整天。切回来时由 didBecomeActive 立刻补一读，
-        //      所以看到的永远是最新值，不会「回来还是旧的」。
-        .task {
-            while !Task.isCancelled {
-                if NSApp.isActive { probeFnLock() }
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            // 回到前台：立刻对一次真值（后台期间 Fn+Esc 可能被按过好几次）
-            probeFnLock()
-            lastPadProbe = .distantPast
-            refreshTrackpad()
-        }
-        .onChange(of: store.updatedAt) { _, _ in
-            syncFromBackend()
-        }
-        // 双击触控板左上角的手势也在本进程改状态（GestureHotkey 会发这个通知）：
-        // 收到就清掉节流，立刻重读一次，别等 3 秒后的下一次心跳。
-        .onReceive(NotificationCenter.default.publisher(for: .skyCCStateChanged)) { _ in
-            lastPadProbe = .distantPast
-            refreshTrackpad()
-        }
-    }
-
-    // MARK: 同步（只保留本卡用到的键）
-
-    private func syncFromBackend() {
-        guard !store.fan.isEmpty else { return }
-        // 本次启动的第一次有效快照：EC → 记忆（只此一次）
-        UIControlPrefs.seedIfNeeded(store.fan)
-        // 3.0.2.1（用户要求）：启动时**只读不应用** —— 把 EC 真值抄进记忆。
-        UIControlPrefs.adoptHardwareIfNeeded(store.fan)
-
-        // 本卡的开关以软件记忆为准
-        if let v = UIControlPrefs.bool(UIControlPrefs.K.winLock) { winLock = v }
-
-        // 触控板：真值只能**本进程**读 —— HID open 要「输入监控」，helper 拿不到
-        // （它读到的永远是「未禁用」，旧版就是被这个假值每秒打回「开」）。
-        // 2026-11-17 起改读 TrackpadLock.status()，并做 3 秒节流（每次读要开一次设备）。
-        refreshTrackpad()
-        // Fn 锁：**故意不读** store.fan["misc"]["fn_lock"]。
-        // 那份 misc 来自 /api/fan，非 fresh 路径吃 24 小时缓存；Fn+Esc 不会让它失效，
-        // 于是开关永远停在上一次的值（旧版“按了快捷键开关不动”的根因）。
-        // 真值统一由 probeFnLock() 走 /api/fnlock 现读。
-        // 接电自动开机：0x0726 bit3，以 EC 回读为准（固件可能按策略改写）
-        if let misc = store.fan["misc"] as? [String: Any],
-           let acb = misc["ac_auto_boot"] as? Bool {
-            acAutoBoot = acb
         }
     }
 
@@ -319,6 +151,10 @@ struct SystemTweakSection: View {
     /// 写脚本（函数体照搬 AirportItlwm install.command 的「1401 方案」定位段）→
     /// 管理员权限执行 → 成功 toast + 打开访达窗口；失败 toast 原因。
     private func mountEFI() {
+#if SKYCC_UI_PREVIEW
+        showToast("预览模式：不挂载 EFI")
+        return
+#endif
         guard !efiMounting else { return }
         efiMounting = true
         let fm = FileManager.default
@@ -379,146 +215,6 @@ struct SystemTweakSection: View {
 
     private func showToast(_ s: String) {
         ToastCenter.shared.show(s)
-    }
-
-    private func applySystem(_ key: String, _ value: Bool, _ name: String) async {
-        // 先写软件记忆（界面立即以记忆为准），再写 EC
-        if let prefKey = UIControlPrefs.prefKey(forFanKey: key) {
-            UIControlPrefs.set(prefKey, value)
-        }
-        let r = await backend.post("/api/fan", [key: value])
-        if r["ok"] as? Bool == true {
-            ToastCenter.shared.showSwitch(name, value)
-        } else {
-            showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
-            // 硬件没认（触发位 toggle 语义下最容易翻反）→ 记忆回滚到相反值
-            if let prefKey = UIControlPrefs.prefKey(forFanKey: key) {
-                UIControlPrefs.set(prefKey, !value)
-            }
-            syncFromBackend()
-        }
-        NotificationCenter.default.post(name: .skyCCStateChanged, object: nil)
-    }
-
-    /// Fn 锁（0x074E bit4）：键盘上 Esc 那颗 Fn Lk，与 Fn+Esc 同一个位。
-    /// 2026-11-17 实测：写 0/1 实时改变 F 区映射，EC 不会回改。
-    @MainActor
-    private func applyFnLock(_ on: Bool) async {
-        UIControlPrefs.set(UIControlPrefs.K.fnLock, on)
-        let r = await backend.post("/api/fan", ["fn_lock": on])
-        if r["ok"] as? Bool == true {
-            lastFnWrite = Date()
-            if let v = r["fn_lock"] as? Bool { fnLock = v }
-            ToastCenter.shared.showSwitch("Fn 锁", fnLock)
-        } else {
-            showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
-            fnLock = !on
-            UIControlPrefs.set(UIControlPrefs.K.fnLock, !on)
-            // 读回真值（不再用 syncFromBackend —— 它已经不读 misc 的 fn_lock 了）
-            probeFnLock()
-        }
-        NotificationCenter.default.post(name: .skyCCStateChanged, object: nil)
-    }
-
-    /// 接电自动开机（0x0726 bit3）。
-    /// 注意：能验证的只有「这一位写进去了」，真实行为要断电换电才能看出来 ——
-    /// 所以这里不承诺「已生效」，只以 EC 回读为准。
-    private func applyAcAutoBoot(_ on: Bool) async {
-        UIControlPrefs.set(UIControlPrefs.K.acAutoBoot, on)
-        let r = await backend.post("/api/fan", ["ac_auto_boot": on])
-        if r["ok"] as? Bool == true {
-            if let v = r["ac_auto_boot"] as? Bool { acAutoBoot = v }
-            ToastCenter.shared.showSwitch("接电自动开机", on)
-        } else {
-            showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
-            acAutoBoot = !on
-            UIControlPrefs.set(UIControlPrefs.K.acAutoBoot, !on)
-            syncFromBackend()
-        }
-        NotificationCenter.default.post(name: .skyCCStateChanged, object: nil)
-    }
-
-    // MARK: Fn 锁真实状态（现读 EC，2026-11-17）
-
-    /// 读一次 Fn 锁真值，把开关拨到硬件状态上。
-    ///
-    /// 走 `GET /api/fnlock`（helper 每次现读 `0x074E` / `0x07A4` 两个字节，约 130 ms），
-    /// 不用 `/api/fan` 的 misc 缓存 —— 原因见 `fnLock` 属性上的注释。
-    /// 由 body 的 `.task` 每 1.2 秒调一次，页面不可见时自动停。
-    private func probeFnLock() {
-        // 刚拨过开关：给 EC 1.6 秒过渡时间，别让轮询把「过渡态」当成真值顶回去
-        guard Date().timeIntervalSince(lastFnWrite) > 1.6 else { return }
-        Task {
-            guard let r = try? await backend.getJSON("/api/fnlock") as? [String: Any],
-                  r["available"] as? Bool != false,
-                  let fn = r["fn_lock"] as? Bool else { return }
-            await MainActor.run {
-                if fn != fnLock {
-                    fnLock = fn
-                    // 记忆跟着硬件走：下次启动首帧就显示上次真实留下的状态
-                    UIControlPrefs.set(UIControlPrefs.K.fnLock, fn)
-                }
-            }
-        }
-    }
-
-    // MARK: 触控板真实状态（本进程读，2026-11-17）
-
-    /// 读一次触控板固件开关，把开关拨到真值上。
-    ///
-    /// · 只能在 app 进程调：HID open 要「输入监控」，helper 拿不到，它读到的恒是「未禁用」；
-    /// · 每次读要开一次 HID 设备（几十毫秒），所以默认 3 秒节流，页面出现 / 拨动开关后强制读；
-    /// · IOKit 调用丢到后台队列，别在主流上卡一下。
-    private func refreshTrackpad(force: Bool = false) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastPadProbe) > 3 else { return }
-        lastPadProbe = now
-        let epoch = padEpoch
-        DispatchQueue.global(qos: .utility).async {
-            let s = TrackpadLock.status()
-            DispatchQueue.main.async {
-                // 这次读如果是「用户拨开关之前」发起的，读数已经过期，直接丢掉
-                guard epoch == padEpoch else { return }
-                guard let locked = s["locked"] as? Bool else { return }
-                let enabled = !locked
-                if enabled != trackpadOn { trackpadOn = enabled }
-            }
-        }
-    }
-
-    /// 触控板开关：写触控板固件开关（Feature Report 0x07），失败回落 HID 独占，
-    /// 与双击触控板左上角手势同一条通道，需要「输入监控」授权。
-    @MainActor
-    private func applyTrackpad(_ enabled: Bool) async {
-        if !InputMonitorPermission.granted {
-            let ok = InputMonitorPermission.request()
-            if !ok {
-                InputMonitorPermission.presentGuidance()
-                trackpadOn = !enabled        // 开关拨回去，别让界面说谎
-                return
-            }
-        }
-
-        let r = await TrackpadAPI.apply(["touchpad": enabled])
-        if r["ok"] as? Bool == true {
-            // 以写入结果为准（`locked` 是这个进程写完之后的状态），
-            // 顺手把节流时间戳刷新掉，别让 3 秒内的旧探测把开关又拨回去
-            padEpoch += 1
-            lastPadProbe = Date()
-            if let locked = r["locked"] as? Bool {
-                trackpadOn = !locked
-            } else if let v = r["touchpad"] as? Bool {
-                trackpadOn = v
-            }
-            ToastCenter.shared.showSwitch("触控板", enabled)
-        } else {
-            showToast("失败：\(BackendService.string(r, "error") ?? "未知")")
-            // 硬件没认 → 开关先弹回原样，再按真实状态校正一次（别拿记忆/default 猜）
-            padEpoch += 1
-            trackpadOn = !enabled
-            refreshTrackpad(force: true)
-        }
-        NotificationCenter.default.post(name: .skyCCStateChanged, object: nil)
     }
 
     private func displaySleep() async {

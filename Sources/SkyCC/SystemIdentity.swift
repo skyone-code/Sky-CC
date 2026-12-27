@@ -20,32 +20,167 @@ import AppKit
 
 // MARK: - 真实机型显示名（hero 条 / 机器卡 / 设置页版本卡共用）
 
+/// 平台家族。识别依据是「ACPI 通道能力 + CPU/独显硬件签名」，不读 SMBIOS 的
+/// `hw.model`（黑果上被 OpenCore 仿冒），也不拿 `0x0740` 项目号当唯一 ID：
+/// QC71 的 GK7CPCS/GK5CQ7Z 和 X15 LAPKC71F 都会读出 0x08，两平台撞号。
+enum DevicePlatform: Equatable {
+    case lapqc71x          // Intel NUC 9 Extreme Laptop Kit（LAPQC71A/B/C/D）
+    case nucX15KC          // Intel NUC X15 King County（LAPKC71F/E、LAPKC51E，NVIDIA）
+    case nucX15Arc         // Intel NUC X15 Alder County（LAPAC71G/H，Arc，无 NVIDIA）
+    case nucX15Unknown     // 确认走 INOU0000 但 CPU/独显组合未匹配
+    case unknown
+}
+
+struct DeviceIdentity {
+    let platform: DevicePlatform
+    let modelCode: String?
+    let transport: ECTransport   // kext 实例的 SkyCCTransport（INOU / WMI / ?）
+
+    var isNucX15: Bool {
+        switch platform {
+        case .nucX15KC, .nucX15Arc, .nucX15Unknown: return true
+        default: return false
+        }
+    }
+
+    /// 名称与 Intel ARK 的 "Intel® NUC ... Laptop Kit - <SKU>" 对齐。
+    var displayName: String {
+        switch platform {
+        case .lapqc71x:
+            let base = "Intel® NUC 9 Extreme Laptop Kit"
+            return "\(base) - \(modelCode ?? "LAPQC71x")"
+        case .nucX15KC, .nucX15Arc:
+            let base = "Intel® NUC X15 Laptop Kit"
+            return modelCode.map { "\(base) - \($0)" } ?? base
+        case .nucX15Unknown:
+            return "Intel® NUC X15 Laptop Kit"
+        case .unknown:
+            return ""
+        }
+    }
+}
+
 enum RealModel {
-    /// 真实机型优先（2026-11-18 用户要求）：
-    /// SkyCCEC.kext 只匹配 ACPI PNP0C14（LAPQC71x 家族的 EC/WMI 平台），驱动实例
-    /// 存在即说明这台机器是 Intel NUC 9 Extreme Laptop Kit——SMBIOS 的 hw.model
-    /// 在黑果上是仿冒的（会假报 MacBook Pro），不可信。
-    /// 检测不到 EC 平台（其他机器）再回退到 SMBIOS 市场名。
-    /// 全称按 Intel ARK 官方命名：「Intel® NUC 9 Extreme Laptop Kit - LAPQC71D」。
+    /// 真实机型优先：
+    ///   · `SkyCCTransport == "INOU"` → NUC X15（INOU0000 + ECRR/ECRW）；
+    ///   · `WMI` / 旧 `TongfangFanDriver` → 先按 CPU+独显排除 X15，再按 QC71。
+    /// 检测不到 EC 平台（没装 kext、其他机器）再回退到 SMBIOS 市场名。
     /// @MainActor：BackendService.string 等取值助手是 MainActor 隔离的，
     /// 调用点全部在视图层（hero 条 / 机器卡 / 设置页版本卡），跟着隔离即可。
     @MainActor
-    static func displayName(overview: [String: Any]) -> String {
-        if FanControl.kextLoaded() {
-            let base = "Intel® NUC 9 Extreme Laptop Kit"
-            // 子型号：四个型号 CPU 一致，只能看出厂独显（A=1660Ti B=2070MQ C=2060 D=2070SMQ）
-            let dgpu = (BackendService.array(overview, "gpus") as? [[String: Any]] ?? [])
-                .first { (BackendService.string($0, "bus") ?? "") == "PCIe" } ?? [:]
-            let name = BackendService.string(dgpu, "name") ?? ""
-            let devID = BackendService.dict(dgpu, "detail")
-                .flatMap { BackendService.string($0, "Device ID") } ?? ""
-            if let letter = Lapqc71Variant.letter(dgpuName: name, dgpuDeviceID: devID) {
-                return "\(base) - LAPQC71\(letter)"
+    static func identity(overview: [String: Any]) -> DeviceIdentity {
+        let transport = FanControl.ecTransport()
+        let cpu = BackendService.string(BackendService.dict(overview, "cpu"), "brand") ?? ""
+        let gpus = BackendService.array(overview, "gpus") as? [[String: Any]] ?? []
+
+        // 1) X15 的主判据：kext 走 INOU0000（即便同时存在 WMI，也优先选中 INOU）。
+        if transport == .inou {
+            if let v = NucX15Variant.match(cpu: cpu, gpus: gpus) {
+                return DeviceIdentity(platform: v.platform, modelCode: v.rawValue, transport: transport)
             }
-            return "\(base) - LAPQC71x"
+            let c = cpu.lowercased()
+            if c.contains("11800h") || c.contains("11400h") {
+                return DeviceIdentity(platform: .nucX15KC, modelCode: "LAPKC71x", transport: transport)
+            }
+            if c.contains("12700h") {
+                return DeviceIdentity(platform: .nucX15Arc, modelCode: "LAPAC71x", transport: transport)
+            }
+            return DeviceIdentity(platform: .nucX15Unknown, modelCode: nil, transport: transport)
         }
+
+        // 2) WMI 通道：如果 CPU+独显明确是 X15 也认 X15（防止 INOU 实例缺失时误判 QC71），
+        //    否则按现有 QC71 逻辑识别 A/B/C/D。
+        if transport == .wmi {
+            if let v = NucX15Variant.match(cpu: cpu, gpus: gpus) {
+                return DeviceIdentity(platform: v.platform, modelCode: v.rawValue, transport: transport)
+            }
+            let dgpu = gpus.first { ($0["bus"] as? String ?? "") == "PCIe" } ?? [:]
+            let name = dgpu["name"] as? String ?? ""
+            let detail = dgpu["detail"] as? [String: Any] ?? [:]
+            let devID = detail["Device ID"] as? String ?? ""
+            let code = Lapqc71Variant.letter(dgpuName: name, dgpuDeviceID: devID)
+                .map { "LAPQC71\($0)" } ?? "LAPQC71x"
+            return DeviceIdentity(platform: .lapqc71x, modelCode: code, transport: transport)
+        }
+
+        // 3) 兼容没有 SkyCCTransport 属性的旧 kext（kextLoaded 为真但没有 INOU）。
+        if FanControl.kextLoaded() {
+            let dgpu = gpus.first { ($0["bus"] as? String ?? "") == "PCIe" } ?? [:]
+            let name = dgpu["name"] as? String ?? ""
+            let detail = dgpu["detail"] as? [String: Any] ?? [:]
+            let devID = detail["Device ID"] as? String ?? ""
+            let code = Lapqc71Variant.letter(dgpuName: name, dgpuDeviceID: devID)
+                .map { "LAPQC71\($0)" } ?? "LAPQC71x"
+            return DeviceIdentity(platform: .lapqc71x, modelCode: code, transport: transport)
+        }
+
+        return DeviceIdentity(platform: .unknown, modelCode: nil, transport: transport)
+    }
+
+    @MainActor
+    static func displayName(overview: [String: Any]) -> String {
+        let id = identity(overview: overview)
+        if id.platform != .unknown { return id.displayName }
         let model = BackendService.string(overview, "model") ?? "未知机型"
         return MacModelInfo.marketingName(model) ?? model
+    }
+}
+
+// MARK: - NUC X15 子型号识别
+
+/// NUC X15 没有统一 CPU：King County（LAPKC71E/F、LAPKC51E）与 Alder County
+/// （LAPAC71G/H）的 EC 能力也不同，所以用「CPU 型号 + 独显」判定 SKU：
+///   LAPKC71F = i7-11800H + RTX 3070 Laptop（10DE:24DD / 249D）
+///   LAPKC71E = i7-11800H + RTX 3060 Laptop（10DE:2520 / 2560）
+///   LAPKC51E = i5-11400H + RTX 3060 Laptop（同上）
+///   LAPAC71H = i7-12700H + Arc A730M（8086:5691，无 NVIDIA）
+///   LAPAC71G = i7-12700H + Arc A550M（8086:5692，无 NVIDIA）
+/// CPU 用 `machdep.cpu.brand_string`，显卡用 IORegistry 的 name/device-id；
+/// 两者都不受 OpenCore SMBIOS 仿冒影响。GPU 卡名优先，device-id 兜底。
+private enum NucX15Variant: String {
+    case lapkc71f = "LAPKC71F"
+    case lapkc71e = "LAPKC71E"
+    case lapkc51e = "LAPKC51E"
+    case lapac71h = "LAPAC71H"
+    case lapac71g = "LAPAC71G"
+
+    var platform: DevicePlatform {
+        switch self {
+        case .lapkc71f, .lapkc71e, .lapkc51e: return .nucX15KC
+        case .lapac71h, .lapac71g: return .nucX15Arc
+        }
+    }
+
+    static func match(cpu: String, gpus: [[String: Any]]) -> NucX15Variant? {
+        let c = cpu.lowercased()
+        let is11800H = c.contains("11800h")
+        let is11400H = c.contains("11400h")
+        let is12700H = c.contains("12700h")
+        guard is11800H || is11400H || is12700H else { return nil }
+
+        for g in gpus {
+            let name = (g["name"] as? String ?? "").lowercased()
+            let detail = g["detail"] as? [String: Any] ?? [:]
+            let id = (detail["Device ID"] as? String ?? "").lowercased()
+            let vendor = (g["vendor"] as? String ?? "").lowercased()
+
+            let isNvidia = vendor.contains("nvidia")
+                || ["0x24dd", "0x249d", "0x2520", "0x2560"].contains(id)
+            if isNvidia {
+                let is3070 = name.contains("3070") || id == "0x24dd" || id == "0x249d"
+                let is3060 = name.contains("3060") || id == "0x2520" || id == "0x2560"
+                if is11800H && is3070 { return .lapkc71f }
+                if is11800H && is3060 { return .lapkc71e }
+                if is11400H && is3060 { return .lapkc51e }
+            }
+
+            let isIntel = vendor.contains("intel") || ["0x5691", "0x5692"].contains(id)
+            if isIntel && is12700H {
+                if name.contains("a730m") || id == "0x5691" { return .lapac71h }
+                if name.contains("a550m") || id == "0x5692" { return .lapac71g }
+            }
+        }
+        return nil
     }
 }
 
@@ -468,6 +603,29 @@ struct SystemIdentitySection: View {
     // MARK: - 一次性探测（序列号 / 内存条）
 
     private func probe() async {
+#if SKYCC_UI_PREVIEW
+        switch UIPreview.variant {
+        case .qc71:
+            serial = "C02QC71PREVIEW"
+            dimms = [
+                ["size": "8 GB", "speed": "2667 MHz", "type": "DDR4", "slot": "BANK 0/ChannelA-DIMM0"],
+                ["size": "8 GB", "speed": "2667 MHz", "type": "DDR4", "slot": "BANK 2/ChannelB-DIMM0"],
+            ]
+        case .x15KC:
+            serial = "C02KC71PREVIEW"
+            dimms = [
+                ["size": "16 GB", "speed": "3200 MHz", "type": "DDR4", "slot": "BANK 0/ChannelA-DIMM0"],
+                ["size": "16 GB", "speed": "3200 MHz", "type": "DDR4", "slot": "BANK 2/ChannelB-DIMM0"],
+            ]
+        case .x15Arc:
+            serial = "C02AC71PREVIEW"
+            dimms = [
+                ["size": "8 GB", "speed": "3200 MHz", "type": "DDR4", "slot": "BANK 0/ChannelA-DIMM0"],
+                ["size": "8 GB", "speed": "3200 MHz", "type": "DDR4", "slot": "BANK 2/ChannelB-DIMM0"],
+            ]
+        }
+        return
+#else
         let info = await Task.detached(priority: .utility) { () -> [String: Any] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
@@ -500,6 +658,7 @@ struct SystemIdentitySection: View {
             }
             dimms = items
         }
+#endif
     }
 
     // MARK: 小工具
@@ -527,10 +686,7 @@ struct BootArgsCard: View {
 
     var body: some View {
         Card(title: "系统与启动参数", icon: "terminal.fill", tint: Theme.cyan,
-             contentPadding: 12, trailing: {
-            Chip(text: bootArgs.isEmpty ? "无启动参数" : "已设置",
-                 color: bootArgs.isEmpty ? Theme.dim2 : Theme.cyan)
-        }) {
+             contentPadding: 12) {
             let os = BackendService.dict(store.overview, "os")
             VStack(alignment: .leading, spacing: 12) {
                 let fields: [(String, String, String, Color)] = [
@@ -564,48 +720,8 @@ struct BootArgsCard: View {
                         .skyMSInnerPanel(radius: Tile.radius)
                     }
                 }
-                // BOOT ARGS 固定槽位（2026-11-18 用户要求）：没设置也占位显示「（未设置）」；
-                // 有值时固定 44pt 高，超出部分出滚动条，卡片不随内容无限拉高。
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "terminal.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Theme.cyan)
-                        Text("BOOT ARGS")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.dim2)
-                            .tracking(0.9)
-                        Spacer(minLength: 0)
-                        Chip(text: bootArgs.isEmpty ? "空" : "\(bootArgs.split(separator: " ").count) 项",
-                             color: bootArgs.isEmpty ? Theme.dim2 : Theme.cyan)
-                    }
-                    if bootArgs.isEmpty {
-                        Text("（未设置）")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(Theme.dim2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(height: 44, alignment: .topLeading)
-                    } else {
-                        ScrollView(.vertical) {
-                            Text(bootArgs)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(Theme.dim)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(height: 44)
-                    }
-                }
-                .padding(8)
-                .skyMSInnerPanel(radius: Tile.radius)
             }
         }
-    }
-
-    private var bootArgs: String {
-        let s = BackendService.string(BackendService.dict(store.overview, "os"), "boot_args") ?? ""
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -653,4 +769,145 @@ enum MacModelInfo {
         "Macmini7,1":     ("Mac mini", "2014"),
     ]
     static func marketingName(_ model: String) -> String? { table[model]?.name }
+}
+
+// MARK: - 平台能力 / X15 机型分流
+
+/// 供 UI 做机型门控的轻量判断：
+///   · X15 Arc（LAPAC）：没有 NVIDIA 独显，NVIDIA 驱动/设置/显卡路由/CUDA 组件隐藏；
+///   · X15 KC（LAPKC）：NVIDIA 驱动通用，保留 NVIDIA 功能；CUDA 组件目前只适配 20 系，
+///     30 系按只读置灰展示；
+///   · QC71（LAPQC71x）：原有逻辑不变。
+enum PlatformSupport {
+    static var isX15: Bool { FanControl.ecTransport() == .inou }
+    static var isX15NvidiaKC: Bool { isX15 && X15EC.isNvidiaKC }
+    static var isX15Arc: Bool { isX15 && !X15EC.isNvidiaKC }
+
+    /// 当前机型的 NVIDIA 独显名称（取自本机 PCI 枚举，不写死型号）。
+    static var nvidiaGPUName: String? {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.nvidiaGPUName
+#else
+        for g in NativeSystem.gpuInfo() {
+            let vendor = (g["vendor"] as? String) ?? ""
+            let detail = (g["detail"] as? [String: String]) ?? [:]
+            let isNvidia = vendor.contains("NVIDIA")
+                || (detail["Vendor"] ?? "").contains("NVIDIA")
+                || vendor.lowercased().contains("10de")
+            if isNvidia {
+                let name = (g["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { return name }
+            }
+        }
+        return nil
+#endif
+    }
+
+    /// 设备树里是否有 NVIDIA 显卡（按 PCI vendor-id / class-code，绝不按 model / 名称）。
+    static var hasNvidiaGPU: Bool {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.nvidiaGPUName != nil
+#else
+        return NativeSystem.hasNvidiaHardware()
+#endif
+    }
+
+    /// X15 KC 的 RTX 30 系列（3060 / 3070）。当前 CUDA sm75 组件只适配 20 系。
+    static var isNvidia30Series: Bool {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.isNvidia30Series
+#else
+        let name = (nvidiaGPUName ?? "").lowercased()
+        if name.contains("rtx 30") || name.contains("3070") || name.contains("3060") {
+            return true
+        }
+        for g in NativeSystem.gpuInfo() {
+            let detail = (g["detail"] as? [String: String]) ?? [:]
+            let id = (detail["Device ID"] ?? "").lowercased()
+            if ["0x24dd", "0x249d", "0x2520", "0x2560"].contains(id) { return true }
+        }
+        return false
+#endif
+    }
+}
+
+// MARK: - NVIDIA 功能门控（体检 / NVIDIA 设置 / 驱动组件）
+
+/// NVIDIA 功能可用状态：
+///   · ready：设备树有 N 卡，且已装自家驱动组件 3.4.8 及以上版本；
+///   · driverUnsupported：设备树有 N 卡，但驱动未装、不是自家组件或低于 3.4.8；
+///   · noHardware：设备树里根本没有 NVIDIA 显示设备。
+enum NvidiaGateState: Equatable {
+    case ready
+    case driverUnsupported(installed: String?)
+    case noHardware
+
+    var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    var isNoHardware: Bool {
+        if case .noHardware = self { return true }
+        return false
+    }
+
+    var title: String {
+        switch self {
+        case .ready: return ""
+        case .driverUnsupported: return "需要 NVIDIA 驱动 \(NvidiaGate.minimumDriverVersion) 或以上版本"
+        case .noHardware: return "未在设备树里找到Nvidia显卡"
+        }
+    }
+
+    var detail: String? {
+        switch self {
+        case .ready:
+            return nil
+        case .driverUnsupported(let installed):
+            if let installed, !installed.isEmpty {
+                return "当前驱动 \(installed)，请前往驱动组件安装 \(NvidiaGate.minimumDriverVersion) 或以上版本后重启。"
+            }
+            return "未检测到 Sky CC 驱动组件里的 NVIDIA 驱动，请前往驱动组件安装 \(NvidiaGate.minimumDriverVersion) 或以上版本后重启。"
+        case .noHardware:
+            return nil
+        }
+    }
+
+    var statusText: String {
+        switch self {
+        case .ready: return ""
+        case .driverUnsupported(let installed):
+            return installed == nil ? "未安装驱动" : "驱动版本不足"
+        case .noHardware: return "未找到 NVIDIA 显卡"
+        }
+    }
+
+    var canOpenDrivers: Bool {
+        if case .driverUnsupported = self { return true }
+        return false
+    }
+}
+
+enum NvidiaGate {
+    static let minimumDriverVersion = "3.4.8"
+
+    static func state() -> NvidiaGateState {
+#if SKYCC_UI_PREVIEW
+        if UIPreview.isActive {
+            guard UIPreview.nvidiaGPUName != nil else { return .noHardware }
+            let v = UIPreview.nvidiaDriverVersion
+            if let v, NvidiaUpdate.isVersionAtLeast(v, minimum: minimumDriverVersion) {
+                return .ready
+            }
+            return .driverUnsupported(installed: v)
+        }
+#endif
+        guard PlatformSupport.hasNvidiaGPU else { return .noHardware }
+        let v = NvidiaUpdate.installedVersion()
+        if let v, NvidiaUpdate.isVersionAtLeast(v, minimum: minimumDriverVersion) {
+            return .ready
+        }
+        return .driverUnsupported(installed: v)
+    }
 }

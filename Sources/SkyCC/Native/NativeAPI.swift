@@ -126,6 +126,7 @@ enum NativeAPI {
         case "/api/disks":      return NativeSystem.disks()
         case "/api/processes":  return NativeSystem.processes()
         case "/api/rgb":        return rgbState()
+        case "/api/x15kbd":     return FanControl.shared.x15KeyboardStatus()
         case "/api/fan":        return fanState()
         // 「AP 心跳」开关（灯效页，2026-11-13）：0x741 bit0 的真实状态。
         // 单独开一个端点而不是塞进 /api/fan —— 后者一次要读 17 个寄存器（≈1.1s），
@@ -156,7 +157,7 @@ enum NativeAPI {
         case "/api/snapshot":   return allPayload(slim: true)
         // GPU 路由开关状态（是否注入 gpu-router.dylib + 例外名单 + dylib 就位情况）
         case "/api/gpu":        return NativeGPU.state()
-        // NVIDIA 驱动功能开关：实时显示 / 色彩 / TGP / 启动配置 / HEVC 4:4:4（只读状态）
+        // NVIDIA 驱动功能开关：实时显示 / 色彩 / TGP / 启动配置 / HEVC 4:4:4 / 3D 覆盖 / Vulkan（只读状态）
         case "/api/driver":     return NativeDriverFeatures.state()
         // 触控板开关的真实状态（2026-11-17）：
         // 必须由**调用的进程自己读** —— HID open 需要「输入监控」授权，
@@ -235,6 +236,7 @@ enum NativeAPI {
         case "/api/fan":                  return doFan(params)
         case "/api/lightbar":             return doLightbar(params)
         case "/api/rgb":                  return doRGB(params)
+        case "/api/x15kbd":               return FanControl.shared.x15KeyboardApply(params)
         case "/api/rgb/apply":
             // 用户点「开」：先落总开关状态（enabled=true），再把存档灯效覆盖回去
             _ = RGBProfile.setEnabled(true)
@@ -534,7 +536,12 @@ enum NativeAPI {
                 ecOn = nil
             }
             if let on = ecOn {
-                result["ec_bit6"] = FanControl.shared.setKeyboardBacklightState(on)?.ok ?? false
+                if FanControl.ecTransport() == .inou && X15EC.isNvidiaKC {
+                    // X15 KC：键盘灯由 ITE HID 自己管，不碰 X15 上语义未知的 0x07C4。
+                    result["ec_bit6"] = NSNull()
+                } else {
+                    result["ec_bit6"] = FanControl.shared.setKeyboardBacklightState(on)?.ok ?? false
+                }
             }
         }
 
@@ -801,6 +808,20 @@ enum NativeAPI {
     /// - `fresh == true`：重读实时组（2 读）+ 模式组（4 读）+ 开关组（7 读）。
     ///   `renewLease == true` 才续转速采样租约；「控制 / 实验性」页进页读一次设置
     ///   用 `renewLease: false` —— 只读一次当前设置，不拉起 10 秒转速采样。
+    /// X15 硬件曲线表的快照（形状与 FanCurveController.snapshot 对齐）。
+    private static func x15CurveSnapshot(active: Bool) -> [String: Any] {
+        let cfg = FanCurveStore.load() ?? FanCurveConfig.default
+        return [
+            "active": active,
+            "x15_table": true,
+            "source": cfg.source,
+            "failsafe_temp": cfg.failsafeTemp,
+            "current_temp": TempSources.cpuCelsius(),
+            "current_level": 0,
+            "points": cfg.points.map { ["temp": $0.temp, "level": $0.level] },
+        ]
+    }
+
     static func fanState(fresh: Bool = false, renewLease: Bool = false) -> [String: Any] {
         let loaded = FanControl.kextLoaded()
         let st = FanStateStore.load() ?? ["mode": "normal", "level": 0]
@@ -832,7 +853,13 @@ enum NativeAPI {
             merged.merge(mode) { _, b in b }
             out["live"] = merged
             // 界面以 EC 里的真实状态为准，保存的设置只用于「重启后自动恢复」
-            out["actual"] = mode["actual"] ?? (st["mode"] as? String ?? "normal")
+            let savedModeForActual = st["mode"] as? String ?? "normal"
+            let tableActive = (mode["x15_fan_table_active"] as? Bool) ?? false
+            if FanControl.ecTransport() == .inou && savedModeForActual == "curve" && tableActive {
+                out["actual"] = "curve"
+            } else {
+                out["actual"] = mode["actual"] ?? savedModeForActual
+            }
             out["actual_level"] = mode["actual_level"] ?? (st["level"] as? Int ?? 0)
             out["modeindex"] = mode["modeindex"] ?? NSNull()
             // 2.7.10：散热档 / 功耗档分别给出（0x7AB 高低半字节）。
@@ -854,7 +881,11 @@ enum NativeAPI {
                 }
                 out["misc"] = (fanCache.get("misc", 86_400) as? [String: Any]) ?? cachedMisc()
             }
-            out["curve"] = FanCurveController.shared.snapshot()
+            if FanControl.ecTransport() == .inou {
+                out["curve"] = x15CurveSnapshot(active: tableActive)
+            } else {
+                out["curve"] = FanCurveController.shared.snapshot()
+            }
         } else {
             // kext 没加载也要给温度：温度一律来自 SMC / NVAccel，本来就不经过 EC，
             // 没有理由跟着风扇驱动一起缺失。否则菜单栏 CPU 图标和「监测」页的
@@ -904,7 +935,11 @@ enum NativeAPI {
             // 0x7AB → 0x7B{n} 收尾）。只写 0x7AB 会让散热档不跟、曲线索引槽停在旧值。
             let curveWasActive = FanCurveController.shared.active
             FanCurveController.shared.stop()
-            _ = fc.setMode("normal")
+            // X15 的「系统功耗设置」只改 PL / GPU TGP / GPU D-State；不调用
+            // setMode("normal")，否则会顺带清散热档表/关掉基准模式，破坏两组独立性。
+            if FanControl.ecTransport() != .inou {
+                _ = fc.setMode("normal")
+            }
             let power = code >> 4
             let thermalArg = params["thermal_level"] as? Int ?? 0
             let r = fc.applyPowerPreset(power, thermalLevel: thermalArg)
@@ -913,6 +948,23 @@ enum NativeAPI {
                         "benchmark": true]
             }
             if r?.ok == true { FanStateStore.save("normal", 0) }
+            if FanControl.ecTransport() == .inou {
+                let m = fc.modeStatus()
+                var out: [String: Any] = ["ok": r?.ok ?? false, "reply": r?.dict ?? NSNull(),
+                                          "modeindex": m["modeindex"] ?? 0,
+                                          "thermal_level": m["thermal_level"] ?? 0,
+                                          "power_level": m["power_level"] ?? 0,
+                                          "fan_ctrl": m["fan_ctrl"] ?? 0,
+                                          "x15_profile": m["x15_profile"] ?? "",
+                                          "x15_gpu_power": m["x15_gpu_power"] ?? 0,
+                                          "x15_cpu_pl1": m["x15_cpu_pl1"] ?? 0,
+                                          "x15_cpu_pl2": m["x15_cpu_pl2"] ?? 0,
+                                          "curve_stopped": curveWasActive]
+                if r?.ok != true {
+                    out["error"] = "X15 档位写入未落地（\(r?.steps ?? "无返回")）"
+                }
+                return out
+            }
             let cur = (fc.ecRead(EC.fanModeIndex)?.result ?? 0) & 0xFF
             let ctrl3 = (fc.ecRead(EC.ctrl3)?.result ?? 0) & 0xFF
             let fanCtrl = (fc.ecRead(EC.fanCtrl)?.result ?? 0) & 0xFF
@@ -947,6 +999,20 @@ enum NativeAPI {
                         "benchmark": true]
             }
             if r?.ok == true { FanStateStore.save("normal", 0) }
+            if FanControl.ecTransport() == .inou {
+                let m = fc.modeStatus()
+                var out: [String: Any] = ["ok": r?.ok ?? false, "reply": r?.dict ?? NSNull(),
+                                          "modeindex": m["modeindex"] ?? 0,
+                                          "thermal_level": m["thermal_level"] ?? 0,
+                                          "power_level": m["power_level"] ?? 0,
+                                          "fan_ctrl": m["fan_ctrl"] ?? 0,
+                                          "x15_profile": m["x15_profile"] ?? "",
+                                          "curve_stopped": curveWasActive]
+                if r?.ok != true {
+                    out["error"] = "X15 档位写入未落地（\(r?.steps ?? "无返回")）"
+                }
+                return out
+            }
             let cur = (fc.ecRead(EC.fanModeIndex)?.result ?? 0) & 0xFF
             var out: [String: Any] = ["ok": r?.ok ?? false, "reply": r?.dict ?? NSNull(),
                                       "thermal_level": cur & 0x0F, "power_level": (cur >> 4) & 0x0F,
@@ -1077,8 +1143,24 @@ enum NativeAPI {
                 }
                 if pts.count >= 2 { cfg.points = pts.sorted { $0.temp < $1.temp } }
             }
-            FanCurveController.shared.config = cfg
             FanCurveStore.save(cfg)
+            if FanControl.ecTransport() == .inou {
+                // X15：曲线写入 EC 硬件表，由 EC 自己闭环；不启动软件控制环。
+                FanCurveController.shared.stop()
+                FanCurveController.shared.config = cfg
+                let r = FanControl.shared.setX15FanCurve(cfg)
+                if r?.ok != true {
+                    let msg = (r?.status == -2)
+                        ? "基准模式进行中，请先关闭 Benchmark 再应用风扇曲线"
+                        : "X15 风扇曲线表写入失败（\(r?.steps ?? "无返回")）"
+                    return ["ok": false, "error": msg, "reply": r?.dict ?? NSNull()]
+                }
+                FanStateStore.save("curve", 0)
+                return ["ok": true, "mode": "curve", "x15_table": true,
+                        "reply": r?.dict ?? NSNull(),
+                        "curve": x15CurveSnapshot(active: true)]
+            }
+            FanCurveController.shared.config = cfg
             FanCurveController.shared.start()
             FanStateStore.save("curve", 0)
             return ["ok": true, "mode": "curve", "curve": FanCurveController.shared.snapshot()]
@@ -1124,6 +1206,10 @@ enum NativeAPI {
             return ["available": false, "reason": "kext",
                     "note": "SkyCCEC.kext 未加载，EC 不可达"]
         }
+        if FanControl.ecTransport() == .inou && !X15EC.isNvidiaKC {
+            return ["available": false, "reason": "unsupported",
+                    "note": "NUC X15 Arc（LAPAC71G/H）没有海岸灯，官方控制台也不显示灯条页"]
+        }
         if let st = FanControl.shared.lightbarStatus() {
             var out = st
             out["available"] = true
@@ -1145,6 +1231,9 @@ enum NativeAPI {
     static func doLightbar(_ params: [String: Any]) -> [String: Any] {
         guard FanControl.kextLoaded() else {
             return ["ok": false, "error": "SkyCCEC.kext 未加载"]
+        }
+        if FanControl.ecTransport() == .inou && !X15EC.isNvidiaKC {
+            return ["ok": false, "error": "NUC X15 Arc（LAPAC71G/H）没有海岸灯"]
         }
         // 2.7.6：hex 变成可选。切「轮换 / 关闭」时不再把颜色写成 000000，
         // 这样用户上次挑的固定色会被保留，来回切不会丢。
@@ -1226,9 +1315,17 @@ enum NativeAPI {
         } else if r["reason"] as? String != "no-saved-state" && FanControl.kextLoaded() {
             print("散热模式恢复失败: \(r)")
         }
+        // QC71：开机按当前 EC GPU D-State 初始化 NVRM 的 P-State 上限策略
+        // （sysctl 重启后从 0 开始，不能等用户再切一次功耗档才生效）。
+        if FanControl.kextLoaded() {
+            _ = FanControl.shared.syncNVGpuModeFromEC()
+        }
         // 2.8.15：启动时**读一次** EC（模式组 + 系统开关组 + 充电阈值），填进缓存。
         // 3.0.2.1：这一步只供界面「读一眼」用 —— UIControlPrefs.adoptHardwareIfNeeded
         // 拿它把 EC 真值抄进软件记忆，**不再往 EC 写任何东西**。只读这一次，之后不轮询。
+        if FanControl.kextLoaded() {
+            FanControl.shared.x15KeyboardRestoreOnStartup()
+        }
         primeCache()
         // 海岸灯 AP exist（移植文档 §3.4「启动初始化」第一步）：0x748 bit0 置 1。
         // 已在位就零写入，不碰灯带其它位。

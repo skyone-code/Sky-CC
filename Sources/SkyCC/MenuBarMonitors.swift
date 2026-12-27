@@ -1162,6 +1162,32 @@ private struct MenuBarStyleMinimal: View {
     }
 }
 
+/// 样式选择弹窗里的实时小预览：直接复用菜单栏实际样式组件，
+/// 保证弹窗里看到的底条 / 竖条 / 填充 / 胶囊 / 阈值和菜单栏渲染一致。
+struct MenuBarStylePreview: View {
+    let style: MenuBarSegmentStyle
+    let tint: Color
+
+    var body: some View {
+        Group {
+            switch style {
+            case .bar:
+                MenuBarStyleBar(label: "CPU", value: "32%", tint: tint,
+                                valueIcon: nil, progress: 0.32)
+            case .leftBar:
+                MenuBarStyleLeftBar(label: "CPU", value: "32%", tint: tint, valueIcon: nil)
+            case .fill:
+                MenuBarStyleFill(label: "CPU", value: "32%", tint: tint, progress: 0.32)
+            case .chip:
+                MenuBarStyleChip(label: "CPU", value: "32%", tint: tint)
+            case .minimal:
+                MenuBarStyleMinimal(label: "CPU", value: "32%", valueIcon: nil, level: 0)
+            }
+        }
+        .fixedSize()
+    }
+}
+
 /// 原版 Stats Mini 风格段（MiniStatusItemView 同款）：上行 7pt light 标签、
 /// 下行 12pt regular 数值，均左对齐，无图标。
 /// 2026-11-16 用户要求：宽度**自适应**——31pt 只是下限（短值保持原版列宽，

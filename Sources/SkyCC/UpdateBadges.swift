@@ -104,11 +104,13 @@ final class UpdateBadgeCenter: ObservableObject {
         let failures = FailureFlag()
         let group = DispatchGroup()
 
-        group.enter()
-        NvidiaUpdate.fetchLatest { result in
-            if case .failure = result { failures.mark() }
-            DispatchQueue.main.async { self.refreshNvidia() }
-            group.leave()
+        if !PlatformSupport.isX15Arc {
+            group.enter()
+            NvidiaUpdate.fetchLatest { result in
+                if case .failure = result { failures.mark() }
+                DispatchQueue.main.async { self.refreshNvidia() }
+                group.leave()
+            }
         }
         group.enter()
         NetworkUpdate.fetchLatest { result in
@@ -119,13 +121,16 @@ final class UpdateBadgeCenter: ObservableObject {
             // 缓存 1 分钟过期：同 tag 补拉的详情到了，徽标状态跟着刷新
             DispatchQueue.main.async { self.refreshNetwork() }
         }
-        // 三个组件各自独立 release（2026-12-13）：各查各的，任一有更新都亮「驱动组件」徽标
-        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch] {
-            group.enter()
-            ComponentReleaseStore.fetchLatest(spec) { result in
-                if case .failure = result { failures.mark() }
-                DispatchQueue.main.async { self.refreshComponents() }
-                group.leave()
+        // 四个组件各自独立 release：各查各的，任一有更新都亮「驱动组件」徽标
+        // X15 Arc 无 NVIDIA 独显、X15 KC 30 系组件目前置灰，都不再检查组件更新。
+        if !PlatformSupport.isX15Arc && !PlatformSupport.isNvidia30Series {
+            for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton] {
+                group.enter()
+                ComponentReleaseStore.fetchLatest(spec) { result in
+                    if case .failure = result { failures.mark() }
+                    DispatchQueue.main.async { self.refreshComponents() }
+                    group.leave()
+                }
             }
         }
         // 直接强引用 self：本中心是单例，闭包又是一次性的，不存在循环引用
@@ -138,6 +143,10 @@ final class UpdateBadgeCenter: ObservableObject {
 
     /// NVIDIA：available 才亮；notInstalled / unknown（没查过）不亮
     func refreshNvidia() {
+        if PlatformSupport.isX15Arc {
+            nvidiaHasUpdate = false
+            return
+        }
         nvidiaHasUpdate = NvidiaUpdate.stateFromCache().hasUpdate
     }
 
@@ -155,10 +164,14 @@ final class UpdateBadgeCenter: ObservableObject {
         }
     }
 
-    /// 组件（Hackintosh-cuda-userland / llama / pytorch）：任一组件 available 才亮；
+    /// 组件（Hackintosh-cuda-userland / llama / Cuda-torch / Cuda-triton）：任一组件 available 才亮；
     /// 没装 / 没查过不亮（口径与网卡一致：不是最新版本才提示）
     func refreshComponents() {
-        let specs = [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch]
+        if PlatformSupport.isX15Arc || PlatformSupport.isNvidia30Series {
+            componentsHaveUpdate = false
+            return
+        }
+        let specs = [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton]
         componentsHaveUpdate = specs.contains { ComponentUpdate.stateFromCache($0).hasUpdate }
     }
 

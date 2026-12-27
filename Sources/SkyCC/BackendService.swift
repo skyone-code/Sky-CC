@@ -18,6 +18,14 @@ final class BackendService: ObservableObject {
     /// 不点开界面、helper 连接与菜单栏实时数据都不激活。
     static let shared = BackendService()
 
+#if SKYCC_UI_PREVIEW
+    init() {
+        helperOnline = true
+        kextLoaded = true
+        helperVersion = "preview"
+        helperPid = Int(ProcessInfo.processInfo.processIdentifier)
+    }
+#endif
 
     // MARK: - 发布状态
     @Published var helperOnline = false       // 后台 helper 是否在线（UI 真正依赖这个）
@@ -48,6 +56,11 @@ final class BackendService: ObservableObject {
     /// 2026-10-25：闸门**提前**到 `applicationWillFinishLaunching`（那一处才是
     /// 「窗口画出来之前」），这里保留一次是为了覆盖 `start()` 被多路调用的场景。
     func start() async {
+#if SKYCC_UI_PREVIEW
+        helperOnline = true
+        kextLoaded = true
+        return
+#endif
         diag("start() 被调用（纯 XPC 客户端，无 HTTP）")
         InstanceLock.claimOrHandOff()
         terminateIfDuplicateInstance()
@@ -163,6 +176,11 @@ final class BackendService: ObservableObject {
     /// 兜底：XPC 没送到（helper 已经崩了/不在线）时直接 bootout 掉 launchd job。
     /// 注意不能用 kill —— 进程死了 KeepAlive 照样拉起，必须摘 job。
     func shutdownAll() async {
+#if SKYCC_UI_PREVIEW
+        kextWatch?.cancel(); kextWatch = nil
+        HelperClient.shared.reset()
+        return
+#endif
         // 先掐掉 kext 看门狗：它每 2~20 秒会 ping 一次 helper，万一在退出途中
         // 抢先把 XPC 又连上去，launchd 就会把刚退出的 helper 重新按需拉起 ——
         // 那就前功尽弃了。
@@ -193,6 +211,11 @@ final class BackendService: ObservableObject {
     // （helper 是 EC 的唯一持有者，它说加载了就是加载了）；再加一个低频看门狗，
     // 状态一变界面自己跟上，装完 kext 不需要重启 app。
     func checkKext() async {
+#if SKYCC_UI_PREVIEW
+        kextLoaded = true
+        helperOnline = true
+        return
+#endif
         let local = FanControl.kextLoaded()
         let remote = await helperReportsKext()
         let loaded = local || remote
@@ -217,6 +240,9 @@ final class BackendService: ObservableObject {
     private var kextWatch: Task<Void, Never>?
 
     func startKextWatch() {
+#if SKYCC_UI_PREVIEW
+        return
+#endif
         guard kextWatch == nil else { return }
         kextWatch = Task { [weak self] in
             while !Task.isCancelled {
@@ -321,6 +347,9 @@ final class BackendService: ObservableObject {
 
     /// GET（任意结构：字典或数组）
     func getJSON(_ path: String) async throws -> Any {
+#if SKYCC_UI_PREVIEW
+        if let v = UIPreviewStore.shared.get(path) { return v }
+#endif
         if let v = await HelperClient.shared.get(path) { return v }
         throw URLError(.cannotConnectToHost,
                        userInfo: [NSLocalizedDescriptionKey: HelperClient.shared.lastError ?? "helper 无响应"])
@@ -328,6 +357,9 @@ final class BackendService: ObservableObject {
 
     /// POST JSON body → 返回字典
     func postJSON(_ path: String, body: [String: Any]) async throws -> [String: Any] {
+#if SKYCC_UI_PREVIEW
+        return UIPreviewStore.shared.post(path, body)
+#endif
         let r = await HelperClient.shared.post(path, body)
         // 只有传输层失败（XPC 不可达 / 超时）才 throw；业务失败（如 level 越界）
         // 照旧把 {ok:false, error:…} 原样交给调用方 —— 与旧版 HTTP 语义一致。

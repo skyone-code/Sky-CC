@@ -28,6 +28,17 @@ private let SEL_INFO: UInt32 = 0        // arg1 <- hasGuid
 private let SEL_RAW_METHOD: UInt32 = 3  // arg1: WMI methodId, arg2: data
 private let SEL_EC_WRITE: UInt32 = 4    // arg1: EC 16位地址, arg2: 16位数据
 private let SEL_EC_READ: UInt32 = 5     // arg1: EC 16位地址 -> result
+private let SEL_X15_WRITE: UInt32 = 7    // 仅 INOU：arg1 地址, arg2 数据（X15 专用写入）
+
+// MARK: - EC 传输通道（与 SkyCCEC.kext 的 SkyCCTransport 属性一致）
+
+/// `WMI` = QC71 的 PNP0C14 WMI 通道；`INOU` = NUC X15 的 INOU0000 ECRR/ECRW 通道。
+/// 旧版 TongfangFanDriver 没有该属性，按 WMI 处理。
+enum ECTransport: String {
+    case wmi = "WMI"
+    case inou = "INOU"
+    case unknown = "?"
+}
 
 // MARK: - EC 寄存器图（来自 Linux qc71_laptop，LAPQC71/QCCFL 家族）
 
@@ -58,8 +69,20 @@ enum EC {
     //   用户实物确认（换过 CPU 风扇）：**0x464 = CPU**。
     static let fanTemp1: UInt32     = 0x043E   // CPU 附近板级温度（°C）—— 仅登记地址，2.8.15 起无读取点
     static let fanTemp2: UInt32     = 0x044F   // GPU 附近板级温度（°C）—— 仅登记地址，2.7.6 起无读取点
-    static let fanPWM1: UInt32      = 0x1809   // CPU 风扇占空比（量程 0-200）—— 仅登记地址，界面不显示
-    static let fanPWM2: UInt32      = 0x1804   // GPU 风扇占空比 —— 仅登记地址，界面不显示
+    // PWM 地址按平台区分（界面不显示，仅登记）：
+    //   QC71: CPU 0x1809 / GPU 0x1804（Linux qc71_laptop）
+    //   X15 : CPU 0x075C / GPU 0x075B（NUCtool + LAPKC71F-Tux）
+    // 注意 X15 的 0x0743-0x0746 是 NVIDIA TGP/CTGP，不是 QC71 的 MYFAN2 曲线起点；
+    // 因此 X15 上绝对不能走 QC71 的 fanCurve 写入路径（见 ecWrite 的只读保护）。
+    static var fanPWM1: UInt32 {
+        FanControl.ecTransport() == .inou ? 0x075C : 0x1809
+    }
+    static var fanPWM2: UInt32 {
+        FanControl.ecTransport() == .inou ? 0x075B : 0x1804
+    }
+    static let x15FanTableBase: UInt32  = 0x0F00   // CPU up/down/duty，GPU 接在 0x0F30-0x0F5F
+    static let x15FanDualControl: UInt32 = 0x07C5  // 双风扇独立控制使能
+    static let x15FanTableEnable: UInt32 = 0x07C6  // 风扇曲线表使能
     static let ctrl1: UInt32        = 0x0741   // bit0 = AP exist（控制中心接管标志，文档 §4.2）bit5 = 风扇异常
     static let ctrl2: UInt32        = 0x078C   // bit2-3 = TURBO_LEVEL(0-3)
     static let ctrl3: UInt32        = 0x07A5   // ApOem3：功耗档+散热档共同决定（0x88|…），基准期间 EC 自己维护
@@ -217,6 +240,229 @@ enum EC {
     static func fanControlFor(_ thermal: Int) -> UInt8 { thermal == 1 ? 0x00 : 0xA0 }
 }
 
+// MARK: - NUC X15（KC71）EC 表（结合 NUC Studio / LAPKC71F-Tux 官方控制台语义）
+//
+// 与 QC71 的差异（已写入代码防止误写）：
+//   · PWM 0x075B/0x075C、风扇曲线表 0x0F00-0x0F5F、0x07C5/0x07C6；
+//   · 0x0743-0x0746 是 NVIDIA TGP / Dynamic Boost，不是 QC71 的风扇曲线；
+//   · 0x0751：Balanced 0x00 / Performance 0x10 / Fan Boost 0x40；
+//   · 0x07AB：模式灯 1=Performance / 2=Balanced / 3=Quiet（NUC Studio 三档）；
+//   · 0x0741 bit0 是 AP OEM 手动控制开关，0x078B 低 3 位是 GPU D-State。
+//
+// 档位 / Benchmark / FanBoost 的写入序列按官方 NUC Studio（UniwillService）
+// 与真机读回交叉验证的寄存器表实现；风扇曲线 RAM 写入暂未接入，仍保持只读。
+enum X15EC {
+    static let projectID: UInt32       = 0x0740
+    static let apOem: UInt32           = 0x0741
+    static let support5: UInt32        = 0x0742
+    static let gpuTgpControl: UInt32   = 0x0743
+    static let gpuCtgp: UInt32         = 0x0744
+    static let gpuDbCap: UInt32        = 0x0745
+    static let gpuDbWatt: UInt32       = 0x0746
+    static let lightbarCtrl: UInt32    = 0x0748
+    static let lightbarRGB: (UInt32, UInt32, UInt32) = (0x0749, 0x074A, 0x074B)
+    static let biosOemFnLock: UInt32   = 0x074E
+    static let manualFanCtrl: UInt32   = 0x0751
+    static let pwm1: UInt32            = 0x075B
+    static let pwm2: UInt32            = 0x075C
+    static let support2: UInt32        = 0x0766
+    static let trigger: UInt32         = 0x0767
+    static let switchStatus: UInt32    = 0x0768
+    static let kbdRGBAC: (UInt32, UInt32, UInt32) = (0x0769, 0x076A, 0x076B)
+    static let kbdStateAC: UInt32      = 0x07EA
+    static let kbdStateDC: UInt32      = 0x07EB
+    static let kbdRGBDC: (UInt32, UInt32, UInt32) = (0x07EC, 0x07ED, 0x07EE)
+    static let gpuPl1: UInt32          = 0x072D
+    static let gpuPl2: UInt32          = 0x072E
+    static let cpuPl1: UInt32          = 0x0783
+    static let cpuPl2: UInt32          = 0x0784
+    static let gpuDState: UInt32       = 0x078B
+    static let kbdStatus: UInt32       = 0x078C
+    static let fanCtrl: UInt32         = 0x078E
+    static let biosCtrl3: UInt32       = 0x07A3
+    static let ctrl4: UInt32           = 0x07A6
+    static let modeLED: UInt32         = 0x07AB
+    static let chargeCtrl: UInt32      = 0x07B9
+    static let fanSplit: UInt32        = 0x07C5
+    static let fanTableEnable: UInt32  = 0x07C6
+    static let fanTableCPUUp: UInt32   = 0x0F00
+    static let fanTableCPUDown: UInt32 = 0x0F10
+    static let fanTableCPUDuty: UInt32 = 0x0F20
+    static let fanTableGPUUp: UInt32   = 0x0F30
+    static let fanTableGPUDown: UInt32 = 0x0F40
+    static let fanTableGPUDuty: UInt32 = 0x0F50
+
+    static let perfModeMask: UInt8     = 0xB0   // 0x0751 的 User/High/Turbo
+    static let fanBoostBit: UInt8      = 0x40   // 0x0751 bit6 = Fan Boost (~6000 RPM)
+    static let fanSplitEnable: UInt8   = 0x80   // 0x07C5 bit7 = CPU/GPU 双表
+    static let fanTableEnableBit: UInt8 = 0x04  // 0x07C6 bit2 = 风扇表引擎
+    static let winKeyBit: UInt8        = 0x01   // 0x0768 bit0（1=Win 键锁定）
+    static let triggerWinKey: UInt8    = 0x01   // 0x0767 bit0
+    static let fnLockBit: UInt8        = 0x10   // 0x074E bit4
+    static let passiveCoolingBit: UInt8 = 0x40  // 0x07A3 bit6
+    static let kbdPowerOff: UInt8      = 0x02   // 旧版 EC 键盘状态 bit1
+    static let kbdApply: UInt8         = 0x10   // bit4
+    static let kbdRainbow: UInt8       = 0x20   // bit5
+    static let kbdACLowNibble: UInt8   = 0x08   // 0x08…0x0C = 亮度 0…4
+    static let gpuCtrlEnable: UInt8    = 0x01   // 0x0743 bit0
+    static let gpuCtrlDynamic: UInt8   = 0x02   // 0x0743 bit1
+    static let gpuCtrlTgp: UInt8       = 0x04   // 0x0743 bit2
+    static let benchmarkPL1: UInt8     = 100    // 原厂 Benchmark 预设（UWPerformanceData）
+    static let benchmarkPL2: UInt8     = 110
+
+    // EC 固化出厂预设寄存器（0x7A7/0x7A8/0x7AA = 性能，0x730/1/3 = 平衡，0x734/5/7 = 节能）
+    static let perfPL1Default: UInt32  = 0x07A7
+    static let perfPL2Default: UInt32  = 0x07A8
+    static let perfDStateDefault: UInt32 = 0x07AA
+    static let balPL1Default: UInt32   = 0x0730
+    static let balPL2Default: UInt32   = 0x0731
+    static let balDStateDefault: UInt32 = 0x0733
+    static let savPL1Default: UInt32   = 0x0734
+    static let savPL2Default: UInt32   = 0x0735
+    static let savDStateDefault: UInt32 = 0x0737
+
+    /// 官方 NUC Studio 三档（Windows 实读值；GPU 功率/PL 来自 EC 默认 PL 表）。
+    /// 3070 与 3060 的 CPU PL、档位/风扇/灯位完全一致，只有 GPU Dynamic Boost 瓦数不同。
+    struct PowerProfile {
+        let name: String
+        let level: Int       // 1 性能 / 2 平衡 / 3 节能（映射 SkyCC 既有口径）
+        let gpuPowerWatts: Int
+        let pl1: Int
+        let pl2: Int
+        let fanCtrl: UInt8
+        let modeLED: UInt8
+        let modeIndex: Int
+        let thermalLevel: Int
+        let dState: UInt8
+        let gpuCtgp: UInt8
+        let gpuDbCap: UInt8
+        let gpuDbWatt: UInt8
+        let pl1DefaultReg: UInt32
+        let pl2DefaultReg: UInt32
+        let dStateDefaultReg: UInt32
+    }
+    static let performance = PowerProfile(
+        name: "performance", level: 1, gpuPowerWatts: 125,
+        pl1: 65, pl2: 90, fanCtrl: 0x10, modeLED: 1,
+        modeIndex: 0x11, thermalLevel: 1, dState: 1,
+        gpuCtgp: 25, gpuDbCap: 45, gpuDbWatt: 20,
+        pl1DefaultReg: perfPL1Default, pl2DefaultReg: perfPL2Default,
+        dStateDefaultReg: perfDStateDefault)
+    static let balanced = PowerProfile(
+        name: "balanced", level: 2, gpuPowerWatts: 100,
+        pl1: 45, pl2: 65, fanCtrl: 0x00, modeLED: 2,
+        modeIndex: 0x22, thermalLevel: 2, dState: 1,
+        gpuCtgp: 0, gpuDbCap: 45, gpuDbWatt: 20,
+        pl1DefaultReg: balPL1Default, pl2DefaultReg: balPL2Default,
+        dStateDefaultReg: balDStateDefault)
+    static let quiet = PowerProfile(
+        name: "quiet", level: 3, gpuPowerWatts: 80,
+        pl1: 30, pl2: 60, fanCtrl: 0x00, modeLED: 3,
+        modeIndex: 0x33, thermalLevel: 3, dState: 2,
+        gpuCtgp: 0, gpuDbCap: 0, gpuDbWatt: 0,
+        pl1DefaultReg: savPL1Default, pl2DefaultReg: savPL2Default,
+        dStateDefaultReg: savDStateDefault)
+
+    static func profile(level: Int) -> PowerProfile? {
+        switch level {
+        case 1: return profileForModel(X15EC.performance)
+        case 2: return profileForModel(X15EC.balanced)
+        case 3: return profileForModel(X15EC.quiet)
+        default: return nil
+        }
+    }
+
+    static func profile(modeLED: UInt8) -> PowerProfile? {
+        switch modeLED & 0x0F {
+        case 1: return profileForModel(X15EC.performance)
+        case 2: return profileForModel(X15EC.balanced)
+        case 3: return profileForModel(X15EC.quiet)
+        default: return nil
+        }
+    }
+
+    /// RTX 3060 机型（LAPKC71E / LAPKC51E）使用 15W Dynamic Boost；
+    /// 其余（LAPKC71F / 3070）保持 20W。其余字段两者共用。
+    private static func profileForModel(_ base: PowerProfile) -> PowerProfile {
+        guard X15EC.isRTX3060 else { return base }
+        switch base.level {
+        case 1:
+            return PowerProfile(
+                name: base.name, level: base.level, gpuPowerWatts: 120,
+                pl1: base.pl1, pl2: base.pl2, fanCtrl: base.fanCtrl,
+                modeLED: base.modeLED, modeIndex: base.modeIndex,
+                thermalLevel: base.thermalLevel, dState: base.dState,
+                gpuCtgp: 25, gpuDbCap: 45, gpuDbWatt: 15,
+                pl1DefaultReg: base.pl1DefaultReg, pl2DefaultReg: base.pl2DefaultReg,
+                dStateDefaultReg: base.dStateDefaultReg)
+        case 2:
+            return PowerProfile(
+                name: base.name, level: base.level, gpuPowerWatts: 95,
+                pl1: base.pl1, pl2: base.pl2, fanCtrl: base.fanCtrl,
+                modeLED: base.modeLED, modeIndex: base.modeIndex,
+                thermalLevel: base.thermalLevel, dState: base.dState,
+                gpuCtgp: 0, gpuDbCap: 45, gpuDbWatt: 15,
+                pl1DefaultReg: base.pl1DefaultReg, pl2DefaultReg: base.pl2DefaultReg,
+                dStateDefaultReg: base.dStateDefaultReg)
+        default:
+            return PowerProfile(
+                name: base.name, level: base.level, gpuPowerWatts: 80,
+                pl1: base.pl1, pl2: base.pl2, fanCtrl: base.fanCtrl,
+                modeLED: base.modeLED, modeIndex: base.modeIndex,
+                thermalLevel: base.thermalLevel, dState: base.dState,
+                gpuCtgp: 0, gpuDbCap: 0, gpuDbWatt: 0,
+                pl1DefaultReg: base.pl1DefaultReg, pl2DefaultReg: base.pl2DefaultReg,
+                dStateDefaultReg: base.dStateDefaultReg)
+        }
+    }
+
+    static func gpuControlBits(_ p: PowerProfile) -> UInt8 {
+        var flags = gpuCtrlEnable
+        if p.gpuDbWatt != 0 { flags |= gpuCtrlDynamic }
+        if p.gpuCtgp != 0 { flags |= gpuCtrlTgp }
+        return flags
+    }
+
+    /// X15 两种硬件的功能边界：
+    ///   · KC（LAPKC，i7-11800H/11400H + RTX）：NVIDIA TGP 块 0x0743-0x0746、
+    ///     ITE HID 全键 RGB、海岸灯 0x0748/0x0749-0x074B；
+    ///   · LAPAC（Arc + 12700H）：没有 TGP 块和海岸灯；键盘走 NUCtool 同款的
+    ///     旧版 EC 路径（0x07EA/0x07EB + 0x0769-0x076B / 0x07EC-0x07EE）。
+    static let isNvidiaKC: Bool = {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.isNvidiaKC
+#else
+        var size = 0
+        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0,
+              size > 0 else { return false }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 else { return false }
+        let brand = String(cString: buf)
+        return brand.contains("11800H") || brand.contains("11400H")
+#endif
+    }()
+
+    /// KC 里再按独显分 3070 / 3060，用于选官方三档的 GPU 功率参数。
+    /// 3070（LAPKC71F）：CTGP 25W + Dynamic Boost 20W。
+    /// 3060（LAPKC71E / LAPKC51E）：CTGP 25W + Dynamic Boost 15W
+    /// （Wolfheimkehr 在 X15 RTX 3060 真机实测：DB cap 45、DB 15W、flags 7/3/1）。
+    static let isRTX3060: Bool = {
+#if SKYCC_UI_PREVIEW
+        return false
+#else
+        guard isNvidiaKC else { return false }
+        for g in NativeSystem.gpuInfo() {
+            let detail = g["detail"] as? [String: String] ?? [:]
+            let id = (detail["Device ID"] ?? "").lowercased()
+            if id == "0x2520" || id == "0x2560" { return true }
+            let name = (g["name"] as? String ?? "").lowercased()
+            if name.contains("3060") { return true }
+        }
+        return false
+#endif
+    }()
+}
+
 // 服务类名，按顺序找第一个能用的：
 //   SkyCCECDriver    —— 自己维护的 kext（Sources/ECDriver，源码可改）
 //   TongfangFanDriver—— 旧二进制 kext（只有产物、无源码，升级过渡期兜底）
@@ -283,68 +529,63 @@ final class FanControl {
         var arg2: UInt32 = 0
     }
 
-    /// 找服务：按 `serviceClasses` 顺序，优先取「真 WMBC 通道」实例。
+    /// 找服务：优先 INOU（NUC X15），其次按 WMBC 真通道挑 WMI（QC71）。
     ///
-    /// 实例挑选（2026-11-18 修转速读全 0xFF 后明确）：一个类下通常有两个实例，
-    /// 对应两个 ACPI EC 设备：
-    ///   * 父设备 **AMW0**（或 WMIGuid 前缀 ABBC0F6F，其他机型）= WMBC 真通道；
-    ///   * 父设备 **OTA0** = OTA 口，**读回来全 0xFF、写入无效**（ecprobe 实测
-    ///     0x0751 都回 0xFF），绝对不能用。
-    /// 本机（LAPQC71）驱动条目上没有 WMIGuid 属性（在父 ACPI 设备上也没有 guid，
-    /// 只能靠父设备名区分），所以「挑对实例」的判据是：父设备名 AMW0 优先、
-    /// OTA0 永远垫底，其余情况按出现顺序兜底。
+    /// 实例挑选（2026-11-18 修转速读全 0xFF 后明确）：
+    ///   * X15 的 `INOU0000` 实例走 ECRR/ECRW，`SkyCCTransport == "INOU"`，永远优先；
+    ///   * WMI 下父设备 **AMW0**（或 WMIGuid 前缀 ABBC0F6F）= 真通道；
+    ///   * 父设备 **OTA0** = OTA 口，读回全 0xFF、写入无效，永远垫底。
+    /// 旧版 TongfangFanDriver 没有 SkyCCTransport 属性，按 WMI 处理。
     private func findService() -> io_service_t? {
         for cls in serviceClasses {
-            if let s = findService(classNamed: cls) { return s }
+            guard let matching = IOServiceMatching(cls) else { continue }
+            var iter: io_iterator_t = 0
+            let mkr = IOServiceGetMatchingServices(0, matching, &iter)
+            guard mkr == KERN_SUCCESS, iter != 0 else { continue }
+
+            var inou: io_service_t = 0
+            var amw: io_service_t = 0
+            var normal: io_service_t = 0
+            var ota: io_service_t = 0
+            while true {
+                let s = IOIteratorNext(iter)
+                if s == 0 { break }
+                let tr = Self.transport(of: s)
+                let pk = Self.parentKind(s)
+                if tr == .inou || pk == .inou {
+                    if inou == 0 { inou = s } else { IOObjectRelease(s) }
+                } else if Self.serviceIsABBC(s) || pk == .amw {
+                    if amw == 0 { amw = s } else { IOObjectRelease(s) }
+                } else if pk == .ota {
+                    if ota == 0 { ota = s } else { IOObjectRelease(s) }
+                } else {
+                    if normal == 0 { normal = s } else { IOObjectRelease(s) }
+                }
+            }
+            IOObjectRelease(iter)
+
+            if inou != 0 {
+                for d in [amw, normal, ota] where d != 0 { IOObjectRelease(d) }
+                return inou
+            }
+            if amw != 0 {
+                for d in [normal, ota] where d != 0 { IOObjectRelease(d) }
+                return amw
+            }
+            if normal != 0 {
+                if ota != 0 { IOObjectRelease(ota) }
+                return normal
+            }
+            if ota != 0 { return ota }
         }
         trace("findService: 所有服务类名都没找到（\(serviceClasses.joined(separator: " / "))）")
         return nil
     }
 
-    private func findService(classNamed cls: String) -> io_service_t? {
-        guard let matching = IOServiceMatching(cls) else {
-            trace("findService: IOServiceMatching(\(cls)) nil")
-            return nil
-        }
-        var iter: io_iterator_t = 0
-        // 主端口必须传 0（kIOMainPortDefault），传 mach_task_self_ 会找不到服务
-        let mkr = IOServiceGetMatchingServices(0, matching, &iter)
-        guard mkr == KERN_SUCCESS, iter != 0 else {
-            trace("findService: matchingServices kr=0x\(String(mkr, radix: 16)) iter=\(iter)")
-            return nil
-        }
-        defer { IOObjectRelease(iter) }
-
-        // 三档候选：amw（真通道）> 普通 > ota（废口，读全 0xFF 写无效）
-        var amw: io_service_t = 0
-        var normal: io_service_t = 0
-        var ota: io_service_t = 0
-        while true {
-            let svc = IOIteratorNext(iter)
-            if svc == 0 { break }
-            // 真 WMBC 通道两种形态：TongFang 机型 WMIGuid 前缀 ABBC0F6F；
-            // 本机（LAPQC71）无 WMIGuid 属性，靠父设备名 AMW0 判定。
-            if serviceIsABBC(svc) || parentKind(svc) == .amw {
-                if amw != 0 { IOObjectRelease(amw) }
-                amw = svc
-            } else if parentKind(svc) == .ota {
-                if ota == 0 { ota = svc } else { IOObjectRelease(svc) }
-            } else {
-                if normal == 0 { normal = svc } else { IOObjectRelease(svc) }
-            }
-        }
-        for (keep, drop) in [(amw, normal), (amw, ota), (normal, ota)] {
-            if keep != 0 && drop != 0 { IOObjectRelease(drop) }
-        }
-        if amw != 0 { return amw }
-        if normal != 0 { return normal }
-        return ota != 0 ? ota : nil
-    }
-
     /// 实例的父 ACPI 设备种类（见 findService 注释）
-    private enum PortKind { case amw, ota, other }
+    private enum PortKind { case inou, amw, ota, other }
 
-    private func parentKind(_ svc: io_service_t) -> PortKind {
+    private static func parentKind(_ svc: io_service_t) -> PortKind {
         var parent: io_registry_entry_t = 0
         guard IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent) == KERN_SUCCESS else {
             return .other
@@ -352,21 +593,75 @@ final class FanControl {
         defer { IOObjectRelease(parent) }
         var name = [CChar](repeating: 0, count: 128)
         guard IORegistryEntryGetName(parent, &name) == KERN_SUCCESS else { return .other }
-        switch String(cString: name).uppercased() {
+        let n = String(cString: name).uppercased()
+        if n.hasPrefix("INOU") { return .inou }
+        switch n {
         case "AMW0": return .amw      // WMBC 真通道
         case "OTA0": return .ota      // OTA 口：读全 0xFF、写无效
         default: return .other
         }
     }
 
-    private func serviceIsABBC(_ svc: io_service_t) -> Bool {
-        guard let key = "WMIGuid" as CFString? else { return false }
+    private static func registryString(_ svc: io_service_t, _ key: String) -> String? {
+        guard let key = key as CFString? else { return nil }
         guard let unmanaged = IORegistryEntryCreateCFProperty(svc, key, kCFAllocatorDefault, 0) else {
-            return false
+            return nil
         }
-        // takeRetainedValue 后由 ARC 接管，不需要手动 CFRelease
-        guard let str = unmanaged.takeRetainedValue() as? String else { return false }
+        return unmanaged.takeRetainedValue() as? String
+    }
+
+    /// 读取实例的传输通道；旧版 kext 没有 SkyCCTransport 属性时按 WMI 处理，
+    /// 父设备名为 INOU* 时补判为 INOU。
+    private static func transport(of svc: io_service_t) -> ECTransport {
+        if let raw = registryString(svc, "SkyCCTransport") {
+            switch raw.uppercased() {
+            case "INOU": return .inou
+            case "WMI": return .wmi
+            default: break
+            }
+        }
+        return parentKind(svc) == .inou ? .inou : .wmi
+    }
+
+    private static func serviceIsABBC(_ svc: io_service_t) -> Bool {
+        guard let str = registryString(svc, "WMIGuid") else { return false }
         return str.hasPrefix("ABBC0F6F")
+    }
+
+    /// 当前 EC 通道（不打开连接，轻量读 IORegistry）：
+    /// INOU = NUC X15，WMI = QC71 / 旧 Tongfang，unknown = 没装 kext。
+    /// NUC X15（INOU 通道）开放公共 EC 写入；具体功能再按 KC / LAPAC 分流
+    /// （Arc 不碰 NVIDIA TGP 块，也没有海岸灯）。
+    static func x15WriteSupported() -> Bool {
+        ecTransport() == .inou
+    }
+
+    static func ecTransport() -> ECTransport {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.transport
+#else
+        var sawAny = false
+        for cls in serviceClasses {
+            guard let matching = IOServiceMatching(cls) else { continue }
+            var iter: io_iterator_t = 0
+            guard IOServiceGetMatchingServices(0, matching, &iter) == KERN_SUCCESS, iter != 0 else {
+                continue
+            }
+            while true {
+                let s = IOIteratorNext(iter)
+                if s == 0 { break }
+                sawAny = true
+                let tr = Self.transport(of: s)
+                IOObjectRelease(s)
+                if tr == .inou {
+                    IOObjectRelease(iter)
+                    return .inou
+                }
+            }
+            IOObjectRelease(iter)
+        }
+        return sawAny ? .wmi : .unknown
+#endif
     }
 
     /// kext 是否已加载（不打开连接）
@@ -374,6 +669,9 @@ final class FanControl {
     /// 任一服务类名能匹配到实例就算已加载——旧 kext 与新的并存时也算，
     /// 因为 EC 通道本身可用就是「已加载」的实质含义。
     static func kextLoaded() -> Bool {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.isActive
+#else
         for cls in serviceClasses {
             guard let matching = IOServiceMatching(cls) else { continue }
             // 主端口必须传 0（kIOMainPortDefault），传 mach_task_self_ 会找不到服务
@@ -384,6 +682,7 @@ final class FanControl {
             }
         }
         return false
+#endif
     }
 
     /// 懒打开/重开长连接（调用方持 stateLock；IOServiceOpen 历史从未挂过，放临界区内）
@@ -559,6 +858,28 @@ final class FanControl {
 
     func setMode(_ mode: String) -> FanReply? {
         guard ["normal", "boost", "custom"].contains(mode) else { return nil }
+        // NUC X15：EC 没有 QC71 的「手动门/接管标志」语义，只有官方三档 + FanBoost；
+        // normal 直接交还 EC（不写寄存器），boost 映射官方 Benchmark 预设。
+        if FanControl.ecTransport() == .inou {
+            switch mode {
+            case "boost":
+                return setX15BenchmarkMode(true)
+            case "custom":
+                return FanReply(status: Int32(kIOReturnUnsupported), result: 0,
+                                steps: "NUC X15：手动定速未开放，请用官方三档、Benchmark 或硬件曲线表")
+            default:
+                bizLock.lock()
+                defer { bizLock.unlock() }
+                // X15「自动」= 退出硬件曲线表/基准态，交还 EC 内置三档曲线。
+                if x15FanTableActiveLocked() {
+                    return clearX15FanTableLocked()
+                }
+                if readByte(X15EC.manualFanCtrl) & X15EC.fanBoostBit != 0 {
+                    return setX15BenchmarkMode(false)
+                }
+                return FanReply(status: 0, result: UInt32(readByte(X15EC.modeLED)))
+            }
+        }
         bizLock.lock()
         defer { bizLock.unlock() }
         switch mode {
@@ -665,6 +986,9 @@ final class FanControl {
         // 实测 bit5 置位时 0x741 bit0 仍可正常写入（基准模式路径已交叉验证），
         // 不能拿 bit5 当作拒写 bit0 的硬门，否则 AP 心跳会永远打不开。
         guard (c1 & EC.ctrl1APPresent) == 0 else { return FanReply(status: 0, result: UInt32(c1)) }
+        if FanControl.ecTransport() == .inou {
+            return x15WriteVerified(X15EC.apOem, c1 | EC.ctrl1APPresent)
+        }
         return ecWriteVerified(EC.ctrl1, c1 | EC.ctrl1APPresent)
     }
 
@@ -686,6 +1010,21 @@ final class FanControl {
         // 关闭时按安全顺序先把 0x751 放回 0x00，再清 bit0，避免手动档/基准模式下
         // 清 bit0 触发 EC 的 FAN_ABNORMAL。
         FanControl.apPresentHold = on
+        if FanControl.ecTransport() == .inou {
+            if !on {
+                // X15：先退出可能正在运行的风扇表/手动档，再清 AP OEM 位。
+                _ = clearX15FanTableLocked()
+                let fanNow = readByte(X15EC.manualFanCtrl)
+                if fanNow & (X15EC.perfModeMask | X15EC.fanBoostBit) != 0 {
+                    let f = fanNow & ~X15EC.perfModeMask & ~X15EC.fanBoostBit
+                    _ = x15WriteVerified(X15EC.manualFanCtrl, f)
+                }
+            }
+            let cur = readByte(X15EC.apOem)
+            let target = on ? (cur | EC.ctrl1APPresent) : (cur & ~EC.ctrl1APPresent)
+            guard target != cur else { return FanReply(status: 0, result: UInt32(cur)) }
+            return x15WriteVerified(X15EC.apOem, target)
+        }
         if !on {
             if readByte(EC.fanCtrl) != 0 {
                 guard ecWriteVerified(EC.fanCtrl, 0x00)?.ok == true else {
@@ -710,6 +1049,10 @@ final class FanControl {
         defer { bizLock.unlock() }
         let c1 = readByte(EC.ctrl1)
         guard (c1 & EC.ctrl1APPresent) != 0 else { return FanReply(status: 0, result: UInt32(c1)) }
+        if FanControl.ecTransport() == .inou {
+            _ = clearX15FanTableLocked()
+            return x15WriteVerified(X15EC.apOem, c1 & ~EC.ctrl1APPresent)
+        }
         // 退出时同样先释放 0x751，再清 bit0，防止残留手动档/基准态触发 FAN_ABNORMAL。
         if readByte(EC.fanCtrl) != 0 {
             _ = ecWriteVerified(EC.fanCtrl, 0x00)
@@ -737,6 +1080,16 @@ final class FanControl {
     /// · `0x07A4` bit3 = 总闸，为 0 时 EC 完全不处理 Fn+Esc；
     /// · `0x074E` bit4 = 状态，硬件键翻的只有这一位。
     func fnLockState() -> [String: Any] {
+        if FanControl.ecTransport() == .inou {
+            let raw = readByte(X15EC.biosOemFnLock)
+            return [
+                "ok": true,
+                "available": true,
+                "fn_lock": (raw & X15EC.fnLockBit) != 0,
+                "fn_lock_switch": true,   // X15 官方只需要 0x074E bit4，无 0x07A4 总闸
+                "raw_74e": Int(raw),
+            ]
+        }
         let gate = (readByte(EC.apBiosByte) & EC.fnLockSwitch) != 0
         let raw = readByte(EC.biosCtrl1)
         return [
@@ -781,6 +1134,11 @@ final class FanControl {
     /// 必须取消再勾才恢复（原厂 UI 此时也整组置灰）。
     func setThermalLevel(_ level: Int) -> FanReply? {
         guard (1...3).contains(level) else { return nil }
+        // X15 官方把散热档（Fan Mode）与系统功耗设置（Power Mode）分开；
+        // 设备控制页的「散热档位」走这里，只写 0x0751 / 0x07AB，不动 PL/GPU。
+        if FanControl.ecTransport() == .inou {
+            return setX15FanMode(level)
+        }
         bizLock.lock()
         defer { bizLock.unlock() }
         if benchmarkMode() {
@@ -853,6 +1211,9 @@ final class FanControl {
     /// 置 FAN_ABNORMAL(bit5)，之后整片风扇寄存器拒写，只能重启。
     /// `0x741` bit0 是「控制中心接管」标志，全程保持在线，这里只断言、不清零。
     func setBenchmarkMode(_ on: Bool) -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            return setX15BenchmarkMode(on)
+        }
         bizLock.lock()
         defer { bizLock.unlock() }
         return on ? beginBenchmark() : endBenchmark()
@@ -884,6 +1245,7 @@ final class FanControl {
         // ③ dstate 低 3 位 = 1
         let g = rmwWrite(EC.fanGpuSetting, 0x07, 0x01)
         steps.append("dstate=\(g ? 1 : 0)")
+        if g { _ = NVGpuModeLink.apply(gpuSetting: 0x01) }
         // ④⑤ 0x7A5 PowerHigh=1、OverBoost=1
         let c3 = writeBenchmarkCtrl3Power()
         // ⑥ DynamicTemp 开（0x7A6 bit1 反逻辑清 0）
@@ -948,7 +1310,9 @@ final class FanControl {
         var ok = true
         ok = (ecWriteVerified(EC.ctrl3, s.ctrl3)?.ok ?? false) && ok
         ok = (ecWriteVerified(EC.ctrl4, s.ctrl4)?.ok ?? false) && ok
-        ok = rmwWrite(EC.fanGpuSetting, 0x07, s.gpu & 0x07) && ok
+        let g = rmwWrite(EC.fanGpuSetting, 0x07, s.gpu & 0x07)
+        if g { _ = NVGpuModeLink.apply(gpuSetting: s.gpu) }
+        ok = g && ok
         ok = (ecWriteVerified(EC.pl1, s.pl1)?.ok ?? false) && ok
         ok = (ecWriteVerified(EC.pl2, s.pl2)?.ok ?? false) && ok
         ok = (ecWriteVerified(EC.fanModeIndex, s.index)?.ok ?? false) && ok
@@ -999,7 +1363,21 @@ final class FanControl {
     ///   - power: 1 高性能 / 2 平衡 / 3 节能
     ///   - thermalLevel: 要写的散热档 1/2/3；0 = 用该功耗档的默认值（即散热档=功耗档）。
     ///     原厂每个功耗档配的散热档单独保存，所以必须能单独指定。
+    /// QC71：按 EC 0x078B 当前 GPU D-State 同步 NVRM 的 P-State 上限策略。
+    /// 仅 WMI（QC71）通道执行；NUC X15（INOU）的 0x078B 不走这套官方功耗档语义。
+    @discardableResult
+    func syncNVGpuModeFromEC() -> Bool {
+        guard FanControl.ecTransport() != .inou else { return false }
+        guard let r = ecRead(EC.fanGpuSetting), r.ok else { return false }
+        return NVGpuModeLink.apply(gpuSetting: UInt8(r.result & 0xFF))
+    }
+
     func applyPowerPreset(_ power: Int, thermalLevel: Int = 0) -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            // X15 官方「系统功耗设置」只写 CPU PL / GPU TGP / GPU D-State，
+            // 不改 0x0751 / 0x07AB 的散热档位。
+            return setX15PowerMode(power)
+        }
         guard let link = FanControl.powerLinks[power] else { return nil }
         bizLock.lock()
         defer { bizLock.unlock() }
@@ -1030,6 +1408,10 @@ final class FanControl {
         // 2.8.13：同 setThermalLevel —— 删掉「未落地就重开连接 + 整组重写」，
         // 失败只回排障串。写入序列与包内 PowerService.ApplyPreset 完全一致。
         let landed = back == index
+        if landed {
+            // 原厂联动：0x078B GPU D-State 决定 NVRM 的 P-State 上限（1→P0，2→P3）。
+            _ = NVGpuModeLink.apply(gpuSetting: readByte(EC.fanGpuSetting))
+        }
         let abnormal = landed ? false : fanAbnormal()
         let steps = "PL=\(p1 ? 1 : 0)\(p2 ? 1 : 0) GPU=\(g1 ? 1 : 0) A4=\(g2 ? 1 : 0) "
             + "751=\(t1 ? 1 : 0) 7A5=\(t2 ? 1 : 0) 7AB=\(i1 ? 1 : 0) IDX=\(i2 ? 1 : 0)"
@@ -1060,6 +1442,10 @@ final class FanControl {
 
     /// 旧 CTRL_3 直写路径（2026-10-15 实测走不通，保留仅供对照）
     func setProfile(_ profile: String) -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            guard let level = ["quiet": 3, "balance": 2, "perf": 1][profile] else { return nil }
+            return setX15PowerProfile(level)
+        }
         guard let cur = ecRead(EC.ctrl3) else { return nil }
         guard cur.ok else { return cur }
         var v = UInt8(cur.result & 0xFF)
@@ -1086,6 +1472,9 @@ final class FanControl {
         let value: UInt8 = percent >= 100 ? 0x00 : (0x80 | UInt8(percent))
         bizLock.lock()
         defer { bizLock.unlock() }
+        if FanControl.ecTransport() == .inou {
+            return x15WriteVerified(X15EC.chargeCtrl, value)
+        }
         return ecWriteVerified(EC.battCharge, value)
     }
 
@@ -1133,6 +1522,25 @@ final class FanControl {
         func byte(_ a: UInt32) -> UInt8 {
             UInt8((ecRead(a)?.result ?? 0) & 0xFF)
         }
+        if FanControl.ecTransport() == .inou {
+            let fn = byte(X15EC.biosOemFnLock)
+            let b3 = byte(X15EC.biosCtrl3)
+            let st = byte(X15EC.switchStatus)
+            let kbd = byte(X15EC.kbdStatus)
+            return [
+                "fn_lock": (fn & X15EC.fnLockBit) != 0,
+                "fn_lock_switch": true,
+                "keyboard_backlight": X15EC.isNvidiaKC
+                    ? true : ((kbd & X15EC.kbdPowerOff) == 0),
+                "win_lock": (st & X15EC.winKeyBit) != 0,
+                // X15 官方控制台没有 0x0726 接电自启语义，界面按 supported=false 隐藏
+                "ac_auto_boot": false,
+                "ac_auto_boot_supported": false,
+                "benchmark": (byte(X15EC.manualFanCtrl) & X15EC.fanBoostBit) != 0,
+                "passive_cooling_disabled": (b3 & X15EC.passiveCoolingBit) != 0,
+                "x15": true,
+            ]
+        }
         let b1 = byte(EC.biosCtrl1)      // 0x074E
         let ac = byte(EC.acPowerCtrl)    // 0x0726
         let ab = byte(EC.apBiosByte)     // 0x07A4
@@ -1178,6 +1586,10 @@ final class FanControl {
     /// 表现就是「开关能用，但键盘 Fn+Esc 失效、开关也不跟着动」。
     /// 单独置 gate=1 不改当前 F 区映射（早前实测：只写 0x07A4 → 按键映射不动）。
     func setFnLock(_ on: Bool) -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            // X15 官方只切 0x074E bit4，没有 QC71 的 0x07A4 总闸。
+            return modifyX15Bit(X15EC.biosOemFnLock, X15EC.fnLockBit, on)
+        }
         guard let r0 = modifyBit(EC.apBiosByte, EC.fnLockSwitch, true) else { return nil }
         guard let r1 = modifyBit(EC.biosCtrl1, EC.biosCtrl1FnLock, on) else { return r0 }
         return r1
@@ -1187,6 +1599,9 @@ final class FanControl {
     /// helper 启动时调用一次：让登录后 Fn+Esc 就能用，不必先进 app 拨一次开关。
     /// 已在位就零写入。
     func ensureFnLockGate() -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            return FanReply(status: 0, result: UInt32(readByte(X15EC.biosOemFnLock)))
+        }
         guard let cur = ecRead(EC.apBiosByte) else { return nil }
         if (UInt8(cur.result & 0xFF) & EC.fnLockSwitch) != 0 {
             return FanReply(status: 0, result: cur.result)
@@ -1195,16 +1610,25 @@ final class FanControl {
     }
 
     /// 接电自动开机（`0x0726` bit3，内核 `AC_AUTO_BOOT_ENABLE`）。
-    /// 用途：断电恢复 / 来电即自启，适合当台式机或远程主机用。
-    /// 本机其余 7 位未知，所以走 `modifyBit`（读-改-写单 bit）。
+    /// X15 官方控制台没有这一项，返回不支持，避免误写未知寄存器。
     func setAcAutoBoot(_ on: Bool) -> FanReply? {
-        modifyBit(EC.acPowerCtrl, EC.acAutoBootBit, on)
+        if FanControl.ecTransport() == .inou {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0,
+                            steps: "NUC X15 没有已验证的接电自启 EC 控制")
+        }
+        return modifyBit(EC.acPowerCtrl, EC.acAutoBootBit, on)
     }
 
     /// 键盘背光状态位（0x07C4 bit6）。原厂由服务写；关背光还要同时把灯效亮度归零，
     /// 否则只改这一位，灯还亮着（Windows 侧实测：TurnOff 关的是「灯效」）。
     func setKeyboardBacklightState(_ on: Bool) -> FanReply? {
-        modifyBit(EC.keyboardBacklightState, EC.keyboardBacklightBit, on)
+        if FanControl.ecTransport() == .inou {
+            // KC 键盘灯由 ITE HID 管理，这里不碰 QC71 的 0x07C4；
+            // LAPAC 走旧版 EC 键盘状态。
+            if X15EC.isNvidiaKC { return FanReply(status: 0, result: on ? 1 : 0) }
+            return setX15LegacyKeyboard(enabled: on)
+        }
+        return modifyBit(EC.keyboardBacklightState, EC.keyboardBacklightBit, on)
     }
 
     /// 禁用被动散热模式（0x7A3 bit6，包内 2026-10-24 三次实测双向确认）。
@@ -1213,6 +1637,9 @@ final class FanControl {
         // 包内 PowerView：基准模式进行中「禁用被动散热模式」被一起锁定
         // （基准序列正占着 0x7A3/0x751，此时改 bit6 会被固件改回）
         if benchmarkMode() { return FanReply(status: -2, result: 0) }
+        if FanControl.ecTransport() == .inou {
+            return modifyX15Bit(X15EC.biosCtrl3, X15EC.passiveCoolingBit, disabled)
+        }
         return modifyBit(EC.biosCtrl3, EC.biosOem3PassiveBit, disabled)
     }
 
@@ -1235,6 +1662,24 @@ final class FanControl {
         if winKeyLocked() == locked {
             return FanReply(status: 0, result: UInt32(locked ? 1 : 0))
         }
+        if FanControl.ecTransport() == .inou {
+            // NUCtool kc_led_hid_rust/keys.rs：0x768 bit0=1 表示 Win 键被锁定；
+            // 0x767 bit0 不是单次 toggle，可能要多写几次 EC 才接受，最多 11 次。
+            for _ in 0..<11 {
+                if winKeyLocked() == locked {
+                    return FanReply(status: 0, result: UInt32(locked ? 1 : 0))
+                }
+                guard let trig = x15Read(X15EC.trigger) else {
+                    return FanReply(status: -1, result: UInt32(winKeyLocked() ? 1 : 0))
+                }
+                _ = x15WriteVerified(X15EC.trigger, trig | X15EC.triggerWinKey)
+                usleep(100_000)
+            }
+            let ok = winKeyLocked() == locked
+            return FanReply(status: ok ? 0 : -1,
+                            result: UInt32(winKeyLocked() ? 1 : 0),
+                            steps: ok ? "" : "X15 Win 键状态未确认")
+        }
         _ = ecWriteVerified(EC.triggerByte, EC.triggerWinLock)
         for _ in 0..<30 {
             usleep(50_000)
@@ -1247,6 +1692,10 @@ final class FanControl {
 
     /// USB 关机充电（0x767 bit4）。无状态回读，返回的只是「触发位写进去了」。
     func triggerUsbCharger() -> FanReply? {
+        if FanControl.ecTransport() == .inou {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0,
+                            steps: "NUC X15 没有已验证的 USB 关机充电触发位")
+        }
         bizLock.lock()
         defer { bizLock.unlock() }
         return ecWriteVerified(EC.triggerByte, EC.triggerUsbCharger)
@@ -1256,6 +1705,11 @@ final class FanControl {
     func triggerFanBoost() -> FanReply? {
         bizLock.lock()
         defer { bizLock.unlock() }
+        // X15 的 Fan Boost 是 0x0751 bit6 持久位（≈6000 RPM），不是 QC71 的 0x767 触发位。
+        if FanControl.ecTransport() == .inou {
+            let f = readByte(X15EC.manualFanCtrl)
+            return x15WriteVerified(X15EC.manualFanCtrl, f | X15EC.fanBoostBit)
+        }
         return ecWriteVerified(EC.triggerByte, EC.triggerFanBoost)
     }
 
@@ -1284,6 +1738,8 @@ final class FanControl {
     /// `rgb` 是 EC 原始档位（0-36），`rgb255` / `hex` 是展开到 0-255 的等价色。
     /// `breathing` = 睡眠展示开关（bit3 反逻辑：0 = 睡时展示灯效）。
     func lightbarStatus() -> [String: Any]? {
+        // X15 LAPAC 没有海岸灯；直接返回 nil，由 API 给出 unsupported 原因。
+        if FanControl.ecTransport() == .inou && !X15EC.isNvidiaKC { return nil }
         guard let ctrl = lbByte(EC.lightbarCtrl),
               let r = lbByte(EC.lightbarRed),
               let g = lbByte(EC.lightbarGreen),
@@ -1292,7 +1748,10 @@ final class FanControl {
         if ctrl & EC.lightbarS0Off != 0 { mode = "off" }        // bit2 关灯位优先级最高
         else if ctrl & EC.lightbarRainbow != 0 { mode = "cycle" }
         else { mode = "static" }
-        let e = [Self.lightbarExpand(r), Self.lightbarExpand(g), Self.lightbarExpand(b)]
+        // X15 真机（Wolfheimkehr 实测）0x0749-0x074B 是直写 0-255，不走 QC71 的 0-36 量化。
+        let x15Direct = FanControl.ecTransport() == .inou && X15EC.isNvidiaKC
+        let e = x15Direct ? [Int(r), Int(g), Int(b)]
+                          : [Self.lightbarExpand(r), Self.lightbarExpand(g), Self.lightbarExpand(b)]
         return ["ctrl": ctrl, "mode": mode,
                 "breathing": (ctrl & EC.lightbarS3Off) == 0,
                 "ap_exist": (ctrl & EC.lightbarAPPresent) != 0,
@@ -1336,6 +1795,21 @@ final class FanControl {
         c |= EC.lightbarAPPresent
         c &= EC.lightbarWritableMask
 
+        // X15 KC：控制字节和 RGB 都走 selector 7；RGB 直写 0-255（不量化）。
+        if FanControl.ecTransport() == .inou {
+            guard X15EC.isNvidiaKC else { return nil }
+            _ = x15WriteVerified(EC.lightbarCtrl, c)
+            if let rgb = rgb, !off {
+                let r = UInt8(max(0, min(255, rgb.count > 0 ? rgb[0] : 0)))
+                let g = UInt8(max(0, min(255, rgb.count > 1 ? rgb[1] : 0)))
+                let b = UInt8(max(0, min(255, rgb.count > 2 ? rgb[2] : 0)))
+                _ = x15WriteVerified(EC.lightbarRed, r)
+                _ = x15WriteVerified(EC.lightbarGreen, g)
+                _ = x15WriteVerified(EC.lightbarBlue, b)
+            }
+            return lightbarStatus()
+        }
+
         ecWriteVerified(EC.lightbarCtrl, c)
 
         // ④ 颜色（状态位之后才落颜色，与原厂「先位后色」一致）
@@ -1356,9 +1830,13 @@ final class FanControl {
     func lightbarAssertAPPresent() -> Bool {
         guard let c = lbByte(EC.lightbarCtrl) else { return false }
         if c & EC.lightbarAPPresent != 0 { return true }
+        if FanControl.ecTransport() == .inou && !X15EC.isNvidiaKC { return true }
         bizLock.lock()
         defer { bizLock.unlock() }
         let want = (c | EC.lightbarAPPresent) & EC.lightbarWritableMask
+        if FanControl.ecTransport() == .inou {
+            return x15WriteVerified(EC.lightbarCtrl, want)?.ok ?? false
+        }
         return ecWriteVerified(EC.lightbarCtrl, want)?.ok ?? false
     }
 
@@ -1369,7 +1847,15 @@ final class FanControl {
     }
 
     func ecWrite(_ addr: UInt32, _ value: UInt32) -> FanReply? {
-        call(SEL_EC_WRITE, addr & 0xFFFF, value & 0xFFFF)
+        // NUC X15 目前只开放只读监控：QC71 的寄存器语义与 X15 不同
+        // （例如 0x0743 在 QC71 是风扇曲线起点，在 X15 却是 NVIDIA TGP 控制），
+        // 在 X15 分支逐项实机验证前，用户态和 kext 双层阻止写入。
+        if FanControl.ecTransport() == .inou {
+            trace(String(format: "ecWrite blocked (NUC X15 read-only): addr=0x%04X value=0x%04X", addr, value))
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0,
+                            steps: "NUC X15：当前版本仅开放只读监控")
+        }
+        return call(SEL_EC_WRITE, addr & 0xFFFF, value & 0xFFFF)
     }
 
     /// 重载：UInt8 掩码常量直接传入（内部加宽）
@@ -1453,12 +1939,686 @@ final class FanControl {
 
     /// 模式状态组：`0x0751`(风扇控制) / `0x0741`(AP exist + 异常位) /
     /// `0x07A5`(ApOem3) / `0x07AB`(功耗档<<4|散热档)，共 4 读。
+    /// X15 分支改为读 0x0751 / 0x0741 / 0x07AB(模式灯) 与官方 GPU/PL 表。
     ///
     /// 只在「控制 / 实验性」页打开时读一次（或写操作后回读），不进轮询。
+    // MARK: - NUC X15 控制（官方 NUC Studio 语义）
+
+    /// X15 专用写：走 selector 7，只有 INOU 通道接受。
+    /// QC71 的 `ecWrite` 仍在用户态拦截 INOU，避免 QC71 同地址不同语义的写入落到 X15。
+    private func x15Write(_ addr: UInt32, _ value: UInt8) -> FanReply? {
+        call(SEL_X15_WRITE, addr & 0xFFFF, UInt32(value))
+    }
+
+    private func x15WriteVerified(_ addr: UInt32, _ value: UInt8, attempts: Int = 3) -> FanReply? {
+        for _ in 0..<max(1, attempts) {
+            _ = x15Write(addr, value)
+            usleep(20_000)
+            let back = UInt8((ecRead(addr)?.result ?? 0) & 0xFF)
+            if back == value { return FanReply(status: 0, result: UInt32(back)) }
+            usleep(60_000)
+        }
+        let back = UInt8((ecRead(addr)?.result ?? 0) & 0xFF)
+        return FanReply(status: back == value ? 0 : -1, result: UInt32(back))
+    }
+
+    private func x15Read(_ addr: UInt32) -> UInt8? {
+        let r = ecRead(addr)
+        guard let r, r.ok else { return nil }
+        return UInt8(r.result & 0xFF)
+    }
+
+    /// X15 读-改-写单个位（调用方自行持 bizLock）。
+    private func modifyX15BitLocked(_ addr: UInt32, _ mask: UInt8, _ on: Bool) -> FanReply? {
+        guard let cur = x15Read(addr) else { return nil }
+        var v = cur
+        if on { v |= mask } else { v &= ~mask }
+        if v == cur { return FanReply(status: 0, result: UInt32(cur)) }
+        return x15WriteVerified(addr, v)
+    }
+
+    private func modifyX15Bit(_ addr: UInt32, _ mask: UInt8, _ on: Bool) -> FanReply? {
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        return modifyX15BitLocked(addr, mask, on)
+    }
+
+    private func x15PL(_ reg: UInt32, fallback: UInt8) -> UInt8 {
+        guard let v = x15Read(reg), (15...150).contains(Int(v)) else { return fallback }
+        return v
+    }
+
+    private func x15DState(_ reg: UInt32, fallback: UInt8) -> UInt8 {
+        guard let v = x15Read(reg), v <= 7 else { return fallback }
+        return v
+    }
+
+    /// NUC X15 官方「散热档位」（Fan Mode：性能/标准/安静）独立写入。
+    /// 只改 0x0751 的 Fan 位（性能 0x10，标准/安静 0x00）与 0x07AB 低半字节（1/2/3），
+    /// 不动 CPU PL / GPU TGP / GPU D-State —— 那些属于独立的「系统功耗设置」。
+    @discardableResult
+    func setX15FanMode(_ level: Int) -> FanReply? {
+        guard let p = X15EC.profile(level: level) else { return nil }
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        var steps: [String] = []
+        var ok = true
+
+        guard let fan0 = x15Read(X15EC.manualFanCtrl),
+              let ledCur = x15Read(X15EC.modeLED) else {
+            return FanReply(status: -1, result: 0, steps: "X15 读取散热档寄存器失败")
+        }
+        if fan0 & X15EC.fanBoostBit != 0 {
+            return FanReply(status: -2, result: 0, steps: "基准模式进行中，散热档位不可调")
+        }
+
+        // 切官方档位前先退出自定义风扇表，避免硬件表继续压着 EC 档位逻辑。
+        if x15FanTableActiveLocked() {
+            let c = clearX15FanTableLocked()
+            ok = ok && (c?.ok ?? false)
+            steps.append("tableOff=\((c?.ok ?? false) ? 1 : 0)")
+        }
+
+        // 0x0751：清 User/High/Turbo，写入本档 Fan 位（性能 0x10，其余 0x00）。
+        let fanWant = (fan0 & ~X15EC.perfModeMask & ~X15EC.fanBoostBit) | p.fanCtrl
+        let f = x15WriteVerified(X15EC.manualFanCtrl, fanWant)
+        let fok = f?.ok ?? false
+        ok = ok && fok
+        steps.append("751=\(fok ? 1 : 0)(0x\(String(format: "%02X", fanWant)))")
+
+        // 0x07AB：保留高半字节，低半字节写 1/2/3（性能/标准/安静），最后落地。
+        let ledWant = (ledCur & 0xF0) | (p.modeLED & 0x0F)
+        let l = x15WriteVerified(X15EC.modeLED, ledWant)
+        let lok = l?.ok ?? false
+        ok = ok && lok
+        steps.append("7AB=\(lok ? 1 : 0)(0x\(String(format: "%02X", ledWant)))")
+
+        let back = readByte(X15EC.modeLED)
+        let landed = (back & 0x0F) == (p.modeLED & 0x0F)
+        return FanReply(status: (ok && landed) ? 0 : -1,
+                        result: UInt32(back), steps: steps.joined(separator: " "))
+    }
+
+    /// NUC X15 官方「系统功耗设置」（Power Mode：性能/平衡/节能）独立写入。
+    /// 只写 CPU PL1/PL2、KC 机型的 GPU TGP 块与 GPU D-State；不改散热档位。
+    @discardableResult
+    func setX15PowerMode(_ level: Int) -> FanReply? {
+        guard let p = X15EC.profile(level: level) else { return nil }
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        var steps: [String] = []
+        var ok = true
+
+        guard let fan0 = x15Read(X15EC.manualFanCtrl) else {
+            return FanReply(status: -1, result: 0, steps: "X15 读取 0x0751 失败")
+        }
+        if fan0 & X15EC.fanBoostBit != 0 {
+            return FanReply(status: -2, result: 0, steps: "基准模式进行中，系统功耗不可调")
+        }
+
+        if X15EC.isNvidiaKC {
+            // KC：NVIDIA TGP 块 0x0743 是 flags（bit0 使能 / bit1 DB / bit2 TGP），必须最后写。
+            guard let gpuFlagCur = x15Read(X15EC.gpuTgpControl) else {
+                return FanReply(status: -1, result: 0, steps: "X15 读取 GPU 档位寄存器失败")
+            }
+            let gpuFlags = (gpuFlagCur & ~0x07) | X15EC.gpuControlBits(p)
+            let g1 = x15WriteVerified(X15EC.gpuCtgp, p.gpuCtgp)
+            let g2 = x15WriteVerified(X15EC.gpuDbCap, p.gpuDbCap)
+            let g3 = x15WriteVerified(X15EC.gpuDbWatt, p.gpuDbWatt)
+            let g4 = x15WriteVerified(X15EC.gpuTgpControl, gpuFlags)
+            for (n, r) in [("gpuCTGP", g1), ("gpuDbCap", g2), ("gpuDbW", g3), ("gpuFlag", g4)] {
+                let pass = r?.ok ?? false
+                ok = ok && pass
+                steps.append("\(n)=\(pass ? 1 : 0)")
+            }
+        } else {
+            // LAPAC（Arc）：没有 NVIDIA TGP 块，也不动 0x072D/0x072E。
+            steps.append("gpuTGP=skip(arc)")
+        }
+
+        // CPU PL：官方 ApplyProfile 读 EC 固化预设，读不到时退回档位表。
+        let pl1 = x15PL(p.pl1DefaultReg, fallback: UInt8(p.pl1))
+        var pl2 = x15PL(p.pl2DefaultReg, fallback: UInt8(p.pl2))
+        if pl2 < pl1 { pl2 = pl1 }
+        let p1 = x15WriteVerified(X15EC.cpuPl1, pl1)
+        let p2 = x15WriteVerified(X15EC.cpuPl2, pl2)
+        let pp1 = p1?.ok ?? false, pp2 = p2?.ok ?? false
+        ok = ok && pp1 && pp2
+        steps.append("PL1=\(pp1 ? 1 : 0)(\(pl1)W) PL2=\(pp2 ? 1 : 0)(\(pl2)W)")
+
+        if X15EC.isNvidiaKC {
+            guard let dsCur = x15Read(X15EC.gpuDState) else {
+                return FanReply(status: -1, result: 0, steps: "X15 读取 GPU D-State 失败")
+            }
+            let dsWant = (dsCur & ~0x07) | (x15DState(p.dStateDefaultReg, fallback: p.dState) & 0x07)
+            let dsr = x15WriteVerified(X15EC.gpuDState, dsWant)
+            let dsok = dsr?.ok ?? false
+            ok = ok && dsok
+            steps.append("DState=\(dsok ? 1 : 0)(\(dsWant & 0x07))")
+        }
+
+        if ok { UserDefaults.standard.set(level, forKey: "SkyCC.x15.powerMode") }
+        return FanReply(status: ok ? 0 : -1,
+                        result: UInt32(readByte(X15EC.cpuPl1)),
+                        steps: steps.joined(separator: " "))
+    }
+
+    /// 应用 NUC Studio 三档之一：GPU 功率块（CTGP/DB，最后写 0x0743 使能）→
+    /// CPU PL1/PL2（优先 EC 固化预设）→ GPU D-State → 0x0751 Fan 位 → 0x07AB 模式灯。
+    /// 0x07AB 最后写，和官方控制台一样作为「整组设置落地」的收尾信号。
+    @discardableResult
+    func setX15PowerProfile(_ level: Int) -> FanReply? {
+        guard let p = X15EC.profile(level: level) else { return nil }
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        var steps: [String] = []
+        var ok = true
+
+        // 切官方档位前先退出自定义风扇表，避免硬件表继续压着 EC 档位逻辑。
+        if x15FanTableActiveLocked() {
+            let c = clearX15FanTableLocked()
+            ok = ok && (c?.ok ?? false)
+            steps.append("tableOff=\((c?.ok ?? false) ? 1 : 0)")
+        }
+
+        // 先读齐需要保留其它位的寄存器；读失败就不动 EC，避免把别的位清零。
+        guard let fan0 = x15Read(X15EC.manualFanCtrl),
+              let ledCur = x15Read(X15EC.modeLED) else {
+            return FanReply(status: -1, result: 0, steps: "X15 读取当前档位寄存器失败")
+        }
+
+        // Fan Boost 与固件档位互斥：先清 0x0751 bit6。
+        var fanBase = fan0
+        if fan0 & X15EC.fanBoostBit != 0 {
+            let r = x15WriteVerified(X15EC.manualFanCtrl, fan0 & ~X15EC.fanBoostBit)
+            let pass = r?.ok ?? false
+            ok = ok && pass
+            fanBase = fan0 & ~X15EC.fanBoostBit
+            steps.append("boostOff=\(pass ? 1 : 0)")
+        }
+
+        if X15EC.isNvidiaKC {
+            // KC：NVIDIA TGP 块 0x0743 是 flags（bit0 使能 / bit1 DB / bit2 TGP），必须最后写。
+            guard let gpuFlagCur = x15Read(X15EC.gpuTgpControl) else {
+                return FanReply(status: -1, result: 0, steps: "X15 读取 GPU 档位寄存器失败")
+            }
+            let gpuFlags = (gpuFlagCur & ~0x07) | X15EC.gpuControlBits(p)
+            let g1 = x15WriteVerified(X15EC.gpuCtgp, p.gpuCtgp)
+            let g2 = x15WriteVerified(X15EC.gpuDbCap, p.gpuDbCap)
+            let g3 = x15WriteVerified(X15EC.gpuDbWatt, p.gpuDbWatt)
+            let g4 = x15WriteVerified(X15EC.gpuTgpControl, gpuFlags)
+            for (n, r) in [("gpuCTGP", g1), ("gpuDbCap", g2), ("gpuDbW", g3), ("gpuFlag", g4)] {
+                let pass = r?.ok ?? false
+                ok = ok && pass
+                steps.append("\(n)=\(pass ? 1 : 0)")
+            }
+        } else {
+            // LAPAC（Arc）：没有 NVIDIA TGP 块，也不动 0x072D/0x072E
+            // （NUCtool 的 LAPAC GPU PL 是独立字段，官方档位默认值未在本地资料中确认）。
+            steps.append("gpuTGP=skip(arc)")
+        }
+
+        // CPU PL：官方 ApplyProfile 读 EC 固化预设，读不到时退回档位表。
+        let pl1 = x15PL(p.pl1DefaultReg, fallback: UInt8(p.pl1))
+        var pl2 = x15PL(p.pl2DefaultReg, fallback: UInt8(p.pl2))
+        if pl2 < pl1 { pl2 = pl1 }
+        let p1 = x15WriteVerified(X15EC.cpuPl1, pl1)
+        let p2 = x15WriteVerified(X15EC.cpuPl2, pl2)
+        let pp1 = p1?.ok ?? false, pp2 = p2?.ok ?? false
+        ok = ok && pp1 && pp2
+        steps.append("PL1=\(pp1 ? 1 : 0)(\(pl1)W) PL2=\(pp2 ? 1 : 0)(\(pl2)W)")
+
+        if X15EC.isNvidiaKC {
+            guard let dsCur = x15Read(X15EC.gpuDState) else {
+                return FanReply(status: -1, result: 0, steps: "X15 读取 GPU D-State 失败")
+            }
+            // GPU D-State：0x078B 低 3 位，官方档位预设 性能/平衡=1、节能=2。
+            let dsWant = (dsCur & ~0x07) | (x15DState(p.dStateDefaultReg, fallback: p.dState) & 0x07)
+            let dsr = x15WriteVerified(X15EC.gpuDState, dsWant)
+            let dsok = dsr?.ok ?? false
+            ok = ok && dsok
+            steps.append("DState=\(dsok ? 1 : 0)(\(dsWant & 0x07))")
+        }
+
+        // 0x0751：清 User/High/Turbo 与 FanBoost，写入本档 Fan 位（性能 0x10，其余 0x00）。
+        let fanWant = (fanBase & ~X15EC.perfModeMask & ~X15EC.fanBoostBit) | p.fanCtrl
+        let f = x15WriteVerified(X15EC.manualFanCtrl, fanWant)
+        let fok = f?.ok ?? false
+        ok = ok && fok
+        steps.append("751=\(fok ? 1 : 0)(0x\(String(format: "%02X", fanWant)))")
+
+        // 0x07AB：保留高半字节，低半字节写 1/2/3（性能/平衡/安静），最后落地。
+        let ledWant = (ledCur & 0xF0) | (p.modeLED & 0x0F)
+        let l = x15WriteVerified(X15EC.modeLED, ledWant)
+        let lok = l?.ok ?? false
+        ok = ok && lok
+        steps.append("7AB=\(lok ? 1 : 0)(0x\(String(format: "%02X", ledWant)))")
+
+        let back = readByte(X15EC.modeLED)
+        let landed = (back & 0x0F) == (p.modeLED & 0x0F)
+        if ok && landed { UserDefaults.standard.set(level, forKey: "SkyCC.x15.powerMode") }
+        return FanReply(status: (ok && landed) ? 0 : -1,
+                        result: UInt32(back), steps: steps.joined(separator: " "))
+    }
+
+    /// NUC Studio Benchmark 预设（真机验证）：FanBoost(0x0751 bit6) + PL1=100 / PL2=110。
+    /// 关闭时清 FanBoost，并按当前 0x7AB 档位恢复该档出厂 PL 预设。
+    @discardableResult
+    func setX15BenchmarkMode(_ on: Bool) -> FanReply? {
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        var steps: [String] = []
+        var ok = true
+
+        // Fan Boost 期间硬件曲线表会互相抢风扇，先退出表模式。
+        if on && x15FanTableActiveLocked() {
+            let c = clearX15FanTableLocked()
+            ok = ok && (c?.ok ?? false)
+            steps.append("tableOff=\((c?.ok ?? false) ? 1 : 0)")
+        }
+
+        guard let fanCur = x15Read(X15EC.manualFanCtrl) else {
+            return FanReply(status: -1, result: 0, steps: "X15 读取 0x0751 失败")
+        }
+        let fanWant = on ? (fanCur | X15EC.fanBoostBit) : (fanCur & ~X15EC.fanBoostBit)
+        let f = x15WriteVerified(X15EC.manualFanCtrl, fanWant)
+        let fok = f?.ok ?? false
+        ok = ok && fok
+        steps.append("751=\(fok ? 1 : 0)(0x\(String(format: "%02X", fanWant)))")
+
+        if on {
+            let p1 = x15WriteVerified(X15EC.cpuPl1, X15EC.benchmarkPL1)
+            let p2 = x15WriteVerified(X15EC.cpuPl2, X15EC.benchmarkPL2)
+            let ok1 = p1?.ok ?? false, ok2 = p2?.ok ?? false
+            ok = ok && ok1 && ok2
+            steps.append("PL1=\(ok1 ? 1 : 0)(\(X15EC.benchmarkPL1)W) PL2=\(ok2 ? 1 : 0)(\(X15EC.benchmarkPL2)W)")
+        } else {
+            let led = x15Read(X15EC.modeLED) ?? 2
+            let saved = UserDefaults.standard.integer(forKey: "SkyCC.x15.powerMode")
+            let p = X15EC.profile(level: saved) ?? X15EC.profile(modeLED: led) ?? X15EC.balanced
+            let pl1 = x15PL(p.pl1DefaultReg, fallback: UInt8(p.pl1))
+            var pl2 = x15PL(p.pl2DefaultReg, fallback: UInt8(p.pl2))
+            if pl2 < pl1 { pl2 = pl1 }
+            let p1 = x15WriteVerified(X15EC.cpuPl1, pl1)
+            let p2 = x15WriteVerified(X15EC.cpuPl2, pl2)
+            let ok1 = p1?.ok ?? false, ok2 = p2?.ok ?? false
+            ok = ok && ok1 && ok2
+            steps.append("PL1=\(ok1 ? 1 : 0)(\(pl1)W) PL2=\(ok2 ? 1 : 0)(\(pl2)W) restore=\(p.name)")
+        }
+
+        let back = readByte(X15EC.manualFanCtrl)
+        let landed = ((back & X15EC.fanBoostBit) != 0) == on
+        return FanReply(status: (ok && landed) ? 0 : -1,
+                        result: UInt32(back), steps: steps.joined(separator: " "))
+    }
+
+    // MARK: - NUC X15 硬件风扇曲线表（0x0F00-0x0F5F / 0x07C5 / 0x07C6）
+    //
+    // 依据 LAPKC71F-Tux 的 set_fan_table / fan_table_writes（与 NUCtool 同序）：
+    // ① 清 0x0751 bit4/5/7 并让 0x07AB 低半字节回到 2（标准）；
+    // ② 置 0x0741 bit0（AP OEM 接管）、0x07C5=0x80（CPU/GPU 双表）、0x07C6=0x04；
+    // ③ 写 16 个槽位（槽 0 固定 20/17/0，槽 1…15 按曲线展开，占空比 = 百分比×2）。
+    // 曲线由 EC 硬件闭环执行，进程不再每 2 秒写 0x751。
+
+    private func x15FanTableActiveLocked() -> Bool {
+        guard FanControl.ecTransport() == .inou else { return false }
+        let en = x15Read(X15EC.fanTableEnable) ?? 0
+        let split = x15Read(X15EC.fanSplit) ?? 0
+        return (en & X15EC.fanTableEnableBit) != 0 || (split & X15EC.fanSplitEnable) != 0
+    }
+
+    /// 清除 X15 风扇表并交还 EC 内置曲线（调用方需持 bizLock）。
+    @discardableResult
+    private func clearX15FanTableLocked() -> FanReply? {
+        guard FanControl.ecTransport() == .inou else {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0)
+        }
+        guard x15FanTableActiveLocked() else {
+            return FanReply(status: 0, result: 0, steps: "table=already-off")
+        }
+        // 槽 0 duty=0xFF 是「交还 EC 自动曲线」的哨兵；up/down 清零。
+        _ = x15Write(X15EC.fanTableCPUDuty, 0xFF)
+        _ = x15Write(X15EC.fanTableGPUDuty, 0xFF)
+        for i in 0..<16 {
+            let a = UInt32(i)
+            _ = x15Write(X15EC.fanTableCPUUp + a, 0)
+            _ = x15Write(X15EC.fanTableCPUDown + a, 0)
+            _ = x15Write(X15EC.fanTableGPUUp + a, 0)
+            _ = x15Write(X15EC.fanTableGPUDown + a, 0)
+        }
+        let s = x15WriteVerified(X15EC.fanSplit, 0)
+        let e = x15WriteVerified(X15EC.fanTableEnable, 0)
+        let ok = (s?.ok ?? false) && (e?.ok ?? false)
+        return FanReply(status: ok ? 0 : -1,
+                        result: UInt32(readByte(X15EC.fanTableEnable)),
+                        steps: "split=\(s?.ok == true ? 1 : 0) enable=\(e?.ok == true ? 1 : 0)")
+    }
+
+    /// 上传自定义风扇曲线到 X15 硬件表，由 EC 自己闭环调速。
+    @discardableResult
+    func setX15FanCurve(_ cfg: FanCurveConfig) -> FanReply? {
+        guard FanControl.ecTransport() == .inou else {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0)
+        }
+        bizLock.lock()
+        defer { bizLock.unlock() }
+
+        // Benchmark 是顶层覆盖态，和自定义曲线互斥。
+        if (readByte(X15EC.manualFanCtrl) & X15EC.fanBoostBit) != 0 {
+            return FanReply(status: -2, result: 0, steps: "基准模式进行中，请先关闭 Benchmark")
+        }
+        var ok = true
+        let pts = cfg.sortedPoints
+        guard pts.count >= 2 else {
+            return FanReply(status: -1, result: 0, steps: "曲线至少需要 2 个点")
+        }
+
+        // ① Normal 模式 + 标准模式灯（低半字节 2）。
+        let fan0 = x15Read(X15EC.manualFanCtrl) ?? 0
+        if fan0 & (X15EC.perfModeMask | X15EC.fanBoostBit) != 0 {
+            let want = fan0 & ~X15EC.perfModeMask & ~X15EC.fanBoostBit
+            ok = (x15WriteVerified(X15EC.manualFanCtrl, want)?.ok ?? false) && ok
+        }
+        let led0 = x15Read(X15EC.modeLED) ?? 0
+        if (led0 & 0x0F) != X15EC.balanced.modeLED {
+            let want = (led0 & 0xF0) | X15EC.balanced.modeLED
+            ok = (x15WriteVerified(X15EC.modeLED, want)?.ok ?? false) && ok
+        }
+        let ap0 = x15Read(X15EC.apOem) ?? 0
+        if (ap0 & 0x01) == 0 {
+            ok = (x15WriteVerified(X15EC.apOem, ap0 | 0x01)?.ok ?? false) && ok
+        }
+
+        // ② 使能 CPU/GPU 双表与表引擎。
+        ok = (x15WriteVerified(X15EC.fanSplit, X15EC.fanSplitEnable)?.ok ?? false) && ok
+        ok = (x15WriteVerified(X15EC.fanTableEnable, X15EC.fanTableEnableBit)?.ok ?? false) && ok
+
+        // ③ 写表：槽 0 固定，槽 1…15 在曲线温度范围均匀取点。
+        let lo = pts.first!.temp, hi = max(pts.last!.temp, pts.first!.temp + 1)
+        var writes: [(UInt32, UInt8)] = []
+        writes.append((X15EC.fanTableCPUUp, 20))
+        writes.append((X15EC.fanTableCPUDown, 17))
+        writes.append((X15EC.fanTableCPUDuty, 0))
+        writes.append((X15EC.fanTableGPUUp, 20))
+        writes.append((X15EC.fanTableGPUDown, 17))
+        writes.append((X15EC.fanTableGPUDuty, 0))
+        for i in 1...15 {
+            let temp = Int((Double(lo) + Double(hi - lo) * Double(i) / 15.0).rounded())
+            let level = pts.isEmpty ? 0 : cfg.level(for: temp)
+            let duty = UInt8(max(0, min(200, level * 200 / FanCurveConfig.levelMax)))
+            let up = UInt8(max(0, min(255, temp)))
+            let down = UInt8(max(0, Int(up) - 3))
+            let a = UInt32(i)
+            writes.append((X15EC.fanTableCPUUp + a, up))
+            writes.append((X15EC.fanTableCPUDown + a, down))
+            writes.append((X15EC.fanTableCPUDuty + a, duty))
+            writes.append((X15EC.fanTableGPUUp + a, up))
+            writes.append((X15EC.fanTableGPUDown + a, down))
+            writes.append((X15EC.fanTableGPUDuty + a, duty))
+        }
+        for (addr, value) in writes {
+            if (x15Write(addr, value)?.ok ?? false) == false { ok = false }
+        }
+
+        // 抽查关键槽位 + 表使能，确认 EC 真的收下。
+        let enBack = x15Read(X15EC.fanTableEnable) ?? 0
+        let duty1 = x15Read(X15EC.fanTableCPUDuty + 1) ?? 0
+        let duty15 = x15Read(X15EC.fanTableGPUDuty + 15) ?? 0
+        let expect1 = writes.first(where: { $0.0 == X15EC.fanTableCPUDuty + 1 })?.1 ?? 0
+        let expect15 = writes.first(where: { $0.0 == X15EC.fanTableGPUDuty + 15 })?.1 ?? 0
+        let landed = (enBack & X15EC.fanTableEnableBit) != 0
+            && duty1 == expect1 && duty15 == expect15
+        return FanReply(status: (ok && landed) ? 0 : -1,
+                        result: UInt32(enBack),
+                        steps: "writes=96 enable=\((enBack & X15EC.fanTableEnableBit) != 0 ? 1 : 0) "
+                             + "d1=\(duty1)/\(expect1) d15=\(duty15)/\(expect15)")
+    }
+
+    // MARK: - NUC X15 LAPAC 旧版 EC 键盘（0x07EA/0x07EB + RGB 0x0769-0x076B / 0x07EC-0x07EE）
+    //
+    // NUCtool 对非 LAPKC（Arc）机型使用这条旧版路径；LAPAC 没有 ITE 全键 HID 与海岸灯。
+    // 状态位：bit4=0 开灯 / 1 关灯，bit5=彩虹，低 4 位 0x08…0x0C = 亮度 0…4。
+
+    private func x15LegacyKbdDecode(_ state: UInt8) -> (enabled: Bool, brightness: Int, rainbow: Bool) {
+        let low = Int(state & 0x0F)
+        let b: Int
+        if (0x08...0x0C).contains(low) { b = low - 0x08 }
+        else if (0x01...0x04).contains(low) { b = low }
+        else { b = 0 }
+        return ((state & X15EC.kbdApply) == 0, max(0, min(4, b)), (state & X15EC.kbdRainbow) != 0)
+    }
+
+    private func x15LegacyKbdStateByte(enabled: Bool, brightness: Int, rainbow: Bool) -> UInt8 {
+        let b = UInt8(max(0, min(4, brightness)))
+        var v: UInt8 = X15EC.kbdACLowNibble + b
+        if !enabled { v |= X15EC.kbdApply }
+        if rainbow { v |= X15EC.kbdRainbow }
+        return v
+    }
+
+    /// X15 键盘状态（KC 返回 HID 标记；LAPAC 返回旧版 EC 键盘字段）。
+    func x15KeyboardStatus() -> [String: Any] {
+        guard FanControl.kextLoaded(), FanControl.ecTransport() == .inou else {
+            return ["available": false, "error": "当前不是 NUC X15 EC 通道"]
+        }
+        if X15EC.isNvidiaKC {
+            return ["available": true, "mode": "hid", "variant": "kc"]
+        }
+        guard let stAC = x15Read(X15EC.kbdStateAC),
+              let stDC = x15Read(X15EC.kbdStateDC),
+              let r = x15Read(X15EC.kbdRGBAC.0),
+              let g = x15Read(X15EC.kbdRGBAC.1),
+              let b = x15Read(X15EC.kbdRGBAC.2) else {
+            return ["available": false, "error": "X15 旧版键盘 EC 读取失败"]
+        }
+        let d = x15LegacyKbdDecode(stAC)
+        let dc = x15LegacyKbdDecode(stDC)
+        return ["available": true, "mode": "legacy-ec", "variant": "arc",
+                "enabled": d.enabled && dc.enabled,
+                "brightness": d.brightness,
+                "rainbow": d.rainbow,
+                "red": Int(r), "green": Int(g), "blue": Int(b),
+                "hex": String(format: "%02x%02x%02x", r, g, b),
+                "ac_state": Int(stAC), "dc_state": Int(stDC),
+                "brightness_max": 4]
+    }
+
+    private func x15LegacyKbdWrite(enabled: Bool, brightness: Int, rainbow: Bool,
+                                   red: UInt8, green: UInt8, blue: UInt8) -> FanReply? {
+        guard FanControl.ecTransport() == .inou, !X15EC.isNvidiaKC else {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0)
+        }
+        bizLock.lock()
+        defer { bizLock.unlock() }
+        var ok = true
+        // 颜色先落 AC/DC 两组，再写 AC/DC 状态字节（官方旧版键盘设置分别写两组寄存器）。
+        for (addr, val) in [(X15EC.kbdRGBAC.0, red), (X15EC.kbdRGBAC.1, green), (X15EC.kbdRGBAC.2, blue),
+                            (X15EC.kbdRGBDC.0, red), (X15EC.kbdRGBDC.1, green), (X15EC.kbdRGBDC.2, blue)] {
+            if (x15Write(addr, val)?.ok ?? false) == false { ok = false }
+        }
+        let state = x15LegacyKbdStateByte(enabled: enabled, brightness: brightness, rainbow: rainbow)
+        let a = x15WriteVerified(X15EC.kbdStateAC, state)
+        let b = x15WriteVerified(X15EC.kbdStateDC, state)
+        ok = ok && (a?.ok ?? false) && (b?.ok ?? false)
+        let back = x15Read(X15EC.kbdStateAC) ?? 0
+        let landed = x15LegacyKbdDecode(back).enabled == enabled
+        return FanReply(status: ok && landed ? 0 : -1, result: UInt32(back),
+                        steps: "state=\(a?.ok == true ? 1 : 0)/\(b?.ok == true ? 1 : 0) back=0x\(String(format: "%02X", back))")
+    }
+
+    private func setX15LegacyKeyboard(enabled: Bool) -> FanReply? {
+        guard FanControl.ecTransport() == .inou, !X15EC.isNvidiaKC else {
+            return FanReply(status: Int32(kIOReturnUnsupported), result: 0)
+        }
+        let st = x15KeyboardStatus()
+        let cur = x15LegacyKbdDecode(UInt8((st["ac_state"] as? Int) ?? 0x08))
+        let r = UInt8((st["red"] as? Int) ?? 0)
+        let g = UInt8((st["green"] as? Int) ?? 0)
+        let b = UInt8((st["blue"] as? Int) ?? 0)
+        return x15LegacyKbdWrite(enabled: enabled, brightness: cur.brightness,
+                                 rainbow: cur.rainbow, red: r, green: g, blue: b)
+    }
+
+    private var x15KeyboardProfileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SkyCC", isDirectory: true)
+            .appendingPathComponent("x15_keyboard.json")
+    }
+
+    private func saveX15KeyboardProfile(_ status: [String: Any]) {
+        guard (status["available"] as? Bool) == true,
+              (status["mode"] as? String) == "legacy-ec" else { return }
+        let p: [String: Any] = [
+            "enabled": status["enabled"] as? Bool ?? true,
+            "brightness": status["brightness"] as? Int ?? 2,
+            "rainbow": status["rainbow"] as? Bool ?? false,
+            "hex": status["hex"] as? String ?? "ffffff",
+        ]
+        let dir = x15KeyboardProfileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: p) {
+            try? data.write(to: x15KeyboardProfileURL)
+        }
+    }
+
+    /// helper 启动时恢复 LAPAC 旧版 EC 键盘（KC 由 ITE HID 存档恢复）。
+    func x15KeyboardRestoreOnStartup() {
+        guard FanControl.ecTransport() == .inou, !X15EC.isNvidiaKC else { return }
+        guard let data = try? Data(contentsOf: x15KeyboardProfileURL),
+              let p = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        _ = x15KeyboardApply(p)
+    }
+
+    /// API /api/x15kbd：读取或更新 LAPAC 旧版 EC 键盘。
+    func x15KeyboardApply(_ params: [String: Any]) -> [String: Any] {
+        guard FanControl.kextLoaded(), FanControl.ecTransport() == .inou else {
+            return ["ok": false, "error": "当前不是 NUC X15 EC 通道"]
+        }
+        if X15EC.isNvidiaKC {
+            return ["ok": false, "error": "LAPKC 键盘由 ITE HID 路径管理，不使用旧版 EC 接口"]
+        }
+        let st = x15KeyboardStatus()
+        guard (st["available"] as? Bool) == true else {
+            return ["ok": false, "error": (st["error"] as? String) ?? "键盘状态不可用"]
+        }
+        let enabled = (params["enabled"] as? Bool) ?? (st["enabled"] as? Bool ?? true)
+        let brightness = max(0, min(4, (params["brightness"] as? Int)
+            ?? (st["brightness"] as? Int ?? 2)))
+        let rainbow = (params["rainbow"] as? Bool) ?? (st["rainbow"] as? Bool ?? false)
+        var r = UInt8((st["red"] as? Int) ?? 0)
+        var g = UInt8((st["green"] as? Int) ?? 0)
+        var b = UInt8((st["blue"] as? Int) ?? 0)
+        if let hex = params["hex"] as? String {
+            let hx = hex.replacingOccurrences(of: "#", with: "")
+            if hx.count == 6, let v = UInt32(hx, radix: 16) {
+                r = UInt8((v >> 16) & 0xFF); g = UInt8((v >> 8) & 0xFF); b = UInt8(v & 0xFF)
+            }
+        }
+        let rep = x15LegacyKbdWrite(enabled: enabled, brightness: brightness,
+                                    rainbow: rainbow, red: r, green: g, blue: b)
+        let now = x15KeyboardStatus()
+        if rep?.ok == true { saveX15KeyboardProfile(now) }
+        return ["ok": rep?.ok ?? false, "reply": rep?.dict ?? NSNull(), "status": now]
+    }
+
     func modeStatus() -> [String: Any] {
         func byteOf(_ r: FanReply?) -> UInt8 {
             UInt8((r?.result ?? 0) & 0xFF)
         }
+
+        // NUC X15：0x07AB 是 NUC Studio 模式灯（1=性能 / 2=均衡 / 3=安静），
+        // 不是 QC71 的「功耗档<<4 | 散热档」；0x0751 是 Balanced 0x00 /
+        // Performance 0x10 / Fan Boost 0x40。这里按官方三档解码成既有字段，
+        // 让界面显示真实模式；写入走 selector 7（仅 KC 已启用，Arc 只读）。
+        if FanControl.ecTransport() == .inou {
+            let ctrl = ecRead(X15EC.manualFanCtrl)
+            let ctrl1 = ecRead(X15EC.apOem)
+            let led = ecRead(X15EC.modeLED)
+            let gpuCtrl = ecRead(X15EC.gpuTgpControl)
+            let gpuCtgp = ecRead(X15EC.gpuCtgp)
+            let gpuDb = ecRead(X15EC.gpuDbWatt)
+            let pl1R = ecRead(X15EC.cpuPl1)
+            let pl2R = ecRead(X15EC.cpuPl2)
+            let tableR = ecRead(X15EC.fanTableEnable)
+            // 模式判定只依赖 0x0751 / 0x0741 / 0x07AB；GPU/PL 是诊断读取，
+            // 某一项失败不应让整个模式快照被判无效。
+            let readOK = [ctrl, ctrl1, led].allSatisfy { ($0?.ok ?? false) }
+            let v = byteOf(ctrl)
+            let ledNibble = byteOf(led) & 0x0F
+            let boost = (v & 0x40) != 0
+            let tableActive = (byteOf(tableR) & X15EC.fanTableEnableBit) != 0
+            // 与 NUC Studio 读回一致：0x0743 bit0 使能时，GPU 功率 = 80 + CTGP + DB。
+            // Arc 版（LAPAC）的 0x0743 不是 NVIDIA TGP 块，不能按此公式解读。
+            let gpuControl = byteOf(gpuCtrl)
+            let gpuPower: Any = X15EC.isNvidiaKC
+                ? ((gpuControl & 0x01) != 0 ? 80 + Int(byteOf(gpuCtgp)) + Int(byteOf(gpuDb)) : 80)
+                : NSNull()
+            // 散热档（Fan Mode）由 0x0751 / 0x07AB 决定，与功耗档相互独立。
+            let fanProfile: X15EC.PowerProfile
+            if boost {
+                fanProfile = X15EC.performance
+            } else if ledNibble == 3 {
+                fanProfile = X15EC.quiet
+            } else if ledNibble == 1 || (v & 0x10) != 0 {
+                fanProfile = X15EC.performance
+            } else {
+                fanProfile = X15EC.balanced
+            }
+            let fanLevel = boost ? 0 : fanProfile.level
+
+            // 功耗档（Power Mode）按当前 CPU PL1/PL2 与该档 EC 预设比对得出，
+            // 不看 0x07AB，这样「标准风扇 + 性能功耗」这类官方独立组合能正确回读。
+            let curPL1 = Int(byteOf(pl1R)), curPL2 = Int(byteOf(pl2R))
+            var powerProfile: X15EC.PowerProfile = X15EC.balanced
+            var bestScore = Int.max
+            if !boost && curPL1 > 0 && curPL2 > 0 {
+                for lv in 1...3 {
+                    guard let cand = X15EC.profile(level: lv) else { continue }
+                    let c1 = Int(x15PL(cand.pl1DefaultReg, fallback: UInt8(cand.pl1)))
+                    var c2 = Int(x15PL(cand.pl2DefaultReg, fallback: UInt8(cand.pl2)))
+                    if c2 < c1 { c2 = c1 }
+                    let score = abs(curPL1 - c1) + abs(curPL2 - c2)
+                    if score < bestScore { bestScore = score; powerProfile = cand }
+                }
+            } else if !boost {
+                let saved = UserDefaults.standard.integer(forKey: "SkyCC.x15.powerMode")
+                powerProfile = X15EC.profile(level: saved) ?? X15EC.profile(modeLED: ledNibble) ?? X15EC.balanced
+            } else {
+                powerProfile = X15EC.performance
+            }
+            let powerLevel = boost ? 0 : powerProfile.level
+            return [
+                "fan_ctrl": v,
+                "ctrl_1": byteOf(ctrl1),
+                "_read_ok": readOK,
+                "manual": false,
+                "benchmark": boost,
+                "fan_abnormal": (byteOf(ctrl1) & 0x20) != 0,
+                "actual": boost ? "boost" : "normal",
+                "actual_level": 0,
+                "profile": 0,
+                "modeindex": boost ? 0 : powerProfile.modeIndex,
+                "thermal_level": fanLevel,
+                "power_level": powerLevel,
+                "x15_fan_level": fanLevel,
+                "x15_power_level": powerLevel,
+                "mode": tableActive ? "X15_TABLE" : (boost ? "BOOST" : "AUTO"),
+                "platform": "nuc-x15",
+                "x15_profile": powerProfile.name,
+                "x15_fan_profile": fanProfile.name,
+                "x15_gpu_power": gpuPower,
+                "x15_cpu_pl1": Int(byteOf(pl1R)),
+                "x15_cpu_pl2": Int(byteOf(pl2R)),
+                "x15_variant": X15EC.isNvidiaKC ? "kc" : "arc",
+                "x15_gpu": X15EC.isNvidiaKC ? (X15EC.isRTX3060 ? "3060" : "3070") : "arc",
+                "x15_write_supported": true,
+                "x15_lightbar": X15EC.isNvidiaKC,
+                "x15_legacy_keyboard": !X15EC.isNvidiaKC,
+                "x15_fan_table_active": tableActive,
+                "read_only": false,
+            ]
+        }
+
         let ctrl = ecRead(EC.fanCtrl)
         let ctrl1 = ecRead(EC.ctrl1)
         let c3 = ecRead(EC.ctrl3)
@@ -1628,6 +2788,22 @@ enum FanStateStore {
         }
         let fc = FanControl.shared
         let r: FanReply?
+        // NUC X15：恢复用户上次选的官方档位/Benchmark 或硬件曲线表；KC 与 LAPAC 都走
+        // selector 7 公共序列（Arc 的 LAPAC 不碰 NVIDIA TGP 块与海岸灯）。
+        if FanControl.ecTransport() == .inou {
+            switch st["mode"] as? String ?? "normal" {
+            case "boost":
+                r = fc.setBenchmarkMode(true)
+            case "custom":
+                r = FanReply(status: Int32(kIOReturnUnsupported), result: 0,
+                             steps: "NUC X15：手动定速未开放，请用官方三档、Benchmark 或硬件曲线表")
+            case "curve":
+                r = fc.setX15FanCurve(FanCurveStore.load() ?? FanCurveConfig.default)
+            default:
+                r = fc.setMode("normal")
+            }
+            return ["ok": r?.ok ?? false, "reply": r?.dict ?? NSNull(), "state": st]
+        }
         if st["mode"] as? String == "custom" {
             r = fc.setLevel(st["level"] as? Int ?? 0)
         } else if st["mode"] as? String == "curve" {

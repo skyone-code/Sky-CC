@@ -31,17 +31,19 @@ final class DriverInstallCenter: ObservableObject {
     @Published var llama = Slot()      // 2026-12-11：组件卡一（Hackintosh-cuda-llama，CUDA sm_75 包）
     @Published var pytorch = Slot()    // 2026-12-13：组件卡二（Hackintosh-cuda-pytorch）
     @Published var userland = Slot()   // 2026-12-14：组件卡三（CUDA 用户态底座，llama/pytorch 链接它）
+    @Published var triton = Slot()     // 2026-12-25：组件卡四（Cuda-triton，PyTorch Inductor CUDA 编译依赖）
 
     /// 哪个驱动通道
     enum Kind {
-        case nvidia, network, llama, pytorch, userland
+        case nvidia, network, llama, pytorch, userland, triton
 
-        /// 组件 id → 槽位通道（仅组件三张卡用）
+        /// 组件 id → 槽位通道（组件卡用）
         static func from(componentId: String) -> Kind? {
             switch componentId {
             case "llama":    return .llama
             case "pytorch":  return .pytorch
             case "userland": return .userland
+            case "triton":   return .triton
             default:         return nil
             }
         }
@@ -54,6 +56,7 @@ final class DriverInstallCenter: ObservableObject {
         case .llama:    return llama
         case .pytorch:  return pytorch
         case .userland: return userland
+        case .triton:   return triton
         }
     }
 
@@ -66,6 +69,7 @@ final class DriverInstallCenter: ObservableObject {
         case .llama:    llama = fresh
         case .pytorch:  pytorch = fresh
         case .userland: userland = fresh
+        case .triton:   triton = fresh
         }
     }
 
@@ -86,6 +90,9 @@ final class DriverInstallCenter: ObservableObject {
         case .userland:
             if let phase { userland.phase = phase }
             if let log { userland.log = log }
+        case .triton:
+            if let phase { triton.phase = phase }
+            if let log { triton.log = log }
         }
     }
 
