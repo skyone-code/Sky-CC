@@ -381,6 +381,12 @@ struct SystemIdentitySection: View {
     @State private var serial: String?
     @State private var dimms: [[String: String]] = []
 
+    /// 硬件在运行期不会变：整个进程只探测一次，切页/切回页面复用结果，
+    /// 不再每次出现都拉起 system_profiler（SPHardwareDataType + SPMemoryDataType）。
+    private static var probeDone = false
+    private static var cachedSerial: String?
+    private static var cachedDimms: [[String: String]] = []
+
     var body: some View {
         Grid(horizontalSpacing: 14, verticalSpacing: 14) {
             // 设备 / 系统双列身份卡：扁平 5 行，每行图标 + 标签 + 右对齐数值。
@@ -603,6 +609,11 @@ struct SystemIdentitySection: View {
     // MARK: - 一次性探测（序列号 / 内存条）
 
     private func probe() async {
+        if Self.probeDone {
+            serial = Self.cachedSerial
+            dimms = Self.cachedDimms
+            return
+        }
 #if SKYCC_UI_PREVIEW
         switch UIPreview.variant {
         case .qc71:
@@ -658,6 +669,9 @@ struct SystemIdentitySection: View {
             }
             dimms = items
         }
+        Self.cachedSerial = serial
+        Self.cachedDimms = dimms
+        Self.probeDone = true
 #endif
     }
 

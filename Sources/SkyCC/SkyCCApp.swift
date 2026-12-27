@@ -132,7 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
         guard event.eventClass == AEEventClass(kCoreEventClass),
               event.eventID == AEEventID(kAEOpenApplication) else { return false }
-        return event.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil
+        // 登录项标记在 keyAEPropData 参数的枚举值里，不是单独的 'logi' 参数。
+        // 之前按 paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) 查恒为 nil，
+        // 导致登录项启动被误判成手动打开，0.2s 后把主窗口叫出来。
+        return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?
+            .enumCodeValue == keyAELaunchedAsLogInItem
     }
 
     /// 单实例闸门。**必须在这里**（窗口还没建出来的时刻）：以前放在
@@ -238,6 +242,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // 菜单栏监控图标（AppKit 状态项，Stats 同款）：开关在「系统」页
         MenuBarMonitors.shared.start()
+        // 音频增强总开关持久化：应用启动完成即恢复，不依赖主窗口是否打开（登录项静默启动同样生效）
+        AudioEnhanceModel.shared.restoreSavedStateIfNeeded()
         // 2.7.8：接管触控板左上角双击手势（固件合成 Ctrl+Cmd+F13，见 GestureHotkey.swift）
         // 必须常驻后台也能生效 —— 所以放在 delegate 而不是某个页面的 onAppear 里
         GestureHotkey.shared.start()

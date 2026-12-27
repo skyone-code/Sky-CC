@@ -285,15 +285,17 @@ struct RGBView: View {
             if isX15Arc { Task { await refreshX15Kbd() } }
         }
         .task {
+            // 只有 X15 Arc 需要每 3 秒轮询旧版 EC 键盘状态；其它机型不挂空循环。
+            guard isX15Arc else { return }
             while !Task.isCancelled {
-                if isX15Arc && NSApp.isActive { await refreshX15Kbd() }
+                if NSApp.isActive { await refreshX15Kbd() }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
         .onDisappear {
             store.demandLighting(false, page: "lighting")
         }
-        .onChange(of: store.updatedAt) { _, _ in syncFromBackend() }
+        .onChange(of: store.lightingRevision) { _, _ in syncFromBackend() }
         .toastOverlay()
     }
 

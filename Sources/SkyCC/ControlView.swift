@@ -135,17 +135,12 @@ struct ControlView: View {
             Task {
                 if let fresh = try? await backend.getJSON("/api/fan/refresh") as? [String: Any],
                    !fresh.isEmpty {
-                    var f = store.fan
-                    for k in ["live", "thermal_level", "power_level", "modeindex",
-                              "benchmark", "misc", "charge", "actual", "actual_level"] {
-                        if let v = fresh[k] { f[k] = v }
-                    }
-                    store.fan = f
+                    store.applyFanRefresh(fresh)
                 }
                 syncFromBackend()
             }
         }
-        .onChange(of: store.updatedAt) { _, _ in
+        .onChange(of: store.fanRevision) { _, _ in
             syncFromBackend()
         }
         .toastOverlay()

@@ -113,13 +113,15 @@ enum AudioEnhanceControl {
         }
         if on {
             desiredEnabled = true
-            ensureRouteMonitor()
             if AudioOutputRoute.shouldBypass {
                 // 当前是耳机/外接输出：先记住用户想开启，切回内建扬声器后自动启动
+                ensureRouteMonitor()
                 completion(true, false, "")
                 return
             }
             if pipeline.isRunning {
+                // 管线运行期间自带 CoreAudio 设备/数据源监听，不需要主线程轮询兜底
+                stopRouteMonitor()
                 completion(true, true, "")
                 return
             }
@@ -128,12 +130,14 @@ enum AudioEnhanceControl {
                 return
             }
             starting = true
+            stopRouteMonitor()
             pipeline.setStrength(presetStrength)
             pipeline.setBoostDB(presetBoostDB)
             pipeline.start { ok, err in
                 starting = false
                 completion(ok, pipeline.isRunning, ok ? "" : (err ?? "启动失败"))
                 if ok {
+                    stopRouteMonitor()
                     reportStateChanged()
                 } else {
                     desiredEnabled = false
@@ -154,7 +158,7 @@ enum AudioEnhanceControl {
     private static func ensureRouteMonitor() {
         guard routeMonitor == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 0.4, repeating: 0.4)
+        timer.schedule(deadline: .now() + 0.4, repeating: 1.0, leeway: .milliseconds(150))
         timer.setEventHandler { routeTick() }
         timer.resume()
         routeMonitor = timer
@@ -181,6 +185,7 @@ enum AudioEnhanceControl {
         pipeline.start { ok, err in
             starting = false
             if ok {
+                stopRouteMonitor()
                 reportStateChanged()
             } else {
                 desiredEnabled = false
@@ -193,6 +198,9 @@ enum AudioEnhanceControl {
     /// 供管线在后台线程通知 UI（内部转主线程）。
     static func reportPipelineFailure(_ message: String) {
         DispatchQueue.main.async {
+            // 设备切换后重建失败等场景：desiredEnabled 仍为 true 时恢复路由轮询，
+            // 等下一次路由变化再试（轮询在管线运行期间是关闭的）。
+            if desiredEnabled && !pipeline.isRunning { ensureRouteMonitor() }
             NotificationCenter.default.post(name: .audioEnhanceFailed,
                                             object: nil,
                                             userInfo: ["message": message])
@@ -200,8 +208,12 @@ enum AudioEnhanceControl {
     }
 
     /// 管线因输出切到耳机/外接设备而主动旁路停止时通知 UI。
+    /// 管线停止时自带的设备监听已卸载，这里恢复主线程路由轮询等切回内建扬声器。
     static func reportRouteStopped() {
-        reportStateChanged()
+        DispatchQueue.main.async {
+            if desiredEnabled && !pipeline.isRunning { ensureRouteMonitor() }
+            NotificationCenter.default.post(name: .audioEnhanceStateChanged, object: nil)
+        }
     }
 
     /// 通知 UI 刷新运行/路由状态（内部转主线程）。

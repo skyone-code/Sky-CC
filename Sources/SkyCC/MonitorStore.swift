@@ -40,12 +40,25 @@ final class HistoryStore: ObservableObject {
 
     /// 按键追加一个点，超长截头（CoW 下只是 90 元素数组的追加，微秒级）
     func add(_ key: String, _ v: Double?) {
-        guard let v, v.isFinite else { return }
-        var arr = storage[key] ?? []
-        arr.append(v)
-        if arr.count > Self.len { arr.removeFirst(arr.count - Self.len) }
-        storage[key] = arr
-        if painters > 0 { history = storage }
+        addBatch([(key, v)])
+    }
+
+    /// 批量追加一拍的多个指标，只发一次 @Published。
+    ///
+    /// 2026-12-27 性能优化：MonitorStore 每拍原来调 11 次 add，有人画曲线时
+    /// 等于每拍给 @Published 赋值 11 次、触发 11 次 objectWillChange；合并成
+    /// 一次发布，曲线视图每拍只重算一次。
+    func addBatch(_ pairs: [(key: String, value: Double?)]) {
+        var changed = false
+        for (key, raw) in pairs {
+            guard let v = raw, v.isFinite else { continue }
+            var arr = storage[key] ?? []
+            arr.append(v)
+            if arr.count > Self.len { arr.removeFirst(arr.count - Self.len) }
+            storage[key] = arr
+            changed = true
+        }
+        if changed, painters > 0 { history = storage }
     }
 }
 
@@ -86,6 +99,10 @@ final class MonitorStore {
     var volume: [String: Any] = [:]
     var rgb: [String: Any] = [:]
     var lightbar: [String: Any] = [:]
+    /// 变更版本号：给挂在页面里的子视图订阅用，只有对应数据真变了才触发同步，
+    /// 不再跟着 updatedAt 每拍空跑（控制页/设备开关/灯效页）。
+    private(set) var fanRevision = 0
+    private(set) var lightingRevision = 0
     var connected = false
     var updatedAt: Date?
     /// 后端组包耗时（毫秒），显示在监控页头部，方便一眼看出性能有没有退化
@@ -151,13 +168,25 @@ final class MonitorStore {
     /// 2026-11-21：同样从计数改为按页面身份记账（理由见 fastPages）。
     private var liveFanPages: Set<String> = []
     private var lightingPages: Set<String> = []
+    /// 灯效页空闲时 slowLoop 挂在这里等需求，不再每 5 秒空醒一次。
+    private var lightingWaiters: [CheckedContinuation<Void, Never>] = []
 
     func demandLiveFan(_ on: Bool, page: String) {
         if on { liveFanPages.insert(page) } else { liveFanPages.remove(page) }
     }
 
     func demandLighting(_ on: Bool, page: String) {
-        if on { lightingPages.insert(page) } else { lightingPages.remove(page) }
+        if on {
+            let wasEmpty = lightingPages.isEmpty
+            lightingPages.insert(page)
+            if wasEmpty {
+                let waiters = lightingWaiters
+                lightingWaiters.removeAll()
+                waiters.forEach { $0.resume() }
+            }
+        } else {
+            lightingPages.remove(page)
+        }
     }
 
     func attach(_ backend: BackendService) {
@@ -174,7 +203,23 @@ final class MonitorStore {
         // 单独 5 秒一轮，和主快照解耦，灯效页照样能即时看到自己刚下发的状态。
         slowLoop = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshSlow()
+                guard let self else { return }
+                // 灯效页不在时直接挂起等 demandLighting(on:)，不做无意义的空醒。
+                if self.lightingPages.isEmpty {
+                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                        if self.lightingPages.isEmpty {
+                            self.lightingWaiters.append(c)
+                        } else {
+                            c.resume()
+                        }
+                    }
+                    if Task.isCancelled { return }
+                    // 灯效页 onAppear 已经立即 refreshLightingOnce 过一次，
+                    // 这里等满一个 5 秒周期再开始周期轮询，避免开页时重复请求。
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    continue
+                }
+                await self.refreshSlow()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -232,7 +277,11 @@ final class MonitorStore {
             if let d = BackendService.array(snap, "disks") as? [[String: Any]],
                Self.differs(disks, d) { disks = d }
         }
-        if !freshFan.isEmpty, Self.differs(fan, freshFan) { fan = freshFan }
+        if !freshFan.isEmpty, Self.differs(fan, freshFan) {
+            let settingsChanged = Self.fanSettingsDiffer(fan, freshFan)
+            fan = freshFan
+            if settingsChanged { fanRevision &+= 1 }
+        }
         if let v = BackendService.dict(snap, "volume"), !v.isEmpty, Self.differs(volume, v) {
             volume = v
         }
@@ -257,25 +306,54 @@ final class MonitorStore {
         !(a as AnyObject).isEqual(b as AnyObject)
     }
 
+    /// 只比较控制页/设备开关关心的设置字段（不含每秒跳动的 live 转速/温度），
+    /// 避免 fan.live 变化也触发设置页面的回读同步。
+    private static func fanSettingsDiffer(_ a: [String: Any], _ b: [String: Any]) -> Bool {
+        for k in ["thermal_level", "power_level", "modeindex", "benchmark",
+                  "misc", "charge", "actual", "actual_level"] {
+            let av: Any = a[k] ?? NSNull()
+            let bv: Any = b[k] ?? NSNull()
+            if !(av as AnyObject).isEqual(bv) { return true }
+        }
+        return false
+    }
+
     /// 把关心的几个指标压进曲线缓冲（1 秒一个点，90 点 = 90 秒）。
     /// 2026-11-18（极限优化）：写入拆到 HistoryStore，发布范围只剩曲线子视图；
     /// 原来的「整字典拷贝 + 900 点深比较」换成 HistoryStore.add 里按键追加
     /// （90 元素数组 CoW 追加，微秒级）。
     private func pushHistory() {
-        hist.add("cpu", BackendService.double(overview, "cpu_usage"))
-        hist.add("mem", BackendService.double(memory, "percent"))
-        hist.add("gpu", BackendService.double(overview, "gpu_usage"))
-        hist.add("cpuTemp", cpuTemp > 0 ? cpuTemp : nil)
-        hist.add("gpuTemp", Double(BackendService.int(live, "temp_gpu") ?? 0))
-        hist.add("rpm", Double(BackendService.int(live, "rpm_cpu") ?? 0))
-        hist.add("power", cpuWatts)
-        hist.add("down", BackendService.double(net, "down_kbs"))
-        hist.add("up", BackendService.double(net, "up_kbs"))
-        hist.add("diskTemp", diskTemp)
         // 独显利用率只在驱动真的上报时才进曲线，否则整条 0 线会误导。
         // 用 5 秒均值而不是瞬时值：驱动按整秒发布，瞬时值在 90 点折线上是一格一个台阶，
         // 而均值是本进程在 payload 里算好的本地滑动平均，不多花一次 IORegistry 读。
-        hist.add("dgpu", dgpuReported ? dgpuUtil : nil)
+        hist.addBatch([
+            ("cpu", BackendService.double(overview, "cpu_usage")),
+            ("mem", BackendService.double(memory, "percent")),
+            ("gpu", BackendService.double(overview, "gpu_usage")),
+            ("cpuTemp", cpuTemp > 0 ? cpuTemp : nil),
+            ("gpuTemp", Double(BackendService.int(live, "temp_gpu") ?? 0)),
+            ("rpm", Double(BackendService.int(live, "rpm_cpu") ?? 0)),
+            ("power", cpuWatts),
+            ("down", BackendService.double(net, "down_kbs")),
+            ("up", BackendService.double(net, "up_kbs")),
+            ("diskTemp", diskTemp),
+            ("dgpu", dgpuReported ? dgpuUtil : nil),
+        ])
+    }
+
+    /// 把控制页主动读回来的 `/api/fan/refresh` 合并进 store；真变了才发版本号。
+    func applyFanRefresh(_ fresh: [String: Any]) {
+        guard !fresh.isEmpty else { return }
+        var f = fan
+        for k in ["live", "thermal_level", "power_level", "modeindex",
+                  "benchmark", "misc", "charge", "actual", "actual_level"] {
+            if let v = fresh[k] { f[k] = v }
+        }
+        if Self.differs(fan, f) {
+            let settingsChanged = Self.fanSettingsDiffer(fan, f)
+            fan = f
+            if settingsChanged { fanRevision &+= 1 }
+        }
     }
 
     func refreshSlow() async {
@@ -290,8 +368,16 @@ final class MonitorStore {
     func refreshLightingOnce(_ backend: BackendService) async {
         async let rgbReq = backend.getJSON("/api/rgb")
         async let lbReq = backend.getJSON("/api/lightbar")
-        if let r = try? await rgbReq as? [String: Any] { rgb = r }
-        if let l = try? await lbReq as? [String: Any] { lightbar = l }
+        var changed = false
+        if let r = try? await rgbReq as? [String: Any], Self.differs(rgb, r) {
+            rgb = r
+            changed = true
+        }
+        if let l = try? await lbReq as? [String: Any], Self.differs(lightbar, l) {
+            lightbar = l
+            changed = true
+        }
+        if changed { lightingRevision &+= 1 }
     }
 
     // MARK: - 便捷读取

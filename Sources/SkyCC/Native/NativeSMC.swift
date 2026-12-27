@@ -76,6 +76,19 @@ final class SMC {
     static let cmdReadBytes: UInt8 = 5
     static let cmdReadKeyInfo: UInt8 = 9
 
+    // 一个 key 的元数据（长度/类型）在系统运行期不变；原来每次 read 都先发一次
+    // READ_KEYINFO 再发 READ_BYTES，每秒几十次 SMC 快照等于多一倍 IOConnect 调用。
+    // 缓存成功后缺失键也做负缓存（仅服务明确返回 result != 0 时，传输失败不缓存）。
+    private struct CachedKeyInfo {
+        let size: UInt32
+        let dtype: String
+    }
+    private static let keyInfoLock = NSLock()
+    private static var keyInfoCache: [String: CachedKeyInfo] = [:]
+    /// 缺失键做 60 秒短负缓存：避免每拍重复探测，又不会把一次临时失败永久钉死。
+    private static var missingKeys: [String: Date] = [:]
+    private static let missingTTL: TimeInterval = 60
+
     private var connect: io_connect_t = 0
 
     init() throws {
@@ -125,29 +138,58 @@ final class SMC {
         guard key.count == 4,
               let k32 = fourCC(key) else { return (nil, nil) }
 
-        var infoIn = SMCKeyData()
-        infoIn.key = k32
-        infoIn.data8 = SMC.cmdReadKeyInfo
-        var infoOut = SMCKeyData()
-        if call(&infoIn, &infoOut) != KERN_SUCCESS || infoOut.result != 0 {
+        let info: CachedKeyInfo
+        SMC.keyInfoLock.lock()
+        if let c = SMC.keyInfoCache[key] {
+            SMC.keyInfoLock.unlock()
+            info = c
+        } else if let t = SMC.missingKeys[key],
+                  Date().timeIntervalSince(t) < SMC.missingTTL {
+            SMC.keyInfoLock.unlock()
             return (nil, nil)
+        } else {
+            SMC.keyInfoLock.unlock()
+            var infoIn = SMCKeyData()
+            infoIn.key = k32
+            infoIn.data8 = SMC.cmdReadKeyInfo
+            var infoOut = SMCKeyData()
+            let kr = call(&infoIn, &infoOut)
+            if kr != KERN_SUCCESS {
+                return (nil, nil)
+            }
+            if infoOut.result != 0 {
+                SMC.keyInfoLock.lock()
+                SMC.missingKeys[key] = Date()
+                SMC.keyInfoLock.unlock()
+                return (nil, nil)
+            }
+            let c = CachedKeyInfo(size: infoOut.keyInfo.dataSize,
+                                  dtype: fourCCString(infoOut.keyInfo.dataType))
+            SMC.keyInfoLock.lock()
+            SMC.keyInfoCache[key] = c
+            SMC.missingKeys[key] = nil
+            SMC.keyInfoLock.unlock()
+            info = c
         }
-        let size = Int(infoOut.keyInfo.dataSize)
-        let dtype = fourCCString(infoOut.keyInfo.dataType)
+        let size = Int(info.size)
+        let dtype = info.dtype
 
         var rdIn = SMCKeyData()
         rdIn.key = k32
-        rdIn.keyInfo.dataSize = infoOut.keyInfo.dataSize
+        rdIn.keyInfo.dataSize = info.size
         rdIn.data8 = SMC.cmdReadBytes
         var rdOut = SMCKeyData()
         if call(&rdIn, &rdOut) != KERN_SUCCESS || rdOut.result != 0 {
             return (nil, dtype)
         }
-        // bytes 元组位于结构末尾（offset 48..<80），整块取出再切片
-        var full = [UInt8]()
-        withUnsafeBytes(of: &rdOut) { full = Array($0) }
-        let start = full.count - 32
-        return (Data(full[start..<min(start + size, full.count)]), dtype)
+        // bytes 元组位于结构末尾（offset 48..<80）；直接从 rdOut 拷出有效字节，
+        // 不再先转整块 80 字节数组再切片。
+        let start = MemoryLayout<SMCKeyData>.size - 32
+        let data = withUnsafeBytes(of: &rdOut) { raw -> Data in
+            Data(bytes: raw.baseAddress!.advanced(by: start),
+                 count: min(size, 32))
+        }
+        return (data, dtype)
     }
 
     /// 直接返回解码后的数值/字符串，失败返回 nil

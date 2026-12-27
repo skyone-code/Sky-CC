@@ -436,7 +436,7 @@ struct SidebarSystemChromeClearer: NSViewRepresentable {
     }
 
     final class ProbeView: NSView {
-        private var applyWork: DispatchWorkItem?
+        private var applyGeneration = 0
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -449,12 +449,23 @@ struct SidebarSystemChromeClearer: NSViewRepresentable {
         }
 
         func scheduleApply() {
-            applyWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.applyNow() }
-            applyWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
-            // 系统可能在上层布局完成后再重建玻璃层，补一次延迟清理
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.applyNow() }
+            // 不能按固定时间跳过：SwiftUI 布局更新或系统重建玻璃层可能发生在
+            // 上一轮清理后 0.5 秒内，跳掉就会漏清新的 NSBlurryAlleywayView /
+            // NSContainerConcentricGlassEffectView。
+            //
+            // 这里按调用代际去抖：连续 updateNSView 只让最后一代生效，最终在布局
+            // 稳定后的 0.08s 清一次，再在 0.45s 补一次（系统可能在上层布局完成后
+            // 重建玻璃层），不会重复遍历早期中间态，也不会漏掉最新一层。
+            applyGeneration &+= 1
+            let gen = applyGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, self.applyGeneration == gen else { return }
+                self.applyNow()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, self.applyGeneration == gen else { return }
+                self.applyNow()
+            }
         }
 
         private func applyNow() {

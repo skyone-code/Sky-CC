@@ -122,22 +122,26 @@ struct DeviceSwitchRow: View {
                 ToastCenter.shared.show("音频增强已停止：\(msg)")
             }
         }
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-            guard !UIPreview.isActive else { return }
+        // 只在 app 前台时探测路由；后台/被遮挡时省掉 CoreAudio 查询，切回前台立刻补一次。
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            guard !UIPreview.isActive, NSApp.isActive else { return }
             audio.refreshRoute()
         }
+        // Fn 锁走 XPC 现读 EC（helper 侧约 130ms），从 1.5s 放宽到 3s；
+        // kext 未加载时不再发无效请求。
         .task {
             while !Task.isCancelled {
-                if NSApp.isActive { probeFnLock() }
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if NSApp.isActive && backend.kextLoaded { probeFnLock() }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            audio.refreshRoute()
             probeFnLock()
             lastPadProbe = .distantPast
             refreshTrackpad()
         }
-        .onChange(of: store.updatedAt) { _, _ in
+        .onChange(of: store.fanRevision) { _, _ in
             syncFromBackend()
         }
         .onReceive(NotificationCenter.default.publisher(for: .skyCCStateChanged)) { _ in
@@ -272,12 +276,12 @@ struct DeviceSwitchRow: View {
         guard !store.fan.isEmpty else { return }
         UIControlPrefs.seedIfNeeded(store.fan)
         UIControlPrefs.adoptHardwareIfNeeded(store.fan)
-        if let v = UIControlPrefs.bool(UIControlPrefs.K.winLock) { winLock = v }
+        if let v = UIControlPrefs.bool(UIControlPrefs.K.winLock), v != winLock { winLock = v }
         if let misc = store.fan["misc"] as? [String: Any],
-           let acb = misc["ac_auto_boot"] as? Bool {
+           let acb = misc["ac_auto_boot"] as? Bool, acb != acAutoBoot {
             acAutoBoot = acb
         }
-        refreshTrackpad()
+        if NSApp.isActive { refreshTrackpad() }
     }
 
     /// X15 数字键锁（官方 Number Pad，等价系统 NumLock，不走 EC）。

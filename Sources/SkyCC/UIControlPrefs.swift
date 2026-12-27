@@ -75,7 +75,14 @@ enum UIControlPrefs {
     }
 
     // MARK: - 写
+    /// 值没变就不写：UserDefaults 每次 set 都会发 didChangeNotification，
+    /// 菜单栏/状态栏页等监听者会被动重算；高频镜像同一值时先比较再落盘。
     static func set(_ key: String, _ value: Any) {
+        if let old = d.object(forKey: key) as? NSObject,
+           let new = value as? NSObject,
+           old.isEqual(new) {
+            return
+        }
         d.set(value, forKey: key)
     }
 

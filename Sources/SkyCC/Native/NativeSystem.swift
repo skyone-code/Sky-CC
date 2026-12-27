@@ -1454,8 +1454,9 @@ enum NativeSystem {
     //
     // exelban/Stats 读进程也是 spawn /bin/ps 与 /usr/bin/top（libproc 的
     // PROC_PIDTASKINFO 对他人进程常返回 EPERM，且 %CPU 必须自己差分才有意义，
-    // 首次采样只能给 0）。所以这里保留子进程，但加 2s 短缓存：
-    // /api/all 与 /api/processes 会被两个轮询器同时打到，没必要 fork 两次。
+    // 首次采样只能给 0）。所以这里保留子进程，但加 3s 缓存：
+    // /api/snapshot 的 1 秒轮询只每 3 秒 fork 一次（界面本身也是每 3 拍刷进程表），
+    // /api/all 与 /api/processes 同时命中缓存，不再重复 fork。
 
     private static var procCacheTime: Double = 0
     private static var procCache: [[String: Any]] = []
@@ -1466,7 +1467,7 @@ enum NativeSystem {
         procLock.lock()
         defer { procLock.unlock() }
         let now = Date().timeIntervalSince1970
-        if now - procCacheTime < 2.0, procCacheLimit == limit, !procCache.isEmpty {
+        if now - procCacheTime < 3.0, procCacheLimit == limit, !procCache.isEmpty {
             return procCache
         }
         let rows = processesUncached(limit: limit)

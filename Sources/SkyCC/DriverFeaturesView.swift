@@ -14,6 +14,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 struct DriverFeaturesView: View {
     @EnvironmentObject private var backend: BackendService
@@ -185,9 +186,18 @@ struct DriverFeaturesView: View {
             }
             .toastOverlay()
             .onAppear {
-                let gate = checkDriverVersion()
-                if gate.isReady && !loaded { Task { await refresh() } }
+                refreshIfReady()
             }
+            .onReceive(NotificationCenter.default.publisher(
+                for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshIfReady()
+            }
+        }
+
+        private func refreshIfReady() {
+            guard !busy else { return }
+            let gate = checkDriverVersion()
+            if gate.isReady { Task { await refresh() } }
         }
 
         // MARK: - 页签

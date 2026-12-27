@@ -47,6 +47,11 @@ final class MusicAnalyzer {
     private var hann: [Float] = []
     private var ring: [Float] = []
     private var mags: [Float]
+    // 音频回调线程复用缓冲：每帧不再新建 windowed/real/imag/dB 数组
+    private var windowed: [Float] = []
+    private var realBuf: [Float] = []
+    private var imagBuf: [Float] = []
+    private var dbBuf: [Float] = []
 
     /// 频段 → FFT bin 区间（按采样率重算）
     private var bandLo = [Int](repeating: 1, count: MusicAnalyzer.cols)
@@ -80,6 +85,10 @@ final class MusicAnalyzer {
         hann = [Float](repeating: 0, count: n)
         vDSP_hann_window(&hann, vDSP_Length(n), Int32(vDSP_HANN_NORM))
         mags = [Float](repeating: 0, count: n / 2)
+        windowed = [Float](repeating: 0, count: n)
+        realBuf = [Float](repeating: 0, count: n / 2)
+        imagBuf = [Float](repeating: 0, count: n / 2)
+        dbBuf = [Float](repeating: -90, count: Self.cols)
         ring.reserveCapacity(n * 2)
         rebuildBands()
     }
@@ -114,8 +123,7 @@ final class MusicAnalyzer {
         guard ring.count >= n else { return nil }
         var out: [[[Int]]]?
         while ring.count >= n {
-            let slice = Array(ring[0..<n])
-            analyze(slice)
+            analyzeRing()
             ring.removeFirst(hop)
             if Date().timeIntervalSince(lastEmit) >= emitInterval {
                 lastEmit = Date()
@@ -125,15 +133,17 @@ final class MusicAnalyzer {
         return out
     }
 
-    private func analyze(_ x: [Float]) {
+    /// 直接分析 ring 开头 n 个采样；所有缓冲复用，音频线程零堆分配。
+    private func analyzeRing() {
         guard let setup = setup else { return }
-        var windowed = [Float](repeating: 0, count: n)
-        vDSP_vmul(x, 1, hann, 1, &windowed, 1, vDSP_Length(n))
+        ring.withUnsafeBufferPointer { rp in
+            windowed.withUnsafeMutableBufferPointer { wp in
+                vDSP_vmul(rp.baseAddress!, 1, hann, 1, wp.baseAddress!, 1, vDSP_Length(n))
+            }
+        }
 
-        var real = [Float](repeating: 0, count: n / 2)
-        var imag = [Float](repeating: 0, count: n / 2)
-        real.withUnsafeMutableBufferPointer { rp in
-            imag.withUnsafeMutableBufferPointer { ip in
+        realBuf.withUnsafeMutableBufferPointer { rp in
+            imagBuf.withUnsafeMutableBufferPointer { ip in
                 var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
                 windowed.withUnsafeBufferPointer { wp in
                     wp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: n / 2) { cp in
@@ -141,12 +151,13 @@ final class MusicAnalyzer {
                     }
                 }
                 vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                vDSP_zvabs(&split, 1, &mags, 1, vDSP_Length(n / 2))
+                mags.withUnsafeMutableBufferPointer { mp in
+                    vDSP_zvabs(&split, 1, mp.baseAddress!, 1, vDSP_Length(n / 2))
+                }
             }
         }
 
         // ---- 21 段 dB（只算一遍，后面三个判断都吃这一份结果）
-        var dbArr = [Float](repeating: -90, count: Self.cols)
         var program: Float = -90          // 节目电平 = 这一帧最响的那一段
         for b in 0..<Self.cols {
             let lo = bandLo[b], hi = bandHi[b]
@@ -154,7 +165,7 @@ final class MusicAnalyzer {
             for k in lo..<hi { power += mags[k] * mags[k] }
             power /= Float(hi - lo)
             let db = 10 * log10f(power + 1e-12)
-            dbArr[b] = db
+            dbBuf[b] = db
             if db > program { program = db }
         }
         if program > -78 { sawSignal = true }
@@ -174,7 +185,7 @@ final class MusicAnalyzer {
         for b in 0..<Self.cols {
             var v: Float = 0
             if active {
-                v = (dbArr[b] - (peakDB - span)) / span
+                v = (dbBuf[b] - (peakDB - span)) / span
                 v = min(1, max(0, v))
                 if v < 0.08 { v = 0 }     // 门槛：宁可黑，也不挂一格毛刺
             }

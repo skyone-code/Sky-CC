@@ -27,6 +27,7 @@ final class AudioEnhanceModel: ObservableObject {
     @Published var eqPreset: String = "default"
 
     private enum Keys {
+        static let enabled = "skycc.audioEnhance.enabled"
         static let tuningMode = "skycc.audioEnhance.tuningMode"
         static let bass = "skycc.audioEnhance.bass"
         static let detail = "skycc.audioEnhance.detail"
@@ -42,6 +43,7 @@ final class AudioEnhanceModel: ObservableObject {
     private var eqWork: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
     private let previewMode: Bool
+    private var didRestoreSavedState = false
 
     private init() {
 #if SKYCC_UI_PREVIEW
@@ -151,6 +153,9 @@ final class AudioEnhanceModel: ObservableObject {
             routeBlocked = true
             return
         }
+        if !on {
+            defaults.set(false, forKey: Keys.enabled)
+        }
         isBusy = true
         applyTuningNow()
         applyEQNow()
@@ -160,8 +165,37 @@ final class AudioEnhanceModel: ObservableObject {
                 self.isBusy = false
                 self.isOn = running
                 self.routeBlocked = AudioOutputRoute.shouldBypass
+                if on {
+                    // 打开成功后记住总开关；失败不回写 true，避免下次启动反复尝试。
+                    self.defaults.set(ok, forKey: Keys.enabled)
+                }
                 if !ok {
                     ToastCenter.shared.show("音频增强切换失败：\(reason)")
+                }
+            }
+        }
+    }
+
+    /// 启动时恢复上次的音频增强总开关（AppDelegate 在应用启动完成时调用，
+    /// 登录项静默启动也会恢复；当前是耳机/外接输出时先记住，切回内建扬声器自动启动）。
+    func restoreSavedStateIfNeeded() {
+        guard !previewMode, !didRestoreSavedState else { return }
+        didRestoreSavedState = true
+        guard defaults.bool(forKey: Keys.enabled), AudioEnhanceControl.isAvailable, !isBusy else { return }
+        isBusy = true
+        applyTuningNow()
+        applyEQNow()
+        // 这里不能走 setEnabled 的路由拦截：开机时若插着耳机，也要先把 desiredEnabled
+        // 恢复为 true，交给 AudioEnhanceControl 的路由轮询在切回内建扬声器后启动。
+        AudioEnhanceControl.setEnabled(true) { [weak self] ok, running, reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                self.isOn = running
+                self.routeBlocked = AudioOutputRoute.shouldBypass
+                if !ok {
+                    self.defaults.set(false, forKey: Keys.enabled)
+                    ToastCenter.shared.show("音频增强自动恢复失败：\(reason)")
                 }
             }
         }
