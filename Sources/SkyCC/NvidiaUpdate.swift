@@ -8,8 +8,8 @@
 //      （release/2.9-telemetry 线，含 NVRMFB phantom HDMI 热插拔修复；
 //       上游 v3.0 会覆盖掉这套自建二进制，所以更新以 fork 为准）。
 //    · 安装包不是上游的 nullmoth-nvidia-<tag>.tar.gz + install.sh，
-//      而是自建离线包 LAPQC71-NVIDIA-Drive-<tag>.zip + install.command
-//      （2026-12-13 由 LAPQC71-NVIDIA-<tag>-fork.zip 改名，旧名不回退）。
+//      而是自建离线包 + install.command；离线包按「版本号 + .zip」识别，
+//      兼容旧名 LAPQC71-NVIDIA-Drive-<tag>.zip 与去掉型号前缀后的新包名。
 //    · 本机驱动走 /Library/Extensions（OC 不注入 NVRMFB）。
 //
 //  已安装版本来自本地（按可信度排序）：
@@ -125,17 +125,32 @@ enum NvidiaUpdate {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: sourceKey) }
     }
 
-    /// 离线包资产名（release 上传时统一成 ASCII 名，URL 不用转义）。
-    /// 2026-12-13 打包改名：LAPQC71-NVIDIA-{tag}-fork.zip → LAPQC71-NVIDIA-Drive-{tag}.zip，
-    /// 旧名字不回退（只认新格式，历史 release 检不出驱动包是正常的）。
-    static func assetName(tag: String) -> String { "LAPQC71-NVIDIA-Drive-\(tag).zip" }
+    /// 离线包资产识别：每个 tag 只发一个离线包，按「文件名包含版本号 + .zip」识别，
+    /// 不再绑定 LAPQC71 前缀；旧名 LAPQC71-NVIDIA-Drive-<tag>.zip 与以后不带型号
+    /// 前缀的新包名都能命中。Gitee 自带 <tag>.zip 源码包，需排除。
+    static func offlineAssetURL(in dict: [String: Any], tag: String) -> String? {
+        let tagLower = tag.lowercased()
+        let sourceZips: Set<String> = ["\(tagLower).zip", "v\(tagLower).zip"]
+        for a in (dict["assets"] as? [[String: Any]]) ?? [] {
+            guard let name = a["name"] as? String else { continue }
+            let lower = name.lowercased()
+            guard lower.hasSuffix(".zip"), !sourceZips.contains(lower),
+                  lower.contains(tagLower),
+                  let u = a["browser_download_url"] as? String, !u.isEmpty else { continue }
+            return u
+        }
+        return nil
+    }
+
+    /// 没拿到 release 资产地址时拼接直链的旧名兜底（新包名以 API 返回的资产地址为准）。
+    static func legacyAssetName(tag: String) -> String { "LAPQC71-NVIDIA-Drive-\(tag).zip" }
     static func downloadURL(tag: String) -> String {
         // 检查更新时 API 给过精确资产地址就优先用（哪个源通的就用哪个）
         if let r = cachedRelease, r.tag == tag, let u = r.assetURL, !u.isEmpty { return u }
         if lastSource == .gitee {
-            return "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(tag)/\(assetName(tag: tag))"
+            return "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(tag)/\(legacyAssetName(tag: tag))"
         }
-        return "https://github.com/\(repo)/releases/download/v\(tag)/\(assetName(tag: tag))"
+        return "https://github.com/\(repo)/releases/download/v\(tag)/\(legacyAssetName(tag: tag))"
     }
 
     // MARK: - 本地已安装版本
@@ -419,7 +434,7 @@ enum NvidiaUpdate {
                 ? "https://github.com/\(repo)/releases/tag/\(rawTag)"
                 : "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/tag/\(rawTag)"),
             notes: notes,
-            assetURL: ReleaseFallback.assetURL(in: dict, named: assetName(tag: tag)))
+            assetURL: offlineAssetURL(in: dict, tag: tag))
     }
 
     /// 拉 releases 列表，解析出最新的**驱动** release（列表里组件混排，过滤后取第一个；
@@ -1008,7 +1023,7 @@ enum DriverFirmware {
     }
 }
 
-/// 下载自建离线包（LAPQC71-NVIDIA-Drive-<tag>.zip，2026-12-13 由 *-fork.zip 改名），解压后以管理员权限执行其中的 install.command。
+/// 下载自建离线包（按版本号匹配 release 里的 zip，兼容旧名 LAPQC71-NVIDIA-Drive-<tag>.zip），解压后以管理员权限执行其中的 install.command。
 ///
 /// 关键点（全部继承自 Vela-X 的踩坑记录）：
 /// · 安装脚本要求 euid == 0，必须整段以 root 运行，而不是在脚本里调 sudo

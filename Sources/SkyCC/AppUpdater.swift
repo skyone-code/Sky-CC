@@ -162,15 +162,28 @@ final class AppUpdater: ObservableObject {
                 // 在 assets 里找安装包：**优先 .dmg（自研安装器，可视升级）**，
                 // 没有才回落 .pkg（installer CLI 静默装）。Gitee 的 assets 没有
                 // size 字段 → sizeMB 按 0，确认框里就不显示大小
+                // 包名识别同时兼容新旧格式：优先选文件名含当前版本号的资产
+                // （Sky CC-4.0.5.dmg / 旧名 Sky CC-4.0.4-LAPQC71x.dmg），没有就回落到第一个同类包。
+                let tagLower = latest.lowercased()
                 var dmg: (url: String, size: Int)?
                 var pkg: (url: String, size: Int)?
+                var dmgFallback: (url: String, size: Int)?
+                var pkgFallback: (url: String, size: Int)?
                 for a in (dict["assets"] as? [[String: Any]]) ?? [] {
                     let name = (a["name"] as? String ?? "").lowercased()
                     guard let url = a["browser_download_url"] as? String else { continue }
                     let size = a["size"] as? Int ?? 0
-                    if name.hasSuffix(".dmg") && dmg == nil { dmg = (url, size) }
-                    if name.hasSuffix(".pkg") && pkg == nil { pkg = (url, size) }
+                    if name.hasSuffix(".dmg") {
+                        if name.contains(tagLower) && dmg == nil { dmg = (url, size) }
+                        if dmgFallback == nil { dmgFallback = (url, size) }
+                    }
+                    if name.hasSuffix(".pkg") {
+                        if name.contains(tagLower) && pkg == nil { pkg = (url, size) }
+                        if pkgFallback == nil { pkgFallback = (url, size) }
+                    }
                 }
+                dmg = dmg ?? dmgFallback
+                pkg = pkg ?? pkgFallback
                 let chosen: AppUpdateInfo?
                 // 2026-12-10：发布说明随确认框显示——静态 latest.json 的 notes /
                 // GitHub·Gitee release 的 body，归一化后都落在 "body" 键

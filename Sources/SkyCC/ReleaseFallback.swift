@@ -48,7 +48,7 @@ enum ReleaseFallback {
         let url = useDMG ? dmgURL : pkgURL
         guard !url.isEmpty else { return nil }
         let name = useDMG
-            ? ((obj["dmg_name"] as? String) ?? "Sky CC-\(tag)-LAPQC71x.dmg")
+            ? ((obj["dmg_name"] as? String) ?? "Sky CC-\(tag).dmg")
             : ((obj["pkg_name"] as? String) ?? "SkyCC-\(tag).pkg")
         var asset: [String: Any] = [
             "name": name,

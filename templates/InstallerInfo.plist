@@ -11,7 +11,7 @@
     <key>CFBundleVersion</key>
     <string>__VERSION__</string>
     <key>CFBundleShortVersionString</key>
-    <string>__VERSION__ LAPQC71x</string>
+    <string>__VERSION__</string>
     <key>CFBundleExecutable</key>
     <string>Sky CC 安装器</string>
     <key>CFBundleIconFile</key>

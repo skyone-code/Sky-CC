@@ -3,7 +3,7 @@
 # build-swift.sh —— 一键构建「Sky CC」SwiftUI 原生 app + DMG 安装器
 #
 # 产物（都在本目录）：
-#   Sky CC-安装器-<版本>-LAPQC71x.dmg   拖拽式安装器
+#   Sky CC-<版本>.dmg   拖拽式安装器
 #     ├─ Sky CC.app           原生 SwiftUI 主程序（kext 已内嵌在 bundle 里）
 #     ├─ 卸载Sky CC.command    彻底卸载器
 #     ├─ 说明.txt
@@ -52,8 +52,7 @@ PROJ="$BUILD/app-resources"
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
 VERSION="4.0.4"
-# 显示版本（侧边栏/设置页文案）：纯数字版本（2026-11-18 用户要求：全 app 去掉
-# 版本号里的机型后缀字样；PKGBASE 文件名里的 LAPQC71x 保留仅作分发区分）
+# 显示版本（侧边栏/设置页文案）：纯数字版本（全 app 与安装包名统一不带机型后缀）
 DISPLAY_VERSION="$VERSION"
 # nvmetemp（NVMe 硬盘温度，SMART）——有现成二进制就用，
 # 源码更新则现场重编。
@@ -133,13 +132,13 @@ DMGROOT="${MC_DMGROOT:-/tmp/mc-build/dmgroot}"
 PKGROOT="${MC_PKGROOT:-/tmp/mc-build/pkgroot}"
 PKGSCRIPTS="${MC_PKGSCRIPTS:-/tmp/mc-build/pkgscripts}"
 # 命名口径（2026-11-17 用户定）：
-#   · 发布产物按用户给的规则，**不带「安装器」字样**：Sky CC-<版本>-LAPQC71x.pkg/.dmg
+#   · 发布产物按用户给的规则，**不带「安装器」字样，也不带机型后缀**：Sky CC-<版本>.pkg/.dmg
 #   · 归档留存的历史版本必须再带「时间戳 + 内部版本号」：
-#     Sky CC-<版本>-<YYYYMMDD>-<HHMM>-<内部版本号>-LAPQC71x.pkg（内部版本号 = 版本去点，3.0.7→307）
+#     Sky CC-<版本>-<YYYYMMDD>-<HHMM>-<内部版本号>.pkg（内部版本号 = 版本去点，3.0.7→307）
 BUILDNO="${VERSION//./}"
-PKGBASE="Sky CC-$VERSION-LAPQC71x"
+PKGBASE="Sky CC-$VERSION"
 STAMP="$(date +%Y%m%d-%H%M)"
-ARCHIVE_BASE="Sky CC-$VERSION-$STAMP-$BUILDNO-LAPQC71x"
+ARCHIVE_BASE="Sky CC-$VERSION-$STAMP-$BUILDNO"
 PKGOUT="$BUILD/$PKGBASE.pkg"
 
 # 归档留存（用户规矩：只增不删不覆盖，归档名必须带时间戳 + 内部版本号）
