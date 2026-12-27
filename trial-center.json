@@ -1,26 +1,16 @@
 {
-  "title": "尝鲜体验",
-  "subtitle": "尝鲜各种新功能 · 提前体验未正式发布的功能",
-  "sections": [
+  "apps": [
     {
-      "title": "App 尝鲜",
-      "icon": "sparkles",
-      "items": [
-        {
-          "id": "skyms",
-          "repoURL": "https://gitee.com/skyone021396/SkyMS",
-          "iconPath": "packaging/assets/AppIcon.iconset/icon_256x256.png",
-          "tint": "blue"
-        },
-        {
-          "id": "skycc",
-          "repoURL": "https://gitee.com/skyone021396/Sky-CC",
-          "iconPath": "brand/AppIcon/Default/AppIcon-256.png",
-          "tint": "purple"
-        }
-      ]
+      "id": "skyms",
+      "repoURL": "https://gitee.com/skyone021396/SkyMS",
+      "iconPath": "packaging/assets/AppIcon.iconset/icon_256x256.png",
+      "tint": "blue"
+    },
+    {
+      "id": "skycc",
+      "repoURL": "https://gitee.com/skyone021396/Sky-CC",
+      "iconPath": "brand/AppIcon/Default/AppIcon-256.png",
+      "tint": "purple"
     }
-  ],
-  "summary": [],
-  "footerNote": ""
+  ]
 }
