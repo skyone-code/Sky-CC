@@ -1,7 +1,9 @@
 {
   "title": "尝鲜中心",
+  "appName": "尝鲜 App",
+  "description": "macOS 27 尝鲜安装工具，下载后在独立系统卷安装，不改动当前系统。",
+  "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/brand/AppIcon/Default/AppIcon-256.png",
   "buttonTitle": "下载 App",
   "downloadURL": "",
-  "appName": "",
   "version": ""
 }
