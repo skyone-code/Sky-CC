@@ -1,0 +1,88 @@
+{
+  "title": "macOS 27 尝鲜",
+  "subtitle": "下载尝鲜套件 · 安装到独立系统卷 · 不改动当前系统",
+  "notice": "独立卷安装 · 不改动当前系统，可随时切回 · 需要约 92 GB 可用空间",
+  "sections": [
+    {
+      "title": "基础套件",
+      "icon": "shippingbox.fill",
+      "items": [
+        {
+          "id": "liberator",
+          "title": "Liberator 尝鲜工具",
+          "detail": "检查本机环境 · 下载系统与构建启动文件",
+          "installedVersion": "1.0.0",
+          "latestVersion": "1.0.0",
+          "statusText": "已就绪",
+          "status": "ready",
+          "action": null,
+          "icon": "gearshape.2.fill",
+          "tint": "purple"
+        },
+        {
+          "id": "macos-image",
+          "title": "macOS 27 安装映像",
+          "detail": "官方恢复镜像 · 约 27 GB",
+          "installedVersion": "未下载",
+          "latestVersion": "27.0",
+          "statusText": "待下载",
+          "status": "pending",
+          "action": "download",
+          "icon": "laptopcomputer",
+          "tint": "blue"
+        }
+      ]
+    },
+    {
+      "title": "驱动与组件",
+      "icon": "square.stack.3d.up.fill",
+      "items": [
+        {
+          "id": "nvidia-kit",
+          "title": "NVIDIA 驱动套件",
+          "detail": "NVIDIA 驱动与显示组件",
+          "installedVersion": "3.4.8",
+          "latestVersion": "3.4.8",
+          "statusText": "已就绪",
+          "status": "ready",
+          "action": null,
+          "icon": "cpu",
+          "tint": "green"
+        },
+        {
+          "id": "boot-kit",
+          "title": "启动适配套件",
+          "detail": "OpenCore · A2X · 必要 kext",
+          "installedVersion": "未安装",
+          "latestVersion": "1.2.0",
+          "statusText": "待安装",
+          "status": "pending",
+          "action": "install",
+          "icon": "shippingbox.fill",
+          "tint": "amber"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "label": "可用空间",
+      "value": "128 GB",
+      "icon": "externaldrive.fill",
+      "tint": "blue"
+    },
+    {
+      "label": "当前系统",
+      "value": "macOS 26.7.3",
+      "icon": "laptopcomputer",
+      "tint": "purple"
+    },
+    {
+      "label": "目标系统",
+      "value": "macOS 27.0",
+      "icon": "checkmark.circle.fill",
+      "tint": "green"
+    }
+  ],
+  "footerNote": "安装过程由 Liberator 完成，当前系统的启动项不会被修改"
+}
