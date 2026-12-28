@@ -345,16 +345,14 @@ final class DriverComponentFeedStore: ObservableObject {
 
         let installRootRaw = cleanup(item.installRootPath)
         let runtimeDir = cleanup(item.pythonRuntimeDir)
-        // 组件仍必须二选一；驱动安装落点由驱动包脚本决定，允许都不填
-        if group != .drivers {
-            guard installRootRaw.isEmpty != runtimeDir.isEmpty else { return nil }
-        }
-        var installRoot = ""
-        var pythonRuntimeDir: String?
         if !runtimeDir.isEmpty {
             guard valid(runtimeDir, pattern: "^[A-Za-z0-9._-]{1,80}$"),
                   runtimeDir != ".", runtimeDir != ".." else { return nil }
             pythonRuntimeDir = runtimeDir
+        } else if group == .drivers && installRootRaw.isEmpty {
+            // 驱动安装落点由包内脚本决定；未配置 installRootPath 时保持为空，
+            // 版本检测 / 卸载由 ComponentUpdate 走 /Library/SkyOneCode/<id> 兜底。
+            installRoot = ""
         } else {
             guard let root = safeInstallRoot(installRootRaw) else { return nil }
             installRoot = root
