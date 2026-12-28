@@ -9,7 +9,7 @@
       "tint": "purple",
       "enabled": true,
       "installRootPath": "/Library/SkyOneCode/nvidia",
-      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogo.svg",
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogoEye.png",
       "githubRepo": "skyone-code/nvidia-macos-driver-LAPQC71",
       "giteeRepo": "nvidia-macos-driver-LAPQC71",
       "assetPrefix": "LAPQC71-NVIDIA-Drive-",
@@ -57,7 +57,7 @@
       "icon": "square.stack.3d.up.fill",
       "tint": "green",
       "enabled": true,
-      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogo.svg",
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogoEye.png",
       "gate": {
         "platforms": [
           "qc71",
