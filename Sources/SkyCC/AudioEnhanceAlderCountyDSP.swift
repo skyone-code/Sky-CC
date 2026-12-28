@@ -67,6 +67,138 @@ private struct AlderCountyLimiterState {
     mutating func reset() { env = 0; gain = 1; index = 0 }
 }
 
+// MARK: - AutoLevel 5 段多频压缩（官方 AnyOutput 预设参数）
+
+private struct AutoLevelBiquadCoeff {
+    let b0: Float
+    let b1: Float
+    let b2: Float
+    let a1: Float
+    let a2: Float
+}
+
+private struct AutoLevelBiquadState {
+    var z1: Float = 0
+    var z2: Float = 0
+
+    mutating func reset() { z1 = 0; z2 = 0 }
+
+    @inline(__always)
+    mutating func process(_ c: AutoLevelBiquadCoeff, _ x: Float) -> Float {
+        let y = c.b0 * x + z1
+        z1 = c.b1 * x - c.a1 * y + z2
+        z2 = c.b2 * x - c.a2 * y
+        return y
+    }
+}
+
+private struct AutoLevelDynamicsModel {
+    let threshold: Float
+    let decay: Float
+    let attackCoeff: Float
+    let releaseCoeff: Float
+    let minGain: Float
+    let maxGain: Float
+
+    init(targetDB: Double, envDecayMS: Double, attackMS: Double, releaseMS: Double,
+         minGainDB: Double, maxGainDB: Double, sampleRate: Double = 48000) {
+        let sr = sampleRate > 0 ? sampleRate : 48000
+        self.threshold = Float(pow(10.0, targetDB / 20.0))
+        self.decay = Float(exp(-1000.0 / (envDecayMS * sr)))
+        self.attackCoeff = Float(1.0 - 1000.0 / (attackMS * sr))
+        self.releaseCoeff = Float(1.0 + 1000.0 / (releaseMS * sr))
+        self.minGain = Float(pow(10.0, minGainDB / 20.0))
+        self.maxGain = Float(pow(10.0, maxGainDB / 20.0))
+    }
+}
+
+private struct AutoLevelDynamicsState {
+    var env: Float = 0
+    var gain: Float = 1
+
+    mutating func reset() { env = 0; gain = 1 }
+
+    /// 立体声联动检测，五段各自独立压缩，增益同时作用于左右声道。
+    @inline(__always)
+    mutating func process(_ m: AutoLevelDynamicsModel, _ l: Float, _ r: Float) -> (Float, Float) {
+        let det = (0.5 * (l * l + r * r)).squareRoot()
+        var e = env
+        if det > e { e = det } else { e *= m.decay }
+        env = e
+        let diff = e * gain - m.threshold
+        let coeff = diff >= 0 ? m.attackCoeff : m.releaseCoeff
+        var ng = gain * coeff
+        if ng > m.maxGain { ng = m.maxGain } else if ng < m.minGain { ng = m.minGain }
+        gain = ng
+        return (l * ng, r * ng)
+    }
+}
+
+private struct AutoLevelCrossoverState {
+    var lpL0 = AutoLevelBiquadState()
+    var lpL1 = AutoLevelBiquadState()
+    var lpR0 = AutoLevelBiquadState()
+    var lpR1 = AutoLevelBiquadState()
+    var hpL0 = AutoLevelBiquadState()
+    var hpL1 = AutoLevelBiquadState()
+    var hpR0 = AutoLevelBiquadState()
+    var hpR1 = AutoLevelBiquadState()
+
+    mutating func reset() {
+        lpL0.reset(); lpL1.reset(); lpR0.reset(); lpR1.reset()
+        hpL0.reset(); hpL1.reset(); hpR0.reset(); hpR1.reset()
+    }
+}
+
+/// AutoLevel 手动开启时使用预设中保存的 AnyOutput 参数（5 段 MBC）。
+/// 注意：官方全部 8 个 Preset 中 AutoLevel 的 Enable(-6) 均为 0，官方默认整模块旁路；
+/// 该开关属于手动强制开启的实验性增强，默认必须关闭。
+private enum AutoLevelPreset {
+    static let crossoverFreqs: [Double] = [300, 1500, 7000, 12000]
+
+    static let bandTargetsDB: [Double] = [-4, 0, 0, -4, -9]
+    static let bandAttackMS: [Double] = [1, 10, 4, 2, 2]
+    static let bandReleaseMS: [Double] = [300, 200, 80, 40, 40.85]
+    static let bandMaxGainDB: [Double] = [4, 3, 3, 4, 9]
+    static let bandMinGainDB: Double = -26.444
+    static let envDecayMS: Double = 200
+
+    static func makeModels() -> [AutoLevelDynamicsModel] {
+        (0..<5).map { i in
+            AutoLevelDynamicsModel(targetDB: bandTargetsDB[i],
+                                   envDecayMS: envDecayMS,
+                                   attackMS: bandAttackMS[i],
+                                   releaseMS: bandReleaseMS[i],
+                                   minGainDB: bandMinGainDB,
+                                   maxGainDB: bandMaxGainDB[i])
+        }
+    }
+
+    static func makeBiquad(freq: Double, highPass: Bool, sampleRate: Double = 48000) -> AutoLevelBiquadCoeff {
+        let sr = sampleRate > 0 ? sampleRate : 48000
+        let w0 = 2.0 * Double.pi * freq / sr
+        let cw = cos(w0)
+        let sw = sin(w0)
+        let q = 0.7071067811865476
+        let alpha = sw / (2.0 * q)
+        var b0: Double, b1: Double, b2: Double
+        if highPass {
+            b0 = (1.0 + cw) / 2.0
+            b1 = -(1.0 + cw)
+            b2 = (1.0 + cw) / 2.0
+        } else {
+            b0 = (1.0 - cw) / 2.0
+            b1 = 1.0 - cw
+            b2 = (1.0 - cw) / 2.0
+        }
+        let a0 = 1.0 + alpha
+        let a1 = -2.0 * cw
+        let a2 = 1.0 - alpha
+        return AutoLevelBiquadCoeff(b0: Float(b0 / a0), b1: Float(b1 / a0), b2: Float(b2 / a0),
+                                    a1: Float(a1 / a0), a2: Float(a2 / a0))
+    }
+}
+
 /// 12 代 NUC X15（Alder County，LAPAC71G/H）的 SoundEdge Music mode-0 整链移植。
 /// 对应 NUCtool Linux 包里的 `sr_music.so`（48 kHz 立体声模型），完整包含：
 /// parallel0 → stereo → parallel1 → parallel2 → 总增益 → 每声道 2 段双二阶 +
@@ -84,6 +216,22 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
     private var mode: NUCMode
     private var modePreset: AlderCountyModel.ModePreset
     private let usesModePreset: Bool
+    private let autoLevelEnabled: Bool
+
+    // AutoLevel 状态（48 kHz，5 段分频 + 5 段联动压缩）
+    private var alXoverStates = [AutoLevelCrossoverState](repeating: AutoLevelCrossoverState(), count: 4)
+    private let alLpCoeffs: [AutoLevelBiquadCoeff]
+    private let alHpCoeffs: [AutoLevelBiquadCoeff]
+    private let alDynamicsModels: [AutoLevelDynamicsModel]
+    private var alDynamicsStates = [AutoLevelDynamicsState](repeating: AutoLevelDynamicsState(), count: 5)
+    private var alBandL: [[Float]]
+    private var alBandR: [[Float]]
+    private var alWorkL: [Float]
+    private var alWorkR: [Float]
+    private var alNextL: [Float]
+    private var alNextR: [Float]
+    private var alOutL: [Float]
+    private var alOutR: [Float]
 
     // 并联 / 立体声状态
     private var p0States = [AlderCountyBiquadState](repeating: AlderCountyBiquadState(), count: 3)
@@ -143,11 +291,13 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
     private var outFifoRead = 0
     private var outFifoCount = 0
 
-    init(sampleRate: Double, strength: Double = 0.70, boostDB: Double = 2.0, mode: NUCMode = .anyContent, official: Bool = false) {
+    init(sampleRate: Double, strength: Double = 0.70, boostDB: Double = 2.0, mode: NUCMode = .anyContent,
+         official: Bool = false, autoLevel: Bool = false) {
         self.inputSampleRate = sampleRate > 0 ? sampleRate : 48000
         self.mode = mode
         self.modePreset = AlderCountyModel.preset(for: mode)
         self.usesModePreset = official
+        self.autoLevelEnabled = autoLevel
         self.strength = Float(max(0.0, min(1.0, strength)))
         self.boostDB = Float(max(0.0, min(15.0, boostDB)))
         let boost = pow(10.0, Double(self.boostDB) / 20.0)
@@ -172,6 +322,18 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
         self.chainOutputR = [Float](repeating: 0, count: 32768)
         self.outFifo = [Float](repeating: 0, count: 32768)
         self.outFifoR = [Float](repeating: 0, count: 32768)
+
+        self.alLpCoeffs = AutoLevelPreset.crossoverFreqs.map { AutoLevelPreset.makeBiquad(freq: $0, highPass: false) }
+        self.alHpCoeffs = AutoLevelPreset.crossoverFreqs.map { AutoLevelPreset.makeBiquad(freq: $0, highPass: true) }
+        self.alDynamicsModels = AutoLevelPreset.makeModels()
+        self.alBandL = Array(repeating: [Float](repeating: 0, count: chunkSize), count: 5)
+        self.alBandR = Array(repeating: [Float](repeating: 0, count: chunkSize), count: 5)
+        self.alWorkL = [Float](repeating: 0, count: chunkSize)
+        self.alWorkR = [Float](repeating: 0, count: chunkSize)
+        self.alNextL = [Float](repeating: 0, count: chunkSize)
+        self.alNextR = [Float](repeating: 0, count: chunkSize)
+        self.alOutL = [Float](repeating: 0, count: chunkSize)
+        self.alOutR = [Float](repeating: 0, count: chunkSize)
     }
 
     private var p0Mix: Float { usesModePreset ? modePreset.p0Mix : AlderCountyModel.p0Mix }
@@ -216,6 +378,8 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
         for i in 0..<limDelayL.count { limDelayL[i] = 0; limDelayR[i] = 0 }
         resampleState.reset()
         outFifoRead = 0; outFifoCount = 0
+        for i in 0..<alXoverStates.count { alXoverStates[i].reset() }
+        for i in 0..<alDynamicsStates.count { alDynamicsStates[i].reset() }
     }
 
     // MARK: - 对外入口
@@ -259,6 +423,10 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
                               coeffs: AlderCountyModel.p2Biquads,
                               statesL: &p2StatesL, statesR: &p2StatesR,
                               mix: p2Mix, n: n)
+        // 4.5) 官方 AutoLevel（5 段多频压缩，位于并联链之后、SCal 输出级之前）
+        if autoLevelEnabled {
+            processAutoLevel(inputL: &inputL, inputR: &inputR, n: n)
+        }
         // 5) 总增益
         let g = AlderCountyModel.chainGain
         for i in 0..<n {
@@ -379,6 +547,61 @@ final class AlderCountyAudioDSP: AudioEnhanceEngine {
         for i in 0..<n {
             inputL[i] = inputL[i] + sideL[i] * mix
             inputR[i] = inputR[i] + sideR[i] * mix
+        }
+    }
+
+    private func processAutoLevel(inputL: inout [Float], inputR: inout [Float], n: Int) {
+        for i in 0..<n {
+            alWorkL[i] = inputL[i]
+            alWorkR[i] = inputR[i]
+            alOutL[i] = 0
+            alOutR[i] = 0
+        }
+        // 4 级 LR4 分频树：300 → 1500 → 7000 → 12000 Hz，得到 5 个频段
+        for k in 0..<4 {
+            var st = alXoverStates[k]
+            let lp = alLpCoeffs[k]
+            let hp = alHpCoeffs[k]
+            for i in 0..<n {
+                var l = alWorkL[i]
+                l = st.lpL0.process(lp, l); l = st.lpL1.process(lp, l)
+                var r = alWorkR[i]
+                r = st.lpR0.process(lp, r); r = st.lpR1.process(lp, r)
+                alBandL[k][i] = l
+                alBandR[k][i] = r
+
+                var hl = alWorkL[i]
+                hl = st.hpL0.process(hp, hl); hl = st.hpL1.process(hp, hl)
+                var hr = alWorkR[i]
+                hr = st.hpR0.process(hp, hr); hr = st.hpR1.process(hp, hr)
+                alNextL[i] = hl
+                alNextR[i] = hr
+            }
+            alXoverStates[k] = st
+            if k == 3 {
+                for i in 0..<n {
+                    alBandL[4][i] = alNextL[i]
+                    alBandR[4][i] = alNextR[i]
+                }
+            } else {
+                swap(&alWorkL, &alNextL)
+                swap(&alWorkR, &alNextR)
+            }
+        }
+        // 每段独立压缩，左右声道共用同一检测与增益
+        for b in 0..<5 {
+            var st = alDynamicsStates[b]
+            let m = alDynamicsModels[b]
+            for i in 0..<n {
+                let (l, r) = st.process(m, alBandL[b][i], alBandR[b][i])
+                alOutL[i] += l
+                alOutR[i] += r
+            }
+            alDynamicsStates[b] = st
+        }
+        for i in 0..<n {
+            inputL[i] = alOutL[i]
+            inputR[i] = alOutR[i]
         }
     }
 

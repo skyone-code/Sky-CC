@@ -207,8 +207,8 @@ struct RGBView: View {
     }
     /// 快照读回来了没有 —— 没读回来之前控件置灰，避免界面的默认值被当成 EC 真值
     private var synced: Bool { !store.rgb.isEmpty }
-    private var isX15: Bool { FanControl.ecTransport() == .inou }
-    private var isX15Arc: Bool { isX15 && !X15EC.isNvidiaKC }
+    private var isX15: Bool { PlatformSupport.isX15 }
+    private var isX15Arc: Bool { PlatformSupport.isX15Arc }
     private var x15KbdAvailable: Bool { (x15Kbd["available"] as? Bool) ?? false }
     private var x15KbdOn: Bool { (x15Kbd["enabled"] as? Bool) ?? true }
     private var x15KbdBright: Double { Double((x15Kbd["brightness"] as? NSNumber)?.intValue ?? 2) }
@@ -253,6 +253,7 @@ struct RGBView: View {
             // .hidden 仍会画原生 scroller，.never 才隐藏），展开/收起时内容宽度与
             // 右侧边距保持恒定（滚轮/触控板滚动不受影响）。
             }
+        .platformScoped(compact: false)
         .pageToolbarHeader(title: "灯光矩阵",
                            sub: isX15Arc
                                 ? "键盘背光 · X15 LAPAC 旧版 EC 0x07EA/0x07EB · 无海岸灯"
@@ -275,6 +276,7 @@ struct RGBView: View {
         }
 
         .onAppear {
+            guard PlatformSupport.isSupported else { return }
             // 2.8.15：海岸灯没有软件记忆，状态只能从 EC 读。进灯效页读一次，
             // 切走即停（lightingPages 门控 slowLoop）。键盘灯效仍读存档。
             store.demandLighting(true, page: "lighting")
@@ -286,7 +288,7 @@ struct RGBView: View {
         }
         .task {
             // 只有 X15 Arc 需要每 3 秒轮询旧版 EC 键盘状态；其它机型不挂空循环。
-            guard isX15Arc else { return }
+            guard PlatformSupport.isSupported, isX15Arc else { return }
             while !Task.isCancelled {
                 if NSApp.isActive { await refreshX15Kbd() }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)

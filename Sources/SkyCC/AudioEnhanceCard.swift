@@ -18,6 +18,9 @@ struct AudioEnhanceCard: View {
              }) {
             VStack(alignment: .leading, spacing: 10) {
                 statusStrip
+                if let warning = model.signalWarning {
+                    signalWarningBar(warning)
+                }
                 EqualHeightHStack(spacing: 10) {
                     tuningPanel
                     eqPanel
@@ -64,11 +67,46 @@ struct AudioEnhanceCard: View {
         )
     }
 
+    /// tap 长时间收不到非零输入时的权限/信号自检提示。
+    private func signalWarningBar(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.txt)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("打开设置") {
+                AudioCapturePermission.openPrivacySettings()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Theme.amber)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Theme.amber.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Theme.amber.opacity(0.28), lineWidth: 0.8)
+        )
+    }
+
     // MARK: - 音效调优
 
     private var tuningPanel: some View {
         VStack(alignment: .leading, spacing: 9) {
-            panelHeader("音效调优", "音效模式与四项微调")
+            panelHeader("音效调优", "模式、微调与动态增强")
+            AutoLevelToggleRow(model: model)
+            Rectangle()
+                .fill(Color.primary.opacity(0.07))
+                .frame(height: 1)
             modePicker
             toneRow("低音 Bass", value: model.bass) { model.setTone(.bass, $0) }
             toneRow("细节 Detail", value: model.detail) { model.setTone(.detail, $0) }
@@ -126,10 +164,8 @@ struct AudioEnhanceCard: View {
                     .monospacedDigit()
                     .foregroundStyle(Theme.txt)
             }
-            Slider(value: Binding(get: { value }, set: { onChange($0) }),
-                   in: 0...100, step: 1)
-                .controlSize(.small)
-                .tint(Theme.purple)
+            AudioHBarSlider(value: Binding(get: { value }, set: { onChange($0) }),
+                            height: 16)
         }
     }
 
@@ -167,21 +203,27 @@ struct AudioEnhanceCard: View {
                 Spacer(minLength: 0)
             }
 
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(0..<NUCEQ.frequencies.count, id: \.self) { i in
-                    VStack(spacing: 4) {
-                        EQBandSlider(value: Binding(
-                            get: { model.eqBands.indices.contains(i) ? model.eqBands[i] : 0 },
-                            set: { model.setEQBand(i, $0) }),
-                                     height: 94)
-                        Text(NUCEQ.labels[i])
-                            .font(.system(size: 9))
-                            .foregroundStyle(Theme.dim2)
-                            .lineLimit(1)
+            GeometryReader { geo in
+                let barHeight = max(geo.size.height - 16, 70)
+                HStack(alignment: .bottom, spacing: 3) {
+                    ForEach(0..<NUCEQ.frequencies.count, id: \.self) { i in
+                        VStack(spacing: 4) {
+                            EQBandSlider(value: Binding(
+                                get: { model.eqBands.indices.contains(i) ? model.eqBands[i] : 0 },
+                                set: { model.setEQBand(i, $0) }),
+                                         height: barHeight)
+                            Text(NUCEQ.labels[i])
+                                .font(.system(size: 9))
+                                .foregroundStyle(Theme.dim2)
+                                .lineLimit(1)
+                                .frame(height: 11)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
                 }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
             }
+            .frame(maxHeight: .infinity)
             .opacity(model.eqEnabled ? 1 : 0.42)
             .allowsHitTesting(model.eqEnabled)
         }
@@ -238,6 +280,10 @@ struct MenuBarAudioOptions: View {
 
     private var tuningSection: some View {
         VStack(alignment: .leading, spacing: 7) {
+            AutoLevelToggleRow(model: model, compact: true)
+            Rectangle()
+                .fill(Color.primary.opacity(0.07))
+                .frame(height: 1)
             HStack(spacing: 2) {
                 ForEach(NUCMode.allCases) { mode in
                     let selected = model.tuningMode == mode
@@ -281,10 +327,7 @@ struct MenuBarAudioOptions: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.dim)
                 .frame(width: 26, alignment: .leading)
-            Slider(value: Binding(get: { value }, set: { onChange($0) }),
-                   in: 0...100, step: 1)
-                .controlSize(.small)
-                .tint(Theme.purple)
+            AudioHBarSlider(value: Binding(get: { value }, set: { onChange($0) }))
             Text("\(Int(value.rounded()))")
                 .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
@@ -349,6 +392,43 @@ struct MenuBarAudioOptions: View {
 }
 
 
+// MARK: - AutoLevel 动态增强开关行
+
+private struct AutoLevelToggleRow: View {
+    @ObservedObject var model: AudioEnhanceModel
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("AutoLevel 动态增强")
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    Text("实验")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Theme.amber.opacity(0.13),
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .lineLimit(1)
+                }
+                Text("可选 5 段多频压缩 · 官方预设默认关闭")
+                    .font(.system(size: compact ? 9 : 10))
+                    .foregroundStyle(Theme.dim2)
+            }
+            Spacer(minLength: 0)
+            Toggle("", isOn: Binding(
+                get: { model.autoLevel },
+                set: { model.setAutoLevel($0) }))
+                .toggleStyle(SkyMSLookSwitchStyle(trackWidth: 30, trackHeight: 17, knobSize: 13))
+                .labelsHidden()
+        }
+    }
+}
+
 // MARK: - 自绘纵向均衡器滑块
 
 /// 不用旋转后的原生 Slider：macOS 上旋转 Slider 会出现双轨错位。
@@ -402,6 +482,63 @@ struct EQBandSlider: View {
         .frame(width: 18, height: height)
         .accessibilityElement()
         .accessibilityLabel("均衡器频段")
+        .accessibilityValue("\(Int(value.rounded()))")
+    }
+}
+
+// MARK: - 音频增强用的横向自绘滑块
+
+/// 菜单栏弹窗是窗口自适应尺寸的 MenuBarExtra(.window)：
+/// 内嵌原生 Slider 会在每次布局/更新时反复协商弹性宽度，叠加音效调优四项连续发布，
+/// 导致「音效调优」页整体重排卡顿（均衡器页用自绘滑块所以正常）。
+/// 这里改成固定高度、按几何宽度自绘的横向滑块，避免原生控件参与面板尺寸协商；
+/// 设备控制页的音频增强卡片也共用同一控件，保持手感一致。
+private struct AudioHBarSlider: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double> = 0...100
+    var height: CGFloat = 18
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let h = geo.size.height
+            let clamped = min(max(value, range.lowerBound), range.upperBound)
+            let span = max(range.upperBound - range.lowerBound, 0.0001)
+            let ratio = CGFloat((clamped - range.lowerBound) / span)
+            let knobX = min(max(ratio * w, 5), max(w - 5, 5))
+            let trackHeight: CGFloat = 4
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.13))
+                    .frame(width: w, height: trackHeight)
+                    .position(x: w / 2, y: h / 2)
+                Capsule()
+                    .fill(Theme.purple.opacity(0.88))
+                    .frame(width: knobX, height: trackHeight)
+                    .position(x: knobX / 2, y: h / 2)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 10, height: 10)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.22), lineWidth: 0.5))
+                    .shadow(color: Color.black.opacity(0.30), radius: 1.5, y: 0.8)
+                    .position(x: knobX, y: h / 2)
+            }
+            .frame(width: w, height: h)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let r = min(max(g.location.x / w, 0), 1)
+                        let raw = range.lowerBound + Double(r) * (range.upperBound - range.lowerBound)
+                        value = min(max(raw.rounded(), range.lowerBound), range.upperBound)
+                    }
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .accessibilityElement()
+        .accessibilityLabel("音效调优滑块")
         .accessibilityValue("\(Int(value.rounded()))")
     }
 }

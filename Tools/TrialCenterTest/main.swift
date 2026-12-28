@@ -13,12 +13,12 @@ import Foundation
 //        → 之后可点设置页右上角「尝鲜体验」再次打开弹窗
 //
 //  远端文件：
-//   https://gitee.com/skyone021396/Sky-CC/raw/main/notice.json
-//   https://gitee.com/skyone021396/Sky-CC/raw/main/trial-center.json
+//   https://gitee.com/skyone021396/Sky-CC/raw/main/config/notice.json
+//   https://gitee.com/skyone021396/Sky-CC/raw/main/config/trial-center.json
 // ============================================================================
 
-private let kNoticeURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/notice.json"
-private let kTrialFeedURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/trial-center.json"
+private let kNoticeURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/config/notice.json"
+private let kTrialFeedURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/config/trial-center.json"
 
 private struct AnnouncementFile: Decodable {
     let version: Int?

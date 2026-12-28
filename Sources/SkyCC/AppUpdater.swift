@@ -7,10 +7,10 @@ import AppKit
 // 原实现挂在设置页 CapabilityMiscView 里 —— 问题：启动时设置页根本没打开，
 // 「进入软件自动检查」没法触发，弹窗也没地方挂。抽成全局单例：
 //
-//   · 启动期（launchSilentCheck）：延迟 5 秒**静默**检查一次 —— 有更新才弹
+//   · 自动检查：由 UpdateScheduler 每 6 小时调用 check(silent: true) —— 有更新才弹
 //     「发现新版本」确认框，没有 / 失败 / 断网全部无声，不打扰；
 //   · 设置页「检查更新」按钮：check(silent: false) —— 带转圈弹窗、
-//     失败 / 已最新都有 toast（原有交互不变）；
+//     失败 / 已最新都有 toast；60 秒内重复点击直接返回缓存；
 //   · sheet + 两个 alert 挂在根视图（SkyCCApp），任何页面都能弹。
 // ============================================================================
 
@@ -70,35 +70,8 @@ final class AppUpdater: ObservableObject {
     @Published var showRelaunchAlert = false
 
     private var pollTimer: Timer?
-    private var launchChecked = false
-
-    // MARK: - 静默检查节流（2026-11-17）
-    // 起因：Gitee 未认证 API 按出口 IP 限流，App 每次启动都联网一枪（连 GitHub 那枪恒 404），
-    // 启动次数一多就把配额打光，之后连手动「检查更新」都只能拿到 403 / 404。
-    // 现在的口径：
-    //   · 启动静默检查：读 UserDefaults 里的上次检查时间，**24 小时内不再联网**；
-    //     真到期了也只打静态 latest.json **一枪**（allowAPI: false，不碰 GitHub / Gitee API）；
-    //   · 失败（断网 / 文件拉不到）：2 小时后再试，避免一次失败就整天不查；
-    //   · 手动「检查更新」：不受节流影响，永远走全链路（静态 → GitHub → Gitee）。
-    private enum ThrottleKeys {
-        static let lastSilentCheck = "SkyCC.updater.lastSilentCheckAt"
-    }
-    private static let silentInterval: TimeInterval = 24 * 3600
-    private static let silentRetryAfterFailure: TimeInterval = 2 * 3600
-
-    /// 距上次启动检查是否已过节流窗口
-    static func silentCheckDue(now: Date = Date()) -> Bool {
-        let last = UserDefaults.standard.double(forKey: ThrottleKeys.lastSilentCheck)
-        guard last > 0 else { return true }
-        return now.timeIntervalSince1970 - last >= silentInterval
-    }
-
-    /// 记录本次静默检查时间；failed=true 时按「2 小时后重试」记（等价于把时间戳往前推）
-    private static func markSilentCheck(failed: Bool, now: Date = Date()) {
-        let stamp = failed ? now.timeIntervalSince1970 - (silentInterval - silentRetryAfterFailure)
-                          : now.timeIntervalSince1970
-        UserDefaults.standard.set(stamp, forKey: ThrottleKeys.lastSilentCheck)
-    }
+    /// 最近一次真正拿到 release 数据的时间；手动检查 60 秒内直接返回缓存
+    private var lastFetchSucceededAt: Date?
 
     /// sheet 是否该显示（手动检查的转圈 / 下载中 / 安装中）。
     /// 注意用 spinnerVisible 而不是 checkingUpdate —— 后者静默检查也会置位。
@@ -114,23 +87,22 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    /// 进入软件自动检查（静默）：整个 App 生命周期只跑一次，延迟 5 秒
-    /// 避开启动期的后端连接与首帧渲染
-    func launchSilentCheck() {
-        guard !launchChecked else { return }
-        launchChecked = true
-        // 24 小时内已经查过 → 这次开机干脆不联网（原实现是每次启动必打一枪）
-        guard Self.silentCheckDue() else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            self?.check(silent: true)
-        }
-    }
-
     // MARK: - 检查更新（skyone-code/Sky-CC latest release；tag 去 v 后与 CFBundleVersion 纯数字比对）
-    /// silent = true：无转圈、无失败 toast，只在有可用新版本时弹确认框
+    /// silent = true：无转圈、无失败 toast，只在有可用新版本时弹确认框（自动检查调用）
+    /// silent = false：手动检查；60 秒内直接返回缓存，不重复联网
     /// 2026-11-15：GitHub 不通时兜底 Gitee 镜像仓（ReleaseFallback 双通道）
-    func check(silent: Bool) {
-        guard !checkingUpdate, updatePhase == .idle else { return }
+    func check(silent: Bool, completion: (() -> Void)? = nil) {
+        if !silent, let last = lastFetchSucceededAt,
+           Date().timeIntervalSince(last) < UpdateCadence.manualCacheTTL {
+            if updateInfo != nil {
+                showUpdateAlert = true
+            } else {
+                ToastCenter.shared.show("已是最新 · Build \(AppVersion.build)")
+            }
+            completion?()
+            return
+        }
+        guard !checkingUpdate, updatePhase == .idle else { completion?(); return }
         checkingUpdate = true
         spinnerVisible = !silent
         ReleaseFallback.fetchLatest(
@@ -141,8 +113,7 @@ final class AppUpdater: ObservableObject {
             allowAPI: !silent) { [weak self] dict, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                // 静默检查过就落时间戳（失败按 2 小时后再试记），手动检查不动这个窗口
-                if silent { Self.markSilentCheck(failed: dict == nil) }
+                defer { completion?() }
                 self.checkingUpdate = false
                 self.spinnerVisible = false
                 guard let dict,
@@ -152,6 +123,7 @@ final class AppUpdater: ObservableObject {
                     }
                     return
                 }
+                self.lastFetchSucceededAt = Date()
                 let latest = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
                 if !Self.isNewer(latest, than: AppVersion.build) {
                     if !silent {

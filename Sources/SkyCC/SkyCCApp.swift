@@ -450,7 +450,10 @@ struct SkyCCApp: App {
                 .environmentObject(backend)
                 .environment(store)
                 .environmentObject(skin)
-                .frame(minWidth: 1020, minHeight: 660)
+                // 窗口最小尺寸改用 AppKit 的 minSize 设置（见 RootView 的
+                // WindowMinContentSizeSetter）。这里不要用 SwiftUI 的 frame(minWidth:)：
+                // 它会干扰 NavigationSplitView 的侧栏展开动画，导致详情列先保持旧宽度
+                // 被向右推、右侧溢出，动画结束后才缩回。
                 .onAppear {
                     Task { await backend.start() }
                     Task { await backend.checkKext() }
@@ -654,15 +657,11 @@ struct MenuBarView: View {
     @State private var gpuOn = false
     @State private var gpuBusy = false
     @State private var gpuUnavailable = false
-    // 开机默认混合输出（菜单里只提供「关闭 / 拷贝引擎」两档；重启后生效）
+    // 开机默认混合输出（菜单里只提供「关闭 / 准独显直连」两档；重启后生效）
     @State private var hybridBootLevel = 0
     @State private var hybridBusy = false
 
-    // 音频增强打开后，快捷卡内联展开「音效调优 / 均衡器」选项
-    @State private var audioExpanded = true
-
     @ObservedObject private var conn = ConnectionFlag.shared
-    @ObservedObject private var audio = AudioEnhanceModel.shared
 
     /// 弹窗顶栏的 S 飘带图标（白底版，从 bundle 读一次并缓存）
     private static let headerIcon: NSImage? = {
@@ -676,6 +675,9 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 9) {
             header
 
+            if PlatformSupport.isUnsupported {
+                PlatformUnsupportedOverlay(compact: true)
+            } else {
             // 散热模式（= 原厂「散热设置」：0x7AB 低半字节 1/2/3）
             popupCard(title: "散热模式", icon: "bell.fill", tint: Theme.blue, trailing: {
                 if benchmark {
@@ -701,7 +703,7 @@ struct MenuBarView: View {
                     .opacity(benchmark ? 0.5 : 1)
             }
 
-            // 混合输出（菜单栏只保留「关闭 / 拷贝引擎」两档，写入 OpenCore 启动配置）
+            // 混合输出（菜单栏只保留「关闭 / 准独显直连」两档，写入 OpenCore 启动配置）
             popupCard(title: "混合输出", icon: "rectangle.on.rectangle", tint: Theme.purple, trailing: {
                 Text("重启后生效")
                     .font(.system(size: 9.5, weight: .medium))
@@ -710,42 +712,40 @@ struct MenuBarView: View {
                     .frame(height: 16)
                     .background(Capsule().fill(Theme.amber.opacity(0.16)))
             }) {
-                MenuSegmented(options: [(0, "关闭"), (4, "拷贝引擎")],
+                MenuSegmented(options: [(0, "关闭"), (4, "准独显直连")],
                               selection: hybridBinding)
                     .disabled(hybridBusy)
                     .opacity(hybridBusy ? 0.5 : 1)
+            }
             }
 
             // 快捷设置（用户定案：这不是「显卡」分类，不设标题行；
             // 启用显卡路由、基准模式、音频增强三行同构，图标 + 标题 + 开关）
             VStack(spacing: 0) {
-                quickRow(icon: "memorychip", tint: Theme.blue, title: "启用显卡路由",
-                         isOn: gpuBinding,
-                         disabled: gpuBusy || gpuUnavailable || hybridBootLevel > 0)
-                    .help(gpuStatusText)
-                if gpuBusy || gpuUnavailable || hybridBootLevel > 0 {
-                    Text(gpuStatusText)
-                        .font(.system(size: 10))
-                        .foregroundStyle(gpuUnavailable ? Theme.red : Theme.dim2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 3)
+                if PlatformSupport.isSupported {
+                    quickRow(icon: "memorychip", tint: Theme.blue, title: "启用显卡路由",
+                             isOn: gpuBinding,
+                             disabled: gpuBusy || gpuUnavailable || hybridBootLevel > 0)
+                        .help(gpuStatusText)
+                    if gpuBusy || gpuUnavailable || hybridBootLevel > 0 {
+                        Text(gpuStatusText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(gpuUnavailable ? Theme.red : Theme.dim2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 3)
+                    }
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(height: 1)
+                        .padding(.vertical, 7)
+                    quickRow(icon: "fanblades.fill", tint: Theme.amber, title: "基准模式",
+                             isOn: benchmarkBinding)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(height: 1)
+                        .padding(.vertical, 7)
                 }
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 1)
-                    .padding(.vertical, 7)
-                quickRow(icon: "fanblades.fill", tint: Theme.amber, title: "基准模式",
-                         isOn: benchmarkBinding)
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 1)
-                    .padding(.vertical, 7)
-                audioRow
-                if audio.isOn && audioExpanded {
-                    MenuBarAudioOptions(model: audio)
-                        .padding(.top, 7)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                MenuBarAudioSection()
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
@@ -764,8 +764,8 @@ struct MenuBarView: View {
         .background(VisualEffectBackground())
         .onAppear {
             syncFromBackend()
-            audio.refresh()
-            Task { await refreshGpu() }
+            AudioEnhanceModel.shared.refresh()
+            if PlatformSupport.isSupported { Task { await refreshGpu() } }
             // 2.7.1：MenuBarExtra 的 .window 面板同样依赖 app 处于 active 才会在
             // 点外部时收起；LSUIElement 常驻后台时不会自动激活，这里显式激活一次。
             NSApplication.shared.activate()
@@ -777,11 +777,6 @@ struct MenuBarView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: .skyCCStateChanged)) { _ in
             syncFromBackend()
-        }
-        .onChange(of: audio.isOn) { _, on in
-            if on {
-                withAnimation(.easeOut(duration: 0.16)) { audioExpanded = true }
-            }
         }
     }
 
@@ -935,62 +930,7 @@ struct MenuBarView: View {
         Binding(get: { gpuOn }, set: { setGpuMode($0) })
     }
 
-    private var audioBinding: Binding<Bool> {
-        Binding(get: { audio.isOn }, set: { audio.setEnabled($0) })
-    }
-
-    /// 音频增强行：开关打开后标题右侧出现箭头，点击整行（开关除外）收起/展开；关闭后不显示箭头与下拉。
-    private var audioRow: some View {
-        let disabled = !audio.available || audio.routeBlocked || audio.isBusy
-        return HStack(spacing: 8) {
-            // 点击区只包左侧内容（含空白），把开关排除在外，避免点开关时顺带收起/展开
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(Theme.purple.opacity(0.18))
-                    Image(systemName: "waveform")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.purple)
-                }
-                .frame(width: 19, height: 19)
-                Text("音频增强")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.txt)
-                if audio.isOn {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
-                        .rotationEffect(.degrees(audioExpanded ? 0 : -90))
-                        .frame(width: 16, height: 24)
-                        .padding(.leading, -4)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard audio.isOn else { return }
-                withAnimation(.easeOut(duration: 0.15)) { audioExpanded.toggle() }
-            }
-
-            Toggle("", isOn: audioBinding)
-                .toggleStyle(SkyMSLookSwitchStyle())
-                .controlSize(.mini)
-                .labelsHidden()
-                .disabled(disabled)
-        }
-        .frame(height: 24)
-        .opacity(disabled ? 0.55 : 1)
-        .help(audioHelpText)
-    }
-
-    private var audioHelpText: String {
-        if !audio.available { return "需要 macOS 14.2 及以上" }
-        if audio.routeBlocked { return "当前为耳机 / 外接输出，请切换到内建扬声器" }
-        return audio.isOn ? "音频增强已开启" : "音频增强已关闭"
-    }
-
-    /// 菜单栏混合输出两档：4 = 拷贝引擎，其余一律按关闭显示；
+    /// 菜单栏混合输出两档：4 = 准独显直连（拷贝引擎），其余一律按关闭显示；
     /// 切换会写入 OpenCore 启动配置（nmhybrid=4 或移除该项），重启后生效。
     private var hybridBinding: Binding<Int> {
         Binding(
@@ -1095,6 +1035,7 @@ struct MenuBarView: View {
     }
 
     private func syncFromBackend() {
+        guard PlatformSupport.isSupported else { return }
         // EC 只在启动时读一次 → 播种软件记忆；之后一律读记忆
         UIControlPrefs.seedIfNeeded(store.fan)
         if let t = UIControlPrefs.string(UIControlPrefs.K.thermal) { thermal = t }
@@ -1117,6 +1058,100 @@ struct MenuBarView: View {
     private func applyPerf(_ code: Int) async {
         _ = await backend.post("/api/fan", ["modeindex": code])
         NotificationCenter.default.post(name: .skyCCStateChanged, object: nil)
+    }
+}
+
+/// 菜单栏快捷卡里的音频增强区：单独观察 AudioEnhanceModel，
+/// 拖动音效滑块时只重算这一小块，不再带动整个菜单栏弹窗重排。
+private struct MenuBarAudioSection: View {
+    @ObservedObject private var audio = AudioEnhanceModel.shared
+
+    // 音频增强打开后，快捷卡内联展开「音效调优 / 均衡器」选项
+    @State private var audioExpanded = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            audioRow
+            if let warning = audio.signalWarning {
+                Text(warning)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Theme.amber.opacity(0.10))
+                    )
+                    .padding(.top, 5)
+            }
+            if audio.isOn && audioExpanded {
+                MenuBarAudioOptions(model: audio)
+                    .padding(.top, 7)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .onChange(of: audio.isOn) { _, on in
+            if on {
+                withAnimation(.easeOut(duration: 0.16)) { audioExpanded = true }
+            }
+        }
+    }
+
+    private var audioBinding: Binding<Bool> {
+        Binding(get: { audio.isOn }, set: { audio.setEnabled($0) })
+    }
+
+    /// 音频增强行：开关打开后标题右侧出现箭头，点击整行（开关除外）收起/展开；关闭后不显示箭头与下拉。
+    private var audioRow: some View {
+        let disabled = !audio.available || audio.routeBlocked || audio.isBusy
+        return HStack(spacing: 8) {
+            // 点击区只包左侧内容（含空白），把开关排除在外，避免点开关时顺带收起/展开
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(Theme.purple.opacity(0.18))
+                    Image(systemName: "waveform")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.purple)
+                }
+                .frame(width: 19, height: 19)
+                Text("音频增强")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.txt)
+                if audio.isOn {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim)
+                        .rotationEffect(.degrees(audioExpanded ? 0 : -90))
+                        .frame(width: 16, height: 24)
+                        .padding(.leading, -4)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard audio.isOn else { return }
+                withAnimation(.easeOut(duration: 0.15)) { audioExpanded.toggle() }
+            }
+
+            Toggle("", isOn: audioBinding)
+                .toggleStyle(SkyMSLookSwitchStyle())
+                .controlSize(.mini)
+                .labelsHidden()
+                .disabled(disabled)
+        }
+        .frame(height: 24)
+        .opacity(disabled ? 0.55 : 1)
+        .help(audioHelpText)
+    }
+
+    private var audioHelpText: String {
+        if !audio.available { return "需要 macOS 14.2 及以上" }
+        if audio.routeBlocked { return "当前为耳机 / 外接输出，请切换到内建扬声器" }
+        return audio.isOn ? "音频增强已开启" : "音频增强已关闭"
     }
 }
 
@@ -1147,6 +1182,177 @@ struct VisualEffectBackground: NSViewRepresentable {
 //   系统 · 设置（外观、菜单栏图标、版本、系统调整）
 // 3.0.3.7：「概览」页删除（用户要求）——6 个 KPI 有 5 个与性能页重复，hero 挪到性能页
 // 顶部，设备/本机/系统三张身份卡挪到设置页（见 SystemIdentity.swift）。
+/// 通过 AppKit 直接约束主窗口的最小尺寸。
+///
+/// 之前用 `.frame(minWidth: 852, minHeight: 552)` 包住 `RootView`（或直接加在
+/// `NavigationSplitView` 上）时，SwiftUI 的窗口级最小尺寸约束会干扰
+/// `NavigationSplitView` 的原生侧栏展开动画：侧栏展开过程中详情列保持展开前的
+/// 旧宽度并被整块向右推，右侧溢出窗口，直到动画结束才缩回正常宽度。
+/// 改成在 AppKit 层约束后，窗口最小尺寸限制保持有效，同时分栏动画正常。
+///
+/// 只写 `NSWindow.minSize` 还不够：SwiftUI 会在后续布局里把它重置掉（表现为窗口
+/// 又能拖到更小、布局约束异常甚至崩溃）。这里再加两道保险：
+/// 1. 代理 `NSWindowDelegate.windowWillResize`，用户拖拽时直接卡住最小尺寸；
+/// 2. 监听 `NSWindow.didResizeNotification`，恢复/程序化改小时立即夹回。
+///
+/// 另外最小高度要补上标题栏占高（fullSizeContentView 下为 52pt）：以前
+/// `.frame(minHeight: 552)` 实际得到的最小整窗高度是 552 + 标题栏高度。
+private struct WindowMinContentSizeSetter: NSViewRepresentable {
+    let minSize: NSSize
+
+    func makeNSView(context: Context) -> WindowMinContentSizeView {
+        let view = WindowMinContentSizeView()
+        view.minSize = minSize
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowMinContentSizeView, context: Context) {
+        nsView.minSize = minSize
+        nsView.scheduleApply()
+    }
+}
+
+private final class WindowMinContentSizeView: NSView {
+    var minSize: NSSize = .zero
+    private var proxy: WindowMinSizeDelegateProxy?
+    private var resizeObserver: NSObjectProtocol?
+    private weak var observedWindow: NSWindow?
+    private var titlebarHeight: CGFloat = 0
+    private var isClamping = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attach(to: window)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            detach()
+        }
+    }
+
+    deinit {
+        detach()
+    }
+
+    private func detach() {
+        if let token = resizeObserver {
+            NotificationCenter.default.removeObserver(token)
+            resizeObserver = nil
+        }
+        if let window = observedWindow, let proxy = proxy, window.delegate === proxy {
+            window.delegate = proxy.target
+        }
+        observedWindow = nil
+    }
+
+    private func attach(to window: NSWindow?) {
+        if let token = resizeObserver {
+            NotificationCenter.default.removeObserver(token)
+            resizeObserver = nil
+        }
+        observedWindow = window
+        guard let window = window else { return }
+        installProxy(on: window)
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            guard let self = self, let window = window else { return }
+            self.apply(to: window)
+        }
+        apply(to: window)
+        scheduleApply()
+    }
+
+    func scheduleApply() {
+        DispatchQueue.main.async { [weak self] in self?.applyToCurrentWindow() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.applyToCurrentWindow()
+        }
+    }
+
+    private func applyToCurrentWindow() {
+        guard let window = window else { return }
+        installProxy(on: window)
+        apply(to: window)
+    }
+
+    private func installProxy(on window: NSWindow) {
+        if proxy == nil { proxy = WindowMinSizeDelegateProxy() }
+        guard let proxy = proxy else { return }
+        if window.delegate !== proxy {
+            proxy.target = window.delegate
+            window.delegate = proxy
+        }
+    }
+
+    private func apply(to window: NSWindow) {
+        guard minSize.width > 0, minSize.height > 0 else { return }
+        installProxy(on: window)
+        let measuredTitlebar = window.frame.height - window.contentLayoutRect.height
+        if measuredTitlebar > 0 {
+            titlebarHeight = measuredTitlebar
+        }
+        let target = NSSize(width: minSize.width, height: minSize.height + titlebarHeight)
+        if window.minSize != target {
+            window.minSize = target
+        }
+        proxy?.minFrameSize = target
+        if window.frame.width < target.width - 0.5 || window.frame.height < target.height - 0.5 {
+            guard !isClamping else { return }
+            isClamping = true
+            defer { isClamping = false }
+            var frame = window.frame
+            frame.size.width = max(frame.size.width, target.width)
+            frame.size.height = max(frame.size.height, target.height)
+            if let screen = window.screen ?? NSScreen.main {
+                let visible = screen.visibleFrame
+                if frame.maxX > visible.maxX {
+                    frame.origin.x = max(visible.minX, visible.maxX - frame.width)
+                }
+                if frame.maxY > visible.maxY {
+                    frame.origin.y = max(visible.minY, visible.maxY - frame.height)
+                }
+            }
+            window.setFrame(frame, display: true)
+        }
+    }
+}
+
+/// 转发原窗口 delegate 的同时，在拖拽改尺寸时卡住最小尺寸。
+private final class WindowMinSizeDelegateProxy: NSObject, NSWindowDelegate {
+    weak var target: NSWindowDelegate?
+    var minFrameSize: NSSize = .zero
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return target?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if super.responds(to: aSelector) { return nil }
+        return target
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        var size = frameSize
+        clamp(&size)
+        if let target = target, let adjusted = target.windowWillResize?(sender, to: size) {
+            size = adjusted
+            clamp(&size)
+        }
+        return size
+    }
+
+    private func clamp(_ size: inout NSSize) {
+        if minFrameSize.width > 0 { size.width = max(size.width, minFrameSize.width) }
+        if minFrameSize.height > 0 { size.height = max(size.height, minFrameSize.height) }
+    }
+}
+
 struct RootView: View {
     enum Page: String, CaseIterable, Identifiable {
         // 2026-12-11（用户要求）：新增「体检中心」——NativeVT / NVDEC / CUDA 三线体检，
@@ -1234,6 +1440,15 @@ struct RootView: View {
     }
 
     @State private var page: Page = .overview
+    /// 原生侧栏列可见性；窗口低于 1020 时自动切到 .detailOnly，拉宽超过 1020 自动展开。
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// 原生侧栏已隐藏 -> 详情区左侧显示 64pt 伪侧栏。
+    @State private var nativeSidebarHidden = false
+    /// 上一次窗口宽度（0 = 还没收到首帧）。
+    @State private var lastWindowWidth: CGFloat = 0
+    /// 本次收起是否由窗口变窄自动触发；只有自动收起才在拉宽后自动展开，
+    /// 用户手动收起/展开不会跟窗口宽度抢状态。
+    @State private var autoCollapsed = false
     init() {
         if let p = Page(rawValue: UIPreview.initialPageRaw) {
             _page = State(initialValue: p)
@@ -1251,11 +1466,11 @@ struct RootView: View {
     //（async 落在独立事务里，不跟侧边栏那笔提交挤在一起）。中间这拍（~16ms）
     // 详情页还挂着旧页，肉眼不可见。
     @State private var detailPage: Page = .overview
-    // 最小宽度（2026-11-18 用户定案）：整窗最小 = 1020，**与侧边栏无关** ——
-    // 侧边栏展开时详情列 = 1020 − 侧边栏实际宽（~788），各页卡片必须能压到
-    // 这个宽度（概览双环/电池环已改自适应，灯效页右列 360 之外的左列自适应，
-    // 其余页的网格/文本全部可压缩）。窗口级下限由 Window 场景根部的
-    // frame(minWidth: 1020) 提供，不再做 1020 + 侧边栏的动态 contentMinSize。
+    // 最小宽度：整窗最小 = 852 = 期望主页面内容宽 788 + 收起态 64pt 伪侧栏。
+    // 低于 1020 自动收起（展开态 1020 − 侧边栏 232 = 详情列 788），拉宽超过 1020
+    // 自动展开；这样无论窗口缩到最小还是展开态，页面可视宽度都不少于 788。
+    // 窗口级下限由 AppKit 的 minSize 提供（见 WindowMinContentSizeSetter），
+    // 不能用 SwiftUI 的 frame(minWidth:) 包住 NavigationSplitView。
     @EnvironmentObject private var backend: BackendService
     // 2026-11-17（性能自查）：**不要**在这里持有 MonitorStore。
     // @EnvironmentObject / @ObservedObject 是「整对象订阅」——只要 store 发出
@@ -1283,17 +1498,101 @@ struct RootView: View {
         detailPage = p
     }
 
+    private func setSidebarCollapsed(_ collapsed: Bool, automatic: Bool = false) {
+        autoCollapsed = collapsed && automatic
+        withAnimation(.easeInOut(duration: 0.16)) {
+            columnVisibility = collapsed ? .detailOnly : .all
+            nativeSidebarHidden = collapsed
+        }
+    }
+
+    /// 窗口尺寸变化统一处理（对齐 SkyVF）：通过 background 观察，不把
+    /// NavigationSplitView 包进 GeometryReader，避免侧栏展开/收起动画期间
+    /// 详情列被整块右推再缩回。
+    /// 窗口低于 1020 时自动收成 64pt 图标栏；若这次是自动收起，
+    /// 拉宽超过 1020 后自动展开回原生侧栏（正好 1020 时保持当前状态，防抖）。
+    private func handleWindowSizeChange(_ size: CGSize) {
+        let old = lastWindowWidth
+        lastWindowWidth = size.width
+        if old == 0 {
+            if size.width < 1020 && !nativeSidebarHidden {
+                setSidebarCollapsed(true, automatic: true)
+            }
+            return
+        }
+        if size.width < 1020 && old >= 1020 && !nativeSidebarHidden {
+            setSidebarCollapsed(true, automatic: true)
+        } else if size.width > 1020 && old <= 1020 && autoCollapsed {
+            setSidebarCollapsed(false)
+        }
+    }
+
+    /// 低于 1020 时用户手动点原生侧栏展开：在侧栏展开的同一笔动画里
+    /// 把窗口宽度一起补到 1020，让侧栏宽度、页面让位和窗口宽度同步过渡；
+    /// 不要把展开先退回再二次展开，否则会有动画跳变。
+    private func expandWindowWithManualSidebarOpen() {
+        guard let window = NSApp.windows.first(where: AppPolicy.isMainWindow),
+              window.frame.width < 1020 else { return }
+
+        var frame = window.frame
+        frame.size.width = 1020
+        if let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            if frame.maxX > visible.maxX {
+                frame.origin.x = max(visible.minX, visible.maxX - frame.width)
+            }
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            window.animator().setFrame(frame, display: true)
+        }
+    }
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarPanel(selection: $page, onRoute: route)
         } detail: {
-            DetailHost(selection: $detailPage)
-            // 2026-11-18（用户定案）：整窗最小宽 = 1020（含侧边栏），详情列不再
-            // 挂自己的 frame(minWidth:) —— 之前那道框会跟侧边栏列抢宽度，把
-            // 侧边栏挤到 210 下限以下、内容整体溢出裁切。详情列宽度 =
-            // 窗口宽 − 侧边栏实际宽，各页卡片必须能在 ~788 下跟着压缩。
+            DetailHost(selection: $detailPage, onRoute: { route(to: $0) })
+                .environment(\.skyccSidebarCollapsed, nativeSidebarHidden)
+            // 整窗最小宽 = 852（收起态 64 伪侧栏 + 788 页面宽），详情列和根视图
+            // 都不挂 frame(minWidth:) —— SwiftUI 的最小尺寸约束会干扰侧栏展开动画；
+            // 改由 WindowMinContentSizeSetter 在 AppKit 层设置。展开态在 1020 宽度下
+            // 详情列正好 788。
             // 2026-11-14（用户要求）：去掉详情列顶部工具条里的小字页名 ——
             // 每页内容区已有 PageHeader 大标题，重复了。窗口标题仍是「Sky CC」。
+        }
+        // 原生侧栏开关（或自动收起）后同步隐藏态，驱动伪侧栏淡入/淡出。
+        .onChange(of: columnVisibility) { newValue in
+            let hidden = (newValue == .detailOnly)
+            if hidden != nativeSidebarHidden {
+                // 用户通过原生侧栏开关手动操作：不再让宽度变化自动展开。
+                autoCollapsed = false
+                // 窄窗下手动展开：窗口扩到 1020 与侧栏展开同时进行。
+                if !hidden && nativeSidebarHidden {
+                    expandWindowWithManualSidebarOpen()
+                }
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    nativeSidebarHidden = hidden
+                }
+            }
+        }
+        // 用 background 观察窗口尺寸，不改变 NavigationSplitView 的布局结构；
+        // 只在跨过 1020 阈值时触发自动收起/展开。
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { handleWindowSizeChange(geo.size) }
+                    .onChange(of: geo.size) { _, newSize in
+                        handleWindowSizeChange(newSize)
+                    }
+            }
+        )
+        // 用 AppKit 设窗口最小内容尺寸，替代 SwiftUI 的 frame(minWidth:minHeight:)。
+        .background(WindowMinContentSizeSetter(minSize: NSSize(width: 852, height: 552)))
+        .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("--ui-sidebar-collapsed") {
+                setSidebarCollapsed(true)
+            }
         }
         // 跨页跳转（控制页「去灯效页」）
         .onReceive(NotificationCenter.default.publisher(for: .mcGotoPage)) { note in
@@ -1348,13 +1647,12 @@ struct RootView: View {
                 } message: {
                     Text("新版本已安装完成，重启 Sky CC 后生效。")
                 }
-                // 进入软件自动检查更新（静默）：延迟 5 秒跑一次，有更新才弹窗，没有/失败无声。
-                // 2026-12-06：同时启动三个更新源的每日检查（App 静默检查 + 两个驱动的
-                // 徽标检查，见 UpdateBadgeCenter），侧边栏「有更新」胶囊的数据源。
+                // 全局更新调度：启动后先按缓存摆正侧边栏徽标，之后每 6 小时自动检查一次
+                // 全部更新（驱动组件清单 / 全部卡片 / SkyCC 自身 / 尝鲜体验），后台运行也生效。
+                // 手动刷新缓存窗口 60 秒，统一由 UpdateCadence 控制。
                 .task {
                     if UIPreview.isActive { return }
-                    updater.launchSilentCheck()
-                    UpdateBadgeCenter.shared.launchDailyChecks()
+                    UpdateScheduler.shared.start()
                     // 连续互通注入无持久性（LaunchAgent 覆盖副本不在自动加载路径，
                     // 重启归零，用户拍板）：App 启动不做 reArm，要开就在控制页再点
                 }
@@ -1409,27 +1707,33 @@ private struct SidebarPanel: View {
 
     /// 侧边栏导航列表（SkyMS 标准：毛玻璃 + 自定义分组按钮 + 渐变图标选中态）
     private var navList: some View {
-        PageScrollView(compensateScrollbar: false) {
-            VStack(spacing: 2) {
-                ForEach(RootView.Page.groups, id: \.self) { g in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(g)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 14)
-                            .padding(.bottom, 4)
-                        ForEach(RootView.Page.inGroup(g)) { p in
-                            navRow(p)
+        // 底部连接状态用 VStack 真正占位，不能再用 safeAreaInset 覆盖在滚动列表上：
+        // 窗口压到最小高度时列表开始滚动，透明底的 Footer 会让后面的导航项从底部
+        // 透出来（截屏：核心服务下方还露出被裁掉的「灯光矩阵」一行）。
+        VStack(spacing: 0) {
+            PageScrollView(compensateScrollbar: false) {
+                VStack(spacing: 2) {
+                    ForEach(RootView.Page.groups, id: \.self) { g in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(g)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 14)
+                                .padding(.bottom, 4)
+                            ForEach(RootView.Page.inGroup(g)) { p in
+                                navRow(p)
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 12)
+
+            // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
+            SidebarFooter()
         }
-        // 侧边栏左下角：连接状态 + 退出控制台（独立视图，只订阅连接状态）
-        .safeAreaInset(edge: .bottom) { SidebarFooter() }
     }
 
     /// 侧边栏一项（SkyMS 标准：26×26 渐变图标块 + 单行标题 + 选中渐变胶囊底）
@@ -1550,14 +1854,61 @@ enum SwitchTrace {
 
 private struct DetailHost: View {
     @Binding var selection: RootView.Page
+    let onRoute: (RootView.Page) -> Void
+    @Environment(\.skyccSidebarCollapsed) private var sidebarCollapsed
+    @State private var railVisible = false
+    @State private var railTask: Task<Void, Never>?
 
     var body: some View {
-        content
-            .id(selection)
-            .onAppear {
-                SwitchTrace.mark("appear")
-                DispatchQueue.main.async { SwitchTrace.mark("first-frame") }
+        ZStack(alignment: .leading) {
+            content
+                .id(selection)
+                .onAppear {
+                    SwitchTrace.mark("appear")
+                    DispatchQueue.main.async { SwitchTrace.mark("first-frame") }
+                }
+
+            if sidebarCollapsed {
+                ZStack(alignment: .leading) {
+                    if railVisible {
+                        SkyCCPseudoSidebarView(selection: selection, onRoute: onRoute)
+                            .padding(.top, SkyCCPseudoSidebarView.topBarClearance)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(width: 64)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .zIndex(20)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // macOS 26 页头是自绘 safeAreaBar（内容忽略顶部安全区），伪侧栏与页头共用
+        // 窗口顶坐标，按 68pt 页头高度下移；<26 内容本就在系统标题栏下方。
+        .sidebarTopExtend()
+        .onAppear { syncPseudoRail(sidebarCollapsed) }
+        .onChange(of: sidebarCollapsed) { collapsed in
+            syncPseudoRail(collapsed)
+        }
+        .onDisappear { railTask?.cancel() }
+    }
+
+    /// 原生侧栏收起动画结束后，图标栏再从左侧淡入；收起时立即取消。
+    private func syncPseudoRail(_ collapsed: Bool) {
+        railTask?.cancel()
+        if collapsed {
+            railVisible = false
+            railTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    railVisible = true
+                }
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.12)) {
+                railVisible = false
+            }
+        }
     }
 
     @ViewBuilder

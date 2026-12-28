@@ -1,18 +1,11 @@
 //
 //  UpdateBadges.swift
-//  Sky CC —— 侧边栏「有更新」胶囊 + 三个更新源的每日静默检查
+//  Sky CC —— 侧边栏「有更新」胶囊 + 全局自动检查后的徽标状态
 //
 //  2026-12-06（用户要求）：NVIDIA 驱动 / 网卡驱动 / 设置 三个标签页后面，
-//  当前不是最新版本时显示「有更新」胶囊；三个更新源**每天只自动检查一次**。
-//
-//  为什么需要独立的每日检查：驱动页的进页自动检查 2026-11-14 已按用户要求
-//  删除（只留手动按钮），不打开页面就永远不会有检查结果；App 自更新已有
-//  24 小时节流的启动静默检查（AppUpdater.launchSilentCheck）。本中心补上
-//  两个驱动的每日自动检查，并统一持有三个徽标的状态。
-//
-//  节流口径与 AppUpdater 一致：24 小时内不联网；失败（断网/超时）2 小时后
-//  允许重试，避免一次失败整天不查。手动「检查更新」不受影响——驱动页 /
-//  更新弹窗检查完成后会回调本中心刷新徽标。
+//  当前不是最新版本时显示「有更新」胶囊。
+//  2026-12-29 起由 UpdateScheduler 统一每 6 小时检查一次全部更新，本中心
+//  负责执行远程条目检查并在检查完成后刷新徽标状态。
 //
 //  性能（2026-11-17 性能自查的既训）：RootView / navRow **不订阅**本中心，
 //  胶囊抽成独立视图自己订阅 @ObservedObject —— 徽标状态一天最多变几次，
@@ -58,84 +51,44 @@ final class UpdateBadgeCenter: ObservableObject {
         }
     }
 
-    // MARK: - 每日检查节流（口径对齐 AppUpdater：24h 一次，失败 2h 后重试）
+    // MARK: - 6 小时自动检查（由 UpdateScheduler 触发；手动刷新不改变这个节奏）
 
-    private enum ThrottleKeys {
-        static let lastDailyCheck = "SkyCC.badges.lastDailyCheckAt"
-    }
-    private static let dailyInterval: TimeInterval = 24 * 3600
-    private static let retryAfterFailure: TimeInterval = 2 * 3600
-
-    private static func due(now: Date = Date()) -> Bool {
-        let last = UserDefaults.standard.double(forKey: ThrottleKeys.lastDailyCheck)
-        guard last > 0 else { return true }
-        return now.timeIntervalSince1970 - last >= dailyInterval
-    }
-
-    private static func mark(failed: Bool, now: Date = Date()) {
-        let stamp = failed ? now.timeIntervalSince1970 - (dailyInterval - retryAfterFailure)
-                           : now.timeIntervalSince1970
-        UserDefaults.standard.set(stamp, forKey: ThrottleKeys.lastDailyCheck)
-    }
-
-    private var launched = false
-
-    /// App 启动时调用一次（RootUpdateOverlays 的 .task）：先按缓存把三个徽标
-    /// 摆正（零网络），到节流窗口了再延迟 12 秒联网查两个驱动——错开 App 自更新
-    /// 那一枪（5 秒）与启动期的后端连接。
-    func launchDailyChecks() {
-        guard !launched else { return }
-        launched = true
+    /// 自动检查全部远程条目（App 自身检查由 UpdateScheduler 调 AppUpdater，完成后回调刷新徽标）。
+    /// completion 在主线程调用。
+    func runAutoChecks(completion: @escaping () -> Void) {
         refreshFromCache()
-        guard Self.due() else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-            self?.runNetworkChecks()
-        }
-    }
-
-    /// 联网检查两个驱动（app 自身的检查由 AppUpdater 自己跑，完成后回调刷新）
-    private func runNetworkChecks() {
-        final class FailureFlag: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value = false
-            func mark() { lock.lock(); value = true; lock.unlock() }
-            var failed: Bool { lock.lock(); defer { lock.unlock() }; return value }
-        }
-        let failures = FailureFlag()
         let group = DispatchGroup()
 
-        if !PlatformSupport.isX15Arc {
+        let feed = DriverComponentFeedStore.shared
+        // 兼容旧配置：仍使用专用后端的 nvidia / network 条目（按远程 gate 判断当前机型是否启用）
+        if let spec = feed.nvidiaSpec, spec.gateState().isVisible {
             group.enter()
-            NvidiaUpdate.fetchLatest { result in
-                if case .failure = result { failures.mark() }
+            NvidiaUpdate.fetchLatest { _ in
                 DispatchQueue.main.async { self.refreshNvidia() }
                 group.leave()
             }
         }
-        group.enter()
-        NetworkUpdate.fetchLatest { result in
-            if case .failure = result { failures.mark() }
-            DispatchQueue.main.async { self.refreshNetwork() }
-            group.leave()
-        } onEnrich: { _ in
-            // 缓存 1 分钟过期：同 tag 补拉的详情到了，徽标状态跟着刷新
-            DispatchQueue.main.async { self.refreshNetwork() }
-        }
-        // 四个组件各自独立 release：各查各的，任一有更新都亮「驱动组件」徽标
-        // X15 Arc 无 NVIDIA 独显、X15 KC 30 系组件目前置灰，都不再检查组件更新。
-        if !PlatformSupport.isX15Arc && !PlatformSupport.isNvidia30Series {
-            for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton] {
-                group.enter()
-                ComponentReleaseStore.fetchLatest(spec) { result in
-                    if case .failure = result { failures.mark() }
-                    DispatchQueue.main.async { self.refreshComponents() }
-                    group.leave()
-                }
+        if let spec = feed.networkSpec, spec.gateState().isVisible {
+            group.enter()
+            NetworkUpdate.fetchLatest { _ in
+                DispatchQueue.main.async { self.refreshNetwork() }
+                group.leave()
+            } onEnrich: { _ in
+                DispatchQueue.main.async { self.refreshNetwork() }
             }
         }
-        // 直接强引用 self：本中心是单例，闭包又是一次性的，不存在循环引用
-        group.notify(queue: .main) {
-            Self.mark(failed: failures.failed)
+        // 远程清单里的驱动 / 组件 / APP 各自独立 release：只检查当前机型可见且未置灰的条目
+        let specs = feed.releaseSpecs.filter { $0.gateState().isVisible }
+        for spec in specs {
+            group.enter()
+            ComponentReleaseStore.fetchLatest(spec) { _ in
+                DispatchQueue.main.async { self.refreshComponents() }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.refreshFromCache()
+            completion()
         }
     }
 
@@ -143,7 +96,8 @@ final class UpdateBadgeCenter: ObservableObject {
 
     /// NVIDIA：available 才亮；notInstalled / unknown（没查过）不亮
     func refreshNvidia() {
-        if PlatformSupport.isX15Arc {
+        guard let spec = DriverComponentFeedStore.shared.nvidiaSpec,
+              spec.gateState().isVisible else {
             nvidiaHasUpdate = false
             return
         }
@@ -153,7 +107,9 @@ final class UpdateBadgeCenter: ObservableObject {
     /// 网卡：available 才亮。本机没有包版本记录（「未记录」）时不亮 ——
     /// 那是「还没装过」，不是「不是最新」（用户口径：不是最新版本才显示）
     func refreshNetwork() {
-        if NetworkUpdate.installedTag == nil {
+        guard let spec = DriverComponentFeedStore.shared.networkSpec,
+              spec.gateState().isVisible,
+              NetworkUpdate.installedTag != nil else {
             networkHasUpdate = false
             return
         }
@@ -164,14 +120,10 @@ final class UpdateBadgeCenter: ObservableObject {
         }
     }
 
-    /// 组件（Hackintosh-cuda-userland / llama / Cuda-torch / Cuda-triton）：任一组件 available 才亮；
+    /// 组件（内置 userland / llama / Cuda-torch / Cuda-triton + 远程追加组件）：任一 available 才亮；
     /// 没装 / 没查过不亮（口径与网卡一致：不是最新版本才提示）
     func refreshComponents() {
-        if PlatformSupport.isX15Arc || PlatformSupport.isNvidia30Series {
-            componentsHaveUpdate = false
-            return
-        }
-        let specs = [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton]
+        let specs = DriverComponentFeedStore.shared.releaseSpecs.filter { $0.gateState().isVisible }
         componentsHaveUpdate = specs.contains { ComponentUpdate.stateFromCache($0).hasUpdate }
     }
 
@@ -208,7 +160,7 @@ struct SidebarUpdateBadge: View {
                 .overlay(Capsule().strokeBorder(
                     selected ? Color.white.opacity(0.5) : Theme.amber.opacity(0.4),
                     lineWidth: 0.8))
-                .help("有可用的新版本 · 每天自动检查一次")
+                .help("有可用的新版本 · 每 6 小时自动检查一次")
         }
     }
 }

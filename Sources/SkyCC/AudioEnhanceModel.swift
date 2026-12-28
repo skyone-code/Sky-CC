@@ -15,8 +15,11 @@ final class AudioEnhanceModel: ObservableObject {
     @Published private(set) var available: Bool = true
     @Published private(set) var routeBlocked: Bool = false
     @Published private(set) var isBusy: Bool = false
+    /// 管线已运行但 tap 长时间收不到任何非零输入时给出的自检提示。
+    @Published private(set) var signalWarning: String?
 
     @Published var tuningMode: NUCMode = .anyContent
+    @Published var autoLevel: Bool = false
     @Published var bass: Double = 50
     @Published var detail: Double = 50
     @Published var voice: Double = 50
@@ -29,6 +32,7 @@ final class AudioEnhanceModel: ObservableObject {
     private enum Keys {
         static let enabled = "skycc.audioEnhance.enabled"
         static let tuningMode = "skycc.audioEnhance.tuningMode"
+        static let autoLevel = "skycc.audioEnhance.autoLevel"
         static let bass = "skycc.audioEnhance.bass"
         static let detail = "skycc.audioEnhance.detail"
         static let voice = "skycc.audioEnhance.voice"
@@ -42,6 +46,7 @@ final class AudioEnhanceModel: ObservableObject {
     private var tuningWork: DispatchWorkItem?
     private var eqWork: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
+    private var signalTimer: DispatchSourceTimer?
     private let previewMode: Bool
     private var didRestoreSavedState = false
 
@@ -55,6 +60,7 @@ final class AudioEnhanceModel: ObservableObject {
         if let raw = d.string(forKey: Keys.tuningMode), let m = NUCMode(rawValue: raw) {
             tuningMode = m
         }
+        autoLevel = d.object(forKey: Keys.autoLevel) == nil ? false : d.bool(forKey: Keys.autoLevel)
         bass = Self.clamp(d.object(forKey: Keys.bass) as? Double ?? 50)
         detail = Self.clamp(d.object(forKey: Keys.detail) as? Double ?? 50)
         voice = Self.clamp(d.object(forKey: Keys.voice) as? Double ?? 50)
@@ -87,12 +93,42 @@ final class AudioEnhanceModel: ObservableObject {
                 self.syncFromSystem()
             })
             applyTuningNow()
+            applyAutoLevelNow()
             applyEQNow()
+            startSignalWatchTimer()
         }
     }
 
     deinit {
+        signalTimer?.cancel()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private func startSignalWatchTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            self?.checkSignalStatus()
+        }
+        timer.resume()
+        signalTimer = timer
+    }
+
+    /// 权限失效时 tap 回调仍然触发，但每个样本都是 0，系统原声又被静音，
+    /// 听感就是「打开音频增强后没声音」。持续 3 秒零输入时给出明确提示。
+    private func checkSignalStatus() {
+        guard isOn, AudioEnhanceControl.isRunning() else {
+            if signalWarning != nil { signalWarning = nil }
+            return
+        }
+        let status = AudioEnhanceControl.signalStatus
+        if status.hasSignal {
+            if signalWarning != nil { signalWarning = nil }
+            return
+        }
+        guard status.callbacks > 0, status.elapsed >= 3.0 else { return }
+        let msg = "未检测到系统音频信号：如果正在播放声音仍无声，可能是「仅系统音频录制」授权已失效，请重新安装 SkyCC 或重新授权"
+        if signalWarning != msg { signalWarning = msg }
     }
 
 
@@ -140,6 +176,7 @@ final class AudioEnhanceModel: ObservableObject {
         routeBlocked = AudioOutputRoute.shouldBypass
         let running = AudioEnhanceControl.isRunning()
         if running != isOn { isOn = running }
+        if !running && signalWarning != nil { signalWarning = nil }
     }
 
     func setEnabled(_ on: Bool) {
@@ -155,9 +192,11 @@ final class AudioEnhanceModel: ObservableObject {
         }
         if !on {
             defaults.set(false, forKey: Keys.enabled)
+            if signalWarning != nil { signalWarning = nil }
         }
         isBusy = true
         applyTuningNow()
+        applyAutoLevelNow()
         applyEQNow()
         AudioEnhanceControl.setEnabled(on) { [weak self] ok, running, reason in
             DispatchQueue.main.async {
@@ -170,6 +209,7 @@ final class AudioEnhanceModel: ObservableObject {
                     self.defaults.set(ok, forKey: Keys.enabled)
                 }
                 if !ok {
+                    self.signalWarning = nil
                     ToastCenter.shared.show("音频增强切换失败：\(reason)")
                 }
             }
@@ -184,6 +224,7 @@ final class AudioEnhanceModel: ObservableObject {
         guard defaults.bool(forKey: Keys.enabled), AudioEnhanceControl.isAvailable, !isBusy else { return }
         isBusy = true
         applyTuningNow()
+        applyAutoLevelNow()
         applyEQNow()
         // 这里不能走 setEnabled 的路由拦截：开机时若插着耳机，也要先把 desiredEnabled
         // 恢复为 true，交给 AudioEnhanceControl 的路由轮询在切回内建扬声器后启动。
@@ -214,10 +255,10 @@ final class AudioEnhanceModel: ObservableObject {
     func setTone(_ key: ToneKey, _ value: Double) {
         let v = Self.clamp(value)
         switch key {
-        case .bass: bass = v
-        case .detail: detail = v
-        case .voice: voice = v
-        case .surround: surround = v
+        case .bass: if v == bass { return }; bass = v
+        case .detail: if v == detail { return }; detail = v
+        case .voice: if v == voice { return }; voice = v
+        case .surround: if v == surround { return }; surround = v
         }
         saveToneState()
         scheduleTuning()
@@ -247,6 +288,19 @@ final class AudioEnhanceModel: ObservableObject {
                                       detail: detail,
                                       voice: voice,
                                       surround: surround)
+    }
+
+    // MARK: - AutoLevel 动态增强
+
+    func setAutoLevel(_ on: Bool) {
+        guard on != autoLevel else { return }
+        autoLevel = on
+        defaults.set(on, forKey: Keys.autoLevel)
+        applyAutoLevelNow()
+    }
+
+    private func applyAutoLevelNow() {
+        AudioEnhanceControl.setAutoLevel(autoLevel)
     }
 
     // MARK: - 均衡器

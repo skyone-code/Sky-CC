@@ -36,6 +36,7 @@ final class AudioEnhancePipeline {
 
     // 音效调优 / 10 段均衡器（由 AudioEnhanceModel 通过 AudioEnhanceControl 写入）
     private var tuningModeValue: NUCMode = .anyContent
+    private var autoLevelValue: Bool = false
     private var toneBassValue: Double = 50
     private var toneDetailValue: Double = 50
     private var toneVoiceValue: Double = 50
@@ -59,6 +60,12 @@ final class AudioEnhancePipeline {
     private var renderL: [Float] = []
     private var renderR: [Float] = []
 
+    // tap 输入信号自检（用于识别「授权失效时 tap 全 0」）
+    private let signalLock = NSLock()
+    private var tapCallbackCount: UInt64 = 0
+    private var tapHasSignal = false
+    private var tapStartTime: TimeInterval = 0
+
     // 设备/输出路由监听
     private var deviceListenerInstalled = false
     private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
@@ -78,6 +85,19 @@ final class AudioEnhancePipeline {
         stateLock.unlock()
     }
 
+    struct SignalStatus {
+        let callbacks: UInt64
+        let hasSignal: Bool
+        let elapsed: TimeInterval
+    }
+
+    var signalStatus: SignalStatus {
+        signalLock.lock()
+        defer { signalLock.unlock() }
+        let elapsed = tapStartTime > 0 ? Date().timeIntervalSince1970 - tapStartTime : 0
+        return SignalStatus(callbacks: tapCallbackCount, hasSignal: tapHasSignal, elapsed: elapsed)
+    }
+
     init() {
         tapL = [Float](repeating: 0, count: 8192)
         tapR = [Float](repeating: 0, count: 8192)
@@ -89,6 +109,23 @@ final class AudioEnhancePipeline {
 
     private func log(_ s: String) {
         NSLog("SkyCC audio enhance: %@", s)
+    }
+
+    private func makeEngine(sampleRate: Double, mode: NUCMode) -> AudioEnhanceEngine {
+        AlderCountyAudioDSP(sampleRate: sampleRate,
+                            strength: strengthValue,
+                            boostDB: boostDBValue,
+                            mode: mode,
+                            official: true,
+                            autoLevel: autoLevelValue)
+    }
+
+    private func rebuildEngineIfNeededLocked() {
+        guard isRunning else { return }
+        let eng = makeEngine(sampleRate: currentSampleRate, mode: tuningModeValue)
+        engineLock.lock()
+        engine = eng
+        engineLock.unlock()
     }
 
     // MARK: - Public API
@@ -147,15 +184,17 @@ final class AudioEnhancePipeline {
                                 sampleRate: self.currentSampleRate,
                                 useModeProfile: false)
             if modeChanged && self.isRunning {
-                let eng: AudioEnhanceEngine = AlderCountyAudioDSP(sampleRate: self.currentSampleRate,
-                                                                  strength: self.strengthValue,
-                                                                  boostDB: self.boostDBValue,
-                                                                  mode: mode,
-                                                                  official: true)
-                self.engineLock.lock()
-                self.engine = eng
-                self.engineLock.unlock()
+                self.rebuildEngineIfNeededLocked()
             }
+        }
+    }
+
+    /// 官方 AutoLevel 5 段多频压缩（默认开启；切换后重建当前引擎）。
+    func setAutoLevel(_ on: Bool) {
+        queue.async {
+            guard on != self.autoLevelValue else { return }
+            self.autoLevelValue = on
+            self.rebuildEngineIfNeededLocked()
         }
     }
 
@@ -353,16 +392,17 @@ final class AudioEnhancePipeline {
                        useModeProfile: false)
         graphicEQ.update(enabled: eqEnabledValue, uiBands: eqBandsValue, sampleRate: fs)
 
-        let eng: AudioEnhanceEngine = AlderCountyAudioDSP(sampleRate: fs,
-                                                          strength: strengthValue,
-                                                          boostDB: boostDBValue,
-                                                          mode: tuningModeValue,
-                                                          official: true)
+        let eng = makeEngine(sampleRate: fs, mode: tuningModeValue)
         engineLock.lock()
         engine = eng
         engineLock.unlock()
 
         resetRing()
+        signalLock.lock()
+        tapCallbackCount = 0
+        tapHasSignal = false
+        tapStartTime = Date().timeIntervalSince1970
+        signalLock.unlock()
 
         // 6. 在聚合设备上安装 IO 回调
         var newProc: AudioDeviceIOProcID?
@@ -408,6 +448,11 @@ final class AudioEnhancePipeline {
         engine = nil
         engineLock.unlock()
         toneDSP.reset()
+        signalLock.lock()
+        tapCallbackCount = 0
+        tapHasSignal = false
+        tapStartTime = 0
+        signalLock.unlock()
         log("stopped")
     }
 
@@ -518,6 +563,17 @@ final class AudioEnhancePipeline {
                 tapL[i] = lv; tapR[i] = rv
             }
         }
+
+        var inputPeak: Float = 0
+        for i in 0..<limit {
+            let lv = abs(tapL[i]), rv = abs(tapR[i])
+            if lv > inputPeak { inputPeak = lv }
+            if rv > inputPeak { inputPeak = rv }
+        }
+        signalLock.lock()
+        tapCallbackCount &+= 1
+        if inputPeak > 1e-5 { tapHasSignal = true }
+        signalLock.unlock()
 
         engineLock.lock()
         let eng = engine

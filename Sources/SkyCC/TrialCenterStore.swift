@@ -6,15 +6,15 @@ import Foundation
 //  尝鲜体验（SkyCC 主工程版）
 //
 //  远端文件：
-//   https://gitee.com/skyone021396/Sky-CC/raw/main/notice.json
-//   https://gitee.com/skyone021396/Sky-CC/raw/main/trial-center.json
+//   https://gitee.com/skyone021396/Sky-CC/raw/main/config/notice.json
+//   https://gitee.com/skyone021396/Sky-CC/raw/main/config/trial-center.json
 //
 //  远程只负责公告与 App 列表配置；标题、副标题、分组文案写在 App 本地。
 //  Gitee 仅使用页面数据（不走 /api/v5），并做本地缓存，避免匿名 API 限流。
 // ============================================================================
 
-private let kTrialNoticeURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/notice.json"
-private let kTrialFeedURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/trial-center.json"
+private let kTrialNoticeURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/config/notice.json"
+private let kTrialFeedURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/config/trial-center.json"
 
 private struct TrialAnnouncementFile: Decodable {
     let version: Int?
@@ -229,7 +229,7 @@ final class TrialCenterStore: ObservableObject {
     private let noticeAttemptKey = "skycc.trial.noticeLastAttempt.v1"
     private let feedCacheKey = "skycc.trial.feedCache.v1"
     private let repoCacheTTL: TimeInterval = 15 * 60
-    private let refreshCacheTTL: TimeInterval = 5 * 60
+    private let refreshCacheTTL: TimeInterval = UpdateCadence.manualCacheTTL
     private let feedCacheTTL: TimeInterval = 15 * 60
     private let noticeCacheTTL: TimeInterval = 6 * 60 * 60
     private let noticeRetryCooldown: TimeInterval = 15 * 60
@@ -258,11 +258,13 @@ final class TrialCenterStore: ObservableObject {
         await fetchFeed()
     }
 
-    /// 公告缓存 6 小时：启动时先读本地缓存，只有过期才请求 Gitee；失败后 15 分钟内不连续重试。
+    /// 公告缓存：普通拉取 6 小时；手动刷新 / 自动检查走 60 秒缓存窗口；
+    /// 失败后普通拉取 15 分钟内不连续重试。
     func fetchAnnouncement(force: Bool = false) async {
         let now = Date()
         let cache = loadNoticeCache()
-        if !force, let cache, now.timeIntervalSince(cache.fetchedAt) < noticeCacheTTL {
+        let ttl = force ? refreshCacheTTL : noticeCacheTTL
+        if let cache, now.timeIntervalSince(cache.fetchedAt) < ttl {
             applyAnnouncement(cache.announcement)
             return
         }
@@ -353,8 +355,18 @@ final class TrialCenterStore: ObservableObject {
         downloadCompletion = nil
     }
 
+    /// 手动刷新按钮：60 秒内重复点击直接返回缓存（列表 + 仓库解析 + 公告同一窗口）
     func checkAll() {
-        Task { await fetchFeed(force: true) }
+        Task {
+            await fetchAnnouncement(force: true)
+            await fetchFeed(force: true)
+        }
+    }
+
+    /// 全局 6 小时自动检查调用：刷新尝鲜体验列表与公告
+    func autoCheck() async {
+        await fetchAnnouncement(force: true)
+        await fetchFeed(force: true)
     }
 
     func perform(_ item: MacOS27TrialItem) {
@@ -387,7 +399,7 @@ final class TrialCenterStore: ObservableObject {
         })
     }
 
-    /// 列表配置缓存 15 分钟；手动刷新 5 分钟内直接返回缓存，避免反复打开弹窗请求 Gitee。
+    /// 列表配置缓存 15 分钟；手动刷新 / 自动检查按 60 秒缓存窗口执行，避免重复请求 Gitee。
     func fetchFeed(force: Bool = false) async {
         let ttl = force ? refreshCacheTTL : feedCacheTTL
         if let cache = loadFeedCache(), Date().timeIntervalSince(cache.fetchedAt) < ttl {
@@ -455,7 +467,7 @@ final class TrialCenterStore: ObservableObject {
         var cache = loadRepoCache()
         let old = cache[cacheKey]
 
-        // 普通拉取缓存 15 分钟；手动刷新 5 分钟内也直接返回缓存，避免频繁请求。
+        // 普通拉取缓存 15 分钟；手动刷新 / 自动检查按 60 秒缓存窗口执行。
         let ttl = force ? refreshCacheTTL : repoCacheTTL
         if let old, Date().timeIntervalSince(old.cachedAt) < ttl {
             applyCached(old, to: &item, hasJSONTitle: hasJSONTitle, hasJSONDetail: hasJSONDetail)

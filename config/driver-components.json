@@ -1,0 +1,150 @@
+{
+  "drivers": [
+    {
+      "id": "nvidia",
+      "installer": "script",
+      "title": "NVIDIA Driver on macOS 15/26",
+      "detail": "基于NullMoth驱动进行机型适配的修改版本",
+      "icon": "cpu",
+      "tint": "purple",
+      "enabled": true,
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogo.svg",
+      "githubRepo": "skyone-code/nvidia-macos-driver-LAPQC71",
+      "giteeRepo": "nvidia-macos-driver-LAPQC71",
+      "assetPrefix": "LAPQC71-NVIDIA-Drive-",
+      "assetSuffix": ".zip",
+      "tagPrefix": "v",
+      "gate": {
+        "platforms": [
+          "qc71",
+          "x15kc"
+        ],
+        "requireNvidia": true,
+        "whenUnsupported": "hide",
+        "whenMissingHardware": "disable",
+        "message": "未在设备树里找到Nvidia显卡"
+      }
+    },
+    {
+      "id": "network",
+      "installer": "script",
+      "title": "AirportItlwm on macOS 26",
+      "detail": "基于laobamac驱动进行AWDL各项功能适配的版本",
+      "icon": "wifi",
+      "tint": "blue",
+      "enabled": true,
+      "githubRepo": "skyone-code/AirportItlwm-AX200-Airdrop",
+      "giteeRepo": "AirportItlwm-AX200-Airdrop",
+      "assetPrefix": "AirportItlwm-AX200-",
+      "assetSuffix": ".zip",
+      "tagPrefix": "v"
+    }
+  ],
+  "components": [
+    {
+      "id": "userland",
+      "installer": "script",
+      "title": "CUDA Drivers for macOS 15/26",
+      "detail": "CUDA 用户态在macOS上的运行时，目前只做了20系列30系列的适配",
+      "githubRepo": "skyone-code/nvidia-macos-driver-LAPQC71",
+      "giteeRepo": "nvidia-macos-driver-LAPQC71",
+      "assetPrefix": "Hackintosh-cuda-userland-",
+      "assetSuffix": "-sm75.zip",
+      "tagPrefix": "userland-",
+      "installRootPath": "/Library/SkyOneCode/cuda-sm75",
+      "icon": "square.stack.3d.up.fill",
+      "tint": "green",
+      "enabled": true,
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/NvidiaLogo.svg",
+      "gate": {
+        "platforms": [
+          "qc71",
+          "x15kc"
+        ],
+        "requireNvidia": true,
+        "whenUnsupported": "hide",
+        "whenMissingHardware": "disable",
+        "message": "未在设备树里找到Nvidia显卡"
+      }
+    },
+    {
+      "id": "llama",
+      "installer": "script",
+      "title": "Hackintosh-cuda-llama",
+      "detail": "GeekAudia制作的macOS的AI环境包",
+      "githubRepo": "skyone-code/llama.cpp",
+      "giteeRepo": "llama.cpp",
+      "assetPrefix": "Hackintosh-cuda-llama-",
+      "assetSuffix": "-sm75.zip",
+      "tagPrefix": "llama-",
+      "installRootPath": "/Library/SkyOneCode/hackintosh-cuda-sm75",
+      "icon": "brain.head.profile",
+      "tint": "purple",
+      "enabled": true,
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/LlamaLogo.svg",
+      "iconTemplate": true,
+      "gate": {
+        "platforms": [
+          "qc71",
+          "x15kc"
+        ],
+        "requireNvidia": true,
+        "whenUnsupported": "hide",
+        "whenMissingHardware": "disable",
+        "message": "未在设备树里找到Nvidia显卡"
+      }
+    },
+    {
+      "id": "pytorch",
+      "installer": "script",
+      "title": "PyTorch on macOS CUDA",
+      "detail": "适配 Hackintosh下的cuda 运行的torch",
+      "githubRepo": "skyone-code/pytorch",
+      "assetPrefix": "cuda-torch-v",
+      "assetSuffix": "-x86_64.zip",
+      "tagPrefix": "cuda-torch-",
+      "pythonRuntimeDir": "cuda_torch_runtime",
+      "legacyInstallRootPath": "/Library/SkyOneCode/pytorch-sm75",
+      "icon": "flame.fill",
+      "tint": "amber",
+      "enabled": true,
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/PyTorchLogo.svg",
+      "gate": {
+        "platforms": [
+          "qc71",
+          "x15kc"
+        ],
+        "requireNvidia": true,
+        "whenUnsupported": "hide",
+        "whenMissingHardware": "disable",
+        "message": "未在设备树里找到Nvidia显卡"
+      }
+    },
+    {
+      "id": "triton",
+      "installer": "script",
+      "title": "Triton on macOS CUDA",
+      "detail": "适配 Hackintosh下的cuda 运行的triton",
+      "githubRepo": "skyone-code/triton",
+      "assetPrefix": "cuda-triton-v",
+      "assetSuffix": "-x86_64.zip",
+      "tagPrefix": "cuda-triton-",
+      "pythonRuntimeDir": "cuda_triton_runtime",
+      "icon": "bolt.fill",
+      "tint": "green",
+      "enabled": true,
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/icons/TritonLogo.png",
+      "gate": {
+        "platforms": [
+          "qc71",
+          "x15kc"
+        ],
+        "requireNvidia": true,
+        "whenUnsupported": "hide",
+        "whenMissingHardware": "disable",
+        "message": "未在设备树里找到Nvidia显卡"
+      }
+    }
+  ],
+  "apps": []
+}

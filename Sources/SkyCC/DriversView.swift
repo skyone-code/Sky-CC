@@ -13,55 +13,56 @@
 import SwiftUI
 import AppKit
 
-/// NVIDIA 品牌 logo（用户提供的 24×24 绿眼 SVG，打包在 Contents/Resources/）。
-/// NSImage 从 macOS 11 起原生支持 SVG，无需转位图。
-/// （原定义在 NvidiaView.swift；2026-12-11 两驱动页合并后随迁至本文件）
-enum NvidiaBrandIcon {
-    /// 2026-11-17（性能自查）：原来是 computed property —— 侧边栏每次 body 求值
-    /// （含 MonitorStore 每拍触发的全局重算）都会从磁盘重新读一遍 SVG。
-    /// 品牌图是常量，首次读取后缓存。
-    static let image: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "NvidiaLogo", withExtension: "svg"),
-              let img = NSImage(contentsOf: url) else { return nil }
-        return img
-    }()
+/// 远程条目图标（iconURL）：从仓库链接下载后缓存，加载前/失败时兜底 SF Symbol。
+/// 本地 App 包不再内置品牌图标资源。
+private final class RemoteIconCache {
+    static let shared = RemoteIconCache()
+    private var images: [String: NSImage] = [:]
+    func get(_ key: String) -> NSImage? { images[key] }
+    func set(_ key: String, _ image: NSImage) { images[key] = image }
 }
 
-/// PyTorch 官方火焰 logo（Wikimedia 的 PyTorch_logo_icon.svg，打包在
-/// Contents/Resources/；2026-12-13 组件卡 pytorch 用）。同样缓存一次读取。
-enum PyTorchBrandIcon {
-    static let image: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "PyTorchLogo", withExtension: "svg"),
-              let img = NSImage(contentsOf: url) else { return nil }
-        return img
-    }()
-}
+private struct RemoteIconImage: View {
+    let urlString: String
+    let template: Bool
+    let fallbackSymbol: String
+    let fallbackTint: Color
+    let size: CGFloat
+    @State private var image: NSImage?
 
-/// llama.cpp 官方图标（ggml-org/llama.brand 的 logo/svg/icon，打包在
-/// Contents/Resources/；2026-12-13 组件卡 llama 用）。纯色填充形状，设 template
-/// 后系统按浅/深外观自动取标签色，正好等同官方 icon-light / icon-dark 两变体。
-enum LlamaBrandIcon {
-    static let image: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "LlamaLogo", withExtension: "svg"),
-              let img = NSImage(contentsOf: url) else { return nil }
-        img.isTemplate = true
-        return img
-    }()
-}
-
-/// Triton 官方 logo（triton-lang.org，打包在 Contents/Resources/；组件卡 triton 用）。
-enum TritonBrandIcon {
-    static let image: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "TritonLogo", withExtension: "png"),
-              let img = NSImage(contentsOf: url) else { return nil }
-        return img
-    }()
+    var body: some View {
+        ZStack {
+            Image(systemName: fallbackSymbol.isEmpty ? "puzzlepiece.extension" : fallbackSymbol)
+                .font(.system(size: size > 30 ? 20 : 18, weight: .medium))
+                .foregroundStyle(fallbackTint)
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: urlString) {
+            if let cached = RemoteIconCache.shared.get(urlString) { image = cached; return }
+            guard let url = URL(string: urlString) else { return }
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                guard let img = NSImage(data: data) else { return }
+                img.isTemplate = template
+                RemoteIconCache.shared.set(urlString, img)
+                image = img
+            } catch { }
+        }
+    }
 }
 
 struct DriversView: View {
     /// 安装进度放窗口级单例（2026-11-22 用户报 bug：切页后视图销毁，进度回到 .idle，
     /// 看起来像下载断了，其实后台还在跑；回来只剩「安装」按钮）
     @ObservedObject private var center = DriverInstallCenter.shared
+    /// 远程发布的额外组件条目（driver-components.json）
+    @ObservedObject private var componentFeed = DriverComponentFeedStore.shared
 
     // NVIDIA 侧状态
     // 2026-12-19 性能：初始值取「上次读到的快照」（静态只算一次），避免每次
@@ -73,10 +74,6 @@ struct DriversView: View {
     @State private var nvidiaState: NvidiaUpdateState = DriversView.lastNvidiaState
     @State private var nvidiaRelease: NvidiaRelease? = DriversView.lastNvidiaRelease
     @State private var showUninstallConfirm = false
-    @State private var showLlamaUninstallConfirm = false
-    @State private var showTorchUninstallConfirm = false
-    @State private var showUserlandUninstallConfirm = false
-    @State private var showTritonUninstallConfirm = false
     @State private var showTritonPythonBlocked = false
     // 2026-12-13：pytorch 安装前 Python 3.13 预检——缺就弹窗征得同意再装
     // （包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg）
@@ -89,16 +86,26 @@ struct DriversView: View {
     @State private var networkState: NetworkUpdateState = .unknown
     @State private var networkRelease: NetworkUpdate.NetworkRelease?
 
-    // 组件侧状态（userland / llama / pytorch / triton 四张卡，各自独立 release；状态枚举与网卡同形）
-    @State private var llamaState: NetworkUpdateState = .unknown
-    @State private var torchState: NetworkUpdateState = .unknown
-    @State private var userlandState: NetworkUpdateState = .unknown
-    @State private var tritonState: NetworkUpdateState = .unknown
+    // 远程组件/通用驱动条目的状态（按 id 存；页面上的卡片全部由远程清单决定）
+    @State private var componentStates: [String: NetworkUpdateState] = [:]
+    /// 远程条目卸载确认
+    @State private var pendingRemoteUninstall: ComponentSpec?
 
-    /// 设备树里没有 NVIDIA 显卡时整组置灰并提示；有显卡但驱动不足时 NVIDIA/CUDA 保持可安装。
-    private var nvidiaHardwarePresent: Bool { !PlatformSupport.isX15Arc && !nvidiaGate.isNoHardware }
-    /// X15 KC 30 系：驱动通用保留，CUDA sm75 组件置灰并提示只适配 20 系。
-    private var cudaComponentsRestricted: Bool { PlatformSupport.isNvidia30Series }
+    /// 远程 gate 判断：当前机型 + 本机是否有 N 卡
+    private var hasNvidiaHardware: Bool { !nvidiaGate.isNoHardware }
+    private func gateState(_ spec: ComponentSpec) -> ComponentGateState {
+        spec.gateState(platform: ComponentGateEnvironment.currentPlatform,
+                       hasNvidia: hasNvidiaHardware)
+    }
+    private var displayedDriverSpecs: [ComponentSpec] {
+        componentFeed.driverSpecs.filter { !gateState($0).isHidden }
+    }
+    private var displayedComponentSpecs: [ComponentSpec] {
+        componentFeed.componentSpecs.filter { !gateState($0).isHidden }
+    }
+    private var displayedAppSpecs: [ComponentSpec] {
+        componentFeed.appSpecs.filter { !gateState($0).isHidden }
+    }
 
     private var installPhase: DriverInstallPhase { center.nvidia.phase }
     private var installLog: String { center.nvidia.log }
@@ -125,17 +132,12 @@ struct DriversView: View {
 
     /// spec → 组件卡状态（写）
     private func setComponentState(_ spec: ComponentSpec, _ st: NetworkUpdateState) {
-        switch spec.id {
-        case "userland": userlandState = st
-        case "pytorch":  torchState = st
-        case "triton":   tritonState = st
-        default:         llamaState = st
-        }
+        componentStates[spec.id] = st
     }
 
-    /// spec → 槽位通道（组件 id 必须都在 Kind 的组件映射里）
+    /// spec → 槽位通道（所有远程条目统一走动态槽位，避免和本地旧槽位串状态）
     private func componentKind(_ spec: ComponentSpec) -> DriverInstallCenter.Kind {
-        DriverInstallCenter.Kind.from(componentId: spec.id) ?? .llama
+        .component(spec.id)
     }
 
     var body: some View {
@@ -145,49 +147,44 @@ PageScrollView {
                 // 2026-12-19 改版（分组列表，方案 A）：每段一张玻璃卡（与 Card 同一套
                 // GlassCardSurface 底板），一项一行、行间内缩细线；版本对照 / 状态 / 操作
                 // 全部收进这一行，页头右上角只留「检查全部 + 整体状态胶囊」。
-                if PlatformSupport.isX15Arc {
-                    // X15 Arc 不显示 NVIDIA 相关内容，后期做 Arc 适配时再补 Arc 分支。
-                    driverSectionHeader("驱动", icon: "shippingbox.fill", count: 1)
-                    DriverGroupCard {
-                        networkRow
-                    }
+                if displayedDriverSpecs.isEmpty
+                    && displayedComponentSpecs.isEmpty
+                    && displayedAppSpecs.isEmpty {
+                    // 整页没有任何条目（含被远程 gate 隐藏的）时，不显示空栏目
+                    DriverGroupCard { remoteEmptyRow("暂无条目") }
                 } else {
-                    driverSectionHeader("驱动", icon: "shippingbox.fill", count: 2)
-                    DriverGroupCard {
-                        if nvidiaGate.isNoHardware {
-                            nvidiaRowGated
-                        } else {
-                            nvidiaRow
+                    if !displayedDriverSpecs.isEmpty {
+                        driverSectionHeader("驱动", icon: "shippingbox.fill",
+                                            count: displayedDriverSpecs.count)
+                        DriverGroupCard {
+                            ForEach(displayedDriverSpecs.indices, id: \.self) { idx in
+                                let spec = displayedDriverSpecs[idx]
+                                if idx > 0 { DriverRowDivider() }
+                                gatedRow(for: spec) { driverRow(for: spec) }
+                            }
                         }
-                        DriverRowDivider()
-                        networkRow
                     }
-                    // 组件编组：四张组件卡（各自独立 release 发版）；
-                    // userland 是 CUDA 底座（llama/pytorch 链接它），排第一（2026-12-14 用户定）
-                    driverSectionHeader("组件", icon: "square.stack.3d.up.fill", count: 4)
-                        .padding(.top, 6)
-                    DriverGroupCard {
-                        if nvidiaGate.isNoHardware {
-                            cudaRowsGated
-                        } else {
-                            componentRow(for: ComponentUpdate.userland,
-                                         state: userlandState, phase: userlandPhase, log: userlandLog)
-                            DriverRowDivider()
-                            componentRow(for: ComponentUpdate.llama,
-                                         state: llamaState, phase: llamaPhase, log: llamaLog)
-                            DriverRowDivider()
-                            componentRow(for: ComponentUpdate.pytorch,
-                                         state: torchState, phase: torchPhase, log: torchLog)
-                            DriverRowDivider()
-                            componentRow(for: ComponentUpdate.triton,
-                                         state: tritonState, phase: tritonPhase, log: tritonLog)
+                    if !displayedComponentSpecs.isEmpty {
+                        driverSectionHeader("组件", icon: "square.stack.3d.up.fill",
+                                            count: displayedComponentSpecs.count)
+                            .padding(.top, 6)
+                        DriverGroupCard {
+                            componentRows
+                        }
+                    }
+                    if !displayedAppSpecs.isEmpty {
+                        driverSectionHeader("APP", icon: "arrow.down.app.fill",
+                                            count: displayedAppSpecs.count)
+                            .padding(.top, 6)
+                        DriverGroupCard {
+                            appRows
                         }
                     }
                 }
             }
             .padding(16)
         }
-        .pageToolbarHeader(title: "驱动组件", sub: PlatformSupport.isX15Arc ? "网卡 · 版本对照 · 一键更新" : "NVIDIA / 网卡 / 组件 · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
+        .pageToolbarHeader(title: "驱动组件", sub: "驱动 / 组件 / APP · 版本对照 · 一键安装更新", icon: "wrench.and.screwdriver") {
             HStack(spacing: 8) {
                 Button {
                     checkAllNow()
@@ -214,6 +211,13 @@ PageScrollView {
         .onAppear {
             nvidiaGate = NvidiaGate.state()
             refresh()
+            Task { await componentFeed.fetch() }
+        }
+        .onChange(of: componentFeed.allRemoteSpecs.map { "\($0.id):\($0.handler.rawValue)" }) { _, _ in
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .skyccAutoUpdateCheckFinished)) { _ in
+            refresh()
         }
         // 装完在同一页收尾；如果当时人在别的页面，回来时 onAppear 会重新读盘，一样能对上
         .onChange(of: installPhase) { _, new in
@@ -228,29 +232,16 @@ PageScrollView {
                 UpdateBadgeCenter.shared.refreshNetwork()
             }
         }
-        .onChange(of: userlandPhase) { _, new in
-            if case .succeeded = new {
-                refreshComponent(ComponentUpdate.userland)
-                UpdateBadgeCenter.shared.refreshComponents()
+        .onChange(of: center.dynamicComponents) { old, new in
+            // 远程组件装完 / 卸完后只在该槽位刚进入 succeeded 时刷新一次，进度刷新不触发读盘
+            let finishedIDs = new.compactMap { id, slot -> String? in
+                guard case .succeeded = slot.phase else { return nil }
+                if let oldPhase = old[id]?.phase, case .succeeded = oldPhase { return nil }
+                return id
             }
-        }
-        .onChange(of: llamaPhase) { _, new in
-            if case .succeeded = new {
-                refreshComponent(ComponentUpdate.llama)
-                UpdateBadgeCenter.shared.refreshComponents()
-            }
-        }
-        .onChange(of: torchPhase) { _, new in
-            if case .succeeded = new {
-                refreshComponent(ComponentUpdate.pytorch)
-                UpdateBadgeCenter.shared.refreshComponents()
-            }
-        }
-        .onChange(of: tritonPhase) { _, new in
-            if case .succeeded = new {
-                refreshComponent(ComponentUpdate.triton)
-                UpdateBadgeCenter.shared.refreshComponents()
-            }
+            guard !finishedIDs.isEmpty else { return }
+            refreshRemoteComponents(finishedIDs)
+            UpdateBadgeCenter.shared.refreshComponents()
         }
         .confirmationDialog("确认卸载 NVIDIA 驱动？", isPresented: $showUninstallConfirm,
                             titleVisibility: .visible) {
@@ -260,14 +251,37 @@ PageScrollView {
             Text("将以管理员权限执行 /Library/NullMoth/uninstall.sh：卸载四个驱动组件并删除 /Library/NullMoth。卸载后独显不再可用（回到纯核显），需要重启一次。")
         }
         .modifier(ComponentDialogsModifier(
-            showLlamaUninstall: $showLlamaUninstallConfirm,
-            showTorchUninstall: $showTorchUninstallConfirm,
-            showTritonUninstall: $showTritonUninstallConfirm,
-            showUserlandUninstall: $showUserlandUninstallConfirm,
             showPythonInstall: $showPythonInstallConfirm,
             showTritonPythonBlocked: $showTritonPythonBlocked,
-            uninstall: { runComponentUninstall($0) },
-            installTorch: { runComponentInstall(ComponentUpdate.pytorch, tag: pendingInstallTag) }))
+            installTorch: {
+                if let spec = componentFeed.allRemoteSpecs.first(where: { $0.id == "pytorch" }) {
+                    runComponentInstall(spec, tag: pendingInstallTag)
+                }
+            }))
+        .confirmationDialog(
+            "确认卸载 \(pendingRemoteUninstall?.title ?? "组件")？",
+            isPresented: Binding(get: { pendingRemoteUninstall != nil },
+                                 set: { if !$0 { pendingRemoteUninstall = nil } }),
+            presenting: pendingRemoteUninstall
+        ) { spec in
+            Button(spec.isDriver ? "卸载驱动（需管理员授权）" : "卸载组件（需管理员授权）", role: .destructive) {
+                pendingRemoteUninstall = nil
+                runComponentUninstall(spec)
+            }
+            Button("取消", role: .cancel) { pendingRemoteUninstall = nil }
+        } message: { spec in
+            Text("将以管理员权限移除 \(spec.title)。\(componentUninstallExplanation(spec))")
+        }
+    }
+
+    private func componentUninstallExplanation(_ spec: ComponentSpec) -> String {
+        if let runtime = spec.pythonRuntimeDir {
+            return "将运行 Python 3.13 site-packages/\(runtime)/uninstall.sh 并移除安装项。卸载后相关计算环境不可用，需要时重新安装即可恢复。"
+        }
+        if spec.installRootPath.isEmpty {
+            return spec.isDriver ? "将移除驱动安装项并要求重启生效。" : "将移除已安装的组件。"
+        }
+        return "将删除 \(spec.installRootPath) 整个目录。卸载后相关环境不可用，需要时重新安装即可恢复。"
     }
 
     private func refresh() {
@@ -275,15 +289,16 @@ PageScrollView {
         // 缓存，NVIDIA 在未装驱动时还会兜底跑 `kmutil showloaded`（数百 ms）。
         // 全部挪到后台线程一次读完，再整批回主线程赋值 —— 切到驱动页时主线程
         // 第一帧不再被同步 IO 卡住。
+        let scriptSpecs = componentFeed.releaseSpecs
         Task.detached(priority: .userInitiated) {
             let nv = NvidiaUpdate.stateFromCache()
             let nvRel = NvidiaUpdate.cachedRelease
             let net = NetworkUpdate.stateFromCache()
             let netRel = NetworkUpdate.cachedRelease()
-            let ul = ComponentUpdate.stateFromCache(ComponentUpdate.userland)
-            let ll = ComponentUpdate.stateFromCache(ComponentUpdate.llama)
-            let pt = ComponentUpdate.stateFromCache(ComponentUpdate.pytorch)
-            let tr = ComponentUpdate.stateFromCache(ComponentUpdate.triton)
+            var states: [String: NetworkUpdateState] = [:]
+            for spec in scriptSpecs {
+                states[spec.id] = ComponentUpdate.stateFromCache(spec)
+            }
             await MainActor.run {
                 DriversView.lastNvidiaState = nv
                 DriversView.lastNvidiaRelease = nvRel
@@ -291,14 +306,25 @@ PageScrollView {
                 nvidiaRelease = nvRel
                 networkState = net
                 networkRelease = netRel
-                userlandState = ul
-                llamaState = ll
-                torchState = pt
-                tritonState = tr
+                componentStates = states
             }
         }
         // 2026-11-14（用户要求）：去掉每 6 小时自动检查更新机制 ——
         // 只保留手动「检查更新」按钮，进页不再自动发请求。
+    }
+
+    private func refreshRemoteComponents(_ ids: [String]) {
+        let wanted = componentFeed.releaseSpecs.filter { ids.contains($0.id) }
+        guard !wanted.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            var states: [String: NetworkUpdateState] = [:]
+            for spec in wanted {
+                states[spec.id] = ComponentUpdate.stateFromCache(spec)
+            }
+            await MainActor.run {
+                for (id, st) in states { componentStates[id] = st }
+            }
+        }
     }
 
     private func refreshNvidia() {
@@ -487,43 +513,58 @@ PageScrollView {
 
 // MARK: - 页头状态（分组列表改版，2026-12-19 方案 A）
 
-    /// 六个条目里处于「有更新」状态的个数（页头胶囊用）
-    private var updateCount: Int {
-        var n = 0
-        if nvidiaHardwarePresent && nvidiaState.hasUpdate { n += 1 }
-        if networkState.hasUpdate { n += 1 }
-        if nvidiaHardwarePresent && !cudaComponentsRestricted {
-            if userlandState.hasUpdate { n += 1 }
-            if llamaState.hasUpdate { n += 1 }
-            if torchState.hasUpdate { n += 1 }
-            if tritonState.hasUpdate { n += 1 }
+    private func specHasUpdate(_ spec: ComponentSpec) -> Bool {
+        switch spec.handler {
+        case .nvidia: return nvidiaState.hasUpdate
+        case .network: return networkState.hasUpdate
+        case .script, .app: return componentState(for: spec).hasUpdate
         }
-        return n
+    }
+
+    private func specIsChecking(_ spec: ComponentSpec) -> Bool {
+        switch spec.handler {
+        case .nvidia: return nvidiaState.isChecking
+        case .network: return networkState.isChecking
+        case .script, .app: return componentState(for: spec).isChecking
+        }
+    }
+
+    private var activeDisplayedSpecs: [ComponentSpec] {
+        (displayedDriverSpecs + displayedComponentSpecs + displayedAppSpecs)
+            .filter { gateState($0).isVisible }
+    }
+
+    private var updateCount: Int {
+        activeDisplayedSpecs.filter { specHasUpdate($0) }.count
     }
 
     private var anyChecking: Bool {
-        (nvidiaHardwarePresent && nvidiaState.isChecking) || networkState.isChecking
-            || (nvidiaHardwarePresent && !cudaComponentsRestricted
-                && (userlandState.isChecking || llamaState.isChecking
-                    || torchState.isChecking || tritonState.isChecking))
+        activeDisplayedSpecs.contains { specIsChecking($0) }
     }
 
     private func componentState(for spec: ComponentSpec) -> NetworkUpdateState {
-        switch spec.id {
-        case "userland": return userlandState
-        case "pytorch":  return torchState
-        case "triton":   return tritonState
-        default:         return llamaState
+        componentStates[spec.id] ?? .unknown
+    }
+
+    /// 页头刷新按钮：先刷新远程清单（60 秒缓存窗口），再按清单里的卡片各查各的
+    /// （驱动 / 组件独立 release，互不联动）
+    private func checkAllNow() {
+        Task { @MainActor in
+            await componentFeed.fetch(force: true)
+            performCheckAllNow()
         }
     }
 
-    /// 页头刷新按钮：六个条目各查各的（驱动 / 组件独立 release，互不联动）
-    private func checkAllNow() {
-        if nvidiaHardwarePresent, !nvidiaState.isChecking { checkNvidiaNow() }
-        if !networkState.isChecking { checkNetworkNow() }
-        guard nvidiaHardwarePresent, !cudaComponentsRestricted else { return }
-        for spec in [ComponentUpdate.userland, ComponentUpdate.llama, ComponentUpdate.pytorch, ComponentUpdate.triton] {
-            if !componentState(for: spec).isChecking { checkComponentNow(spec) }
+    private func performCheckAllNow() {
+        for spec in activeDisplayedSpecs {
+            switch spec.handler {
+            case .nvidia:
+                if !nvidiaState.isChecking { checkNvidiaNow() }
+            case .network:
+                if !networkState.isChecking { checkNetworkNow() }
+            case .script, .app:
+                if !componentState(for: spec).isChecking { checkComponentNow(spec) }
+            }
         }
     }
 
@@ -578,76 +619,115 @@ PageScrollView {
             .padding(.bottom, 10)
     }
 
-    // MARK: - 驱动段：NVIDIA 行 + 网卡行
+    // MARK: - 驱动段 / 组件段（卡片全部来自远程清单）
 
-    /// 设备树没有 NVIDIA 显卡：整行置灰并覆盖提示。
-    private var nvidiaRowGated: some View {
-        ZStack {
-            nvidiaRow
-                .disabled(true)
-                .opacity(0.38)
-            NvidiaGateOverlay(state: nvidiaGate, compact: true)
-                .frame(maxWidth: 340)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+    /// 远程清单为空时的占位行：不退回本地卡片，只居中显示提示，不放按钮
+    private func remoteEmptyRow(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.dim)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 24)
+    }
+
+    @ViewBuilder
+    private func driverRow(for spec: ComponentSpec) -> some View {
+        switch spec.handler {
+        case .nvidia:
+            nvidiaRow(spec: spec)
+        case .network:
+            networkRow(spec: spec)
+        case .script, .app:
+            let slot = center.slot(componentKind(spec))
+            componentRow(for: spec,
+                         state: componentState(for: spec),
+                         phase: slot.phase,
+                         log: slot.log)
         }
     }
 
-    /// 设备树没有 NVIDIA 显卡：四个 CUDA 组件整组置灰并覆盖提示。
-    private var cudaRowsGated: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                componentRow(for: ComponentUpdate.userland,
-                             state: userlandState, phase: userlandPhase, log: userlandLog)
-                DriverRowDivider()
-                componentRow(for: ComponentUpdate.llama,
-                             state: llamaState, phase: llamaPhase, log: llamaLog)
-                DriverRowDivider()
-                componentRow(for: ComponentUpdate.pytorch,
-                             state: torchState, phase: torchPhase, log: torchLog)
-                DriverRowDivider()
-                componentRow(for: ComponentUpdate.triton,
-                             state: tritonState, phase: tritonPhase, log: tritonLog)
+    /// 远程 gate 显示状态：隐藏不渲染；置灰禁用整行并覆盖远程提示文案。
+    @ViewBuilder
+    private func gatedRow<Content: View>(for spec: ComponentSpec,
+                                         @ViewBuilder content: () -> Content) -> some View {
+        switch gateState(spec) {
+        case .hidden:
+            EmptyView()
+        case .visible:
+            content()
+        case .disabled(let message):
+            ZStack {
+                content()
+                    .disabled(true)
+                    .opacity(0.38)
+                ComponentGateOverlay(message: message)
+                    .frame(maxWidth: 340)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
             }
-            .disabled(true)
-            .opacity(0.38)
-
-            NvidiaGateOverlay(state: nvidiaGate, compact: true)
-                .frame(maxWidth: 340)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
         }
     }
 
-    private var nvidiaRow: some View {
+    /// 组件段全部行：按远程 components 数组顺序渲染
+    @ViewBuilder
+    private var componentRows: some View {
+        ForEach(displayedComponentSpecs.indices, id: \.self) { idx in
+            let spec = displayedComponentSpecs[idx]
+            if idx > 0 { DriverRowDivider() }
+            let slot = center.slot(componentKind(spec))
+            gatedRow(for: spec) {
+                componentRow(for: spec,
+                             state: componentState(for: spec),
+                             phase: slot.phase,
+                             log: slot.log)
+            }
+        }
+    }
+
+    /// APP 组全部行：按远程 apps 数组顺序渲染
+    @ViewBuilder
+    private var appRows: some View {
+        ForEach(displayedAppSpecs.indices, id: \.self) { idx in
+            let spec = displayedAppSpecs[idx]
+            if idx > 0 { DriverRowDivider() }
+            let slot = center.slot(componentKind(spec))
+            gatedRow(for: spec) {
+                componentRow(for: spec,
+                             state: componentState(for: spec),
+                             phase: slot.phase,
+                             log: slot.log)
+            }
+        }
+    }
+
+    private func nvidiaRow(spec: ComponentSpec) -> some View {
         let installed = uninstallDone ? "已卸载" : (nvidiaState.installedVersion ?? "—")
         let latest = nvidiaState.latestVersion ?? nvidiaRelease?.tag ?? "—"
         let isInstalled = nvidiaState.installedVersion != nil && !uninstallDone
         let notes = nvidiaRelease?.notes
         return DriverRowView(
-            title: "NVIDIA 驱动",
-            desc: "NullMoth 第三方驱动 fork 修改版 · NVRM / NVAccel / NVMTLDriver",
+            title: spec.title,
+            desc: spec.entrySub,
             installed: installed,
             latest: latest,
             latestColor: uninstallDone ? Theme.amber
                 : latestColor(installed: isInstalled, hasUpdate: nvidiaState.hasUpdate),
             notes: (notes?.isEmpty == false) ? notes : nil,
-            icon: { nvidiaIcon },
+            icon: { nvidiaIcon(for: spec) },
             trailing: { nvidiaTrailing },
             detail: { nvidiaDetail }
         )
     }
 
     @ViewBuilder
-    private var nvidiaIcon: some View {
-        if let logo = NvidiaBrandIcon.image {
-            Image(nsImage: logo)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 30, height: 30)
+    private func nvidiaIcon(for spec: ComponentSpec) -> some View {
+        if let url = spec.iconURL, !url.isEmpty {
+            RemoteIconImage(urlString: url, template: spec.iconTemplate,
+                            fallbackSymbol: spec.iconSymbol.isEmpty ? "cpu" : spec.iconSymbol,
+                            fallbackTint: spec.tint.color, size: 30)
         } else {
-            IconGlyph(icon: "cpu", tint: Theme.purple, size: 34, corner: 9)
+            IconGlyph(icon: spec.iconSymbol.isEmpty ? "cpu" : spec.iconSymbol, tint: spec.tint.color, size: 34, corner: 9)
         }
     }
 
@@ -757,29 +837,36 @@ PageScrollView {
         }
     }
 
-    private var networkRow: some View {
+    private func networkRow(spec: ComponentSpec) -> some View {
         let rel = networkRelease
         let installed = networkState.installedVersion ?? NetworkUpdate.installedTag
         let latest = networkState.latestVersion ?? rel?.tag
         let notes = rel?.notes
         return DriverRowView(
-            title: NetworkPackage.title,
-            desc: "Wi-Fi + 蓝牙二合一驱动包 · AirportItlwm + BlueToolFixup",
+            title: spec.title,
+            desc: spec.entrySub,
             installed: installed ?? "—",
             latest: latest ?? "—",
             latestColor: latestColor(installed: installed != nil, hasUpdate: networkState.hasUpdate),
             notes: (notes?.isEmpty == false) ? notes : nil,
-            icon: { networkIcon },
+            icon: { networkIcon(for: spec) },
             trailing: { networkTrailing },
             detail: { networkDetail }
         )
     }
 
-    private var networkIcon: some View {
-        Image(systemName: "wifi")
-            .font(.system(size: 21, weight: .medium))
-            .foregroundStyle(Theme.cyan)
-            .frame(width: 34, height: 34)
+    @ViewBuilder
+    private func networkIcon(for spec: ComponentSpec) -> some View {
+        if let url = spec.iconURL, !url.isEmpty {
+            RemoteIconImage(urlString: url, template: spec.iconTemplate,
+                            fallbackSymbol: spec.iconSymbol.isEmpty ? "wifi" : spec.iconSymbol,
+                            fallbackTint: spec.tint.color, size: 32)
+        } else {
+            Image(systemName: spec.iconSymbol.isEmpty ? "wifi" : spec.iconSymbol)
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(spec.tint.color)
+                .frame(width: 34, height: 34)
+        }
     }
 
     @ViewBuilder
@@ -886,6 +973,10 @@ PageScrollView {
     /// 包内 install.sh 会静默下载 python.org 官方 3.13.16 pkg——先弹窗征得同意。
     /// llama 无此依赖，直接装。
     private func requestComponentInstall(_ spec: ComponentSpec, tag: String) {
+        if spec.handler == .app {
+            runAppInstall(spec, tag: tag)
+            return
+        }
         if spec.id == "triton" {
             guard ComponentUpdate.python313Path() != nil else {
                 showTritonPythonBlocked = true
@@ -910,9 +1001,61 @@ PageScrollView {
         }
     }
 
+    private func runAppInstall(_ spec: ComponentSpec, tag: String) {
+        let kind = componentKind(spec)
+        center.begin(kind, fresh: DriverInstallCenter.fresh(phase: .downloading(progress: 0)))
+        AppInstaller.downloadAndOpen(spec, tag: tag) { p in
+            center.update(kind, phase: p)
+        } onLog: { line in
+            center.update(kind, log: line)
+        }
+    }
+
+    /// App 的安装 / 更新 / 重新下载统一入口：没有 release 缓存时先查一次再下载
+    private func beginAppDownload(_ spec: ComponentSpec) {
+        let kind = componentKind(spec)
+        guard !center.slot(kind).phase.isBusy else { return }
+        if let rel = ComponentReleaseStore.cachedRelease(spec), !rel.assetURL.isEmpty {
+            runAppInstall(spec, tag: rel.tag)
+            return
+        }
+        setComponentState(spec, .checking)
+        ComponentReleaseStore.fetchLatest(spec) { result in
+            switch result {
+            case .success(let rel?):
+                if !rel.assetURL.isEmpty {
+                    self.refreshComponent(spec)
+                    self.runAppInstall(spec, tag: rel.tag)
+                } else {
+                    self.setComponentState(spec, .failed(
+                        installed: ComponentUpdate.installedAppVersion(spec) ?? "—",
+                        message: "release 里没有找到 App 安装包"))
+                }
+            case .success(nil):
+                self.setComponentState(spec, .failed(
+                    installed: ComponentUpdate.installedAppVersion(spec) ?? "—",
+                    message: "还没有发布该 App 的 release"))
+            case .failure(let error):
+                self.setComponentState(spec, .failed(
+                    installed: ComponentUpdate.installedAppVersion(spec) ?? "—",
+                    message: error.localizedDescription))
+            }
+            UpdateBadgeCenter.shared.refreshComponents()
+        }
+    }
+
     private func runComponentUninstall(_ spec: ComponentSpec) {
         let kind = componentKind(spec)
         center.begin(kind, fresh: DriverInstallCenter.fresh(phase: .authorizing, isUninstall: true))
+        // NVIDIA 驱动包卸载仍走包内自带的 /Library/NullMoth/uninstall.sh；其他驱动/组件走通用卸载
+        if spec.isDriver && spec.id == "nvidia" && spec.handler == .script {
+            DriverInstaller.uninstall { p in
+                center.update(kind, phase: p)
+            } onLog: { line in
+                center.update(kind, log: line)
+            }
+            return
+        }
         ComponentInstaller.uninstall(spec) { p in
             center.update(kind, phase: p)
         } onLog: { line in
@@ -930,34 +1073,6 @@ PageScrollView {
         // 「最新」显示的是资产名里的组件版本（如 b12921 / 2.8.0），不是 release tag
         let latest = state.latestVersion ?? compRel?.version
         let notes = compRel?.notes
-        if cudaComponentsRestricted {
-            // 30 系列：CUDA 组件（sm75）目前只适配 20 系。整行置灰，不提供检查/安装/卸载。
-            return AnyView(
-                DriverRowView(
-                    title: spec.title,
-                    desc: "\(spec.entrySub) · 目前只适配 20 系列",
-                    installed: installed ?? "—",
-                    latest: latest ?? "—",
-                    latestColor: Theme.dim2,
-                    notes: nil,
-                    icon: { componentIcon(for: spec).frame(width: 34, height: 34) },
-                    trailing: {
-                        StatusPill(text: "仅适配 20 系列", color: Theme.dim2, dot: true)
-                    },
-                    detail: {
-                        Text("当前为 30 系列显卡，CUDA 组件目前只适配 20 系列（RTX 20 / GTX 16），暂不提供安装。")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.dim2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 10)
-                    }
-                )
-                .opacity(0.55)
-                .allowsHitTesting(false)
-            )
-        }
         return AnyView(DriverRowView(
             title: spec.title,
             desc: spec.entrySub,
@@ -975,6 +1090,60 @@ PageScrollView {
     private func componentTrailing(for spec: ComponentSpec,
                                    state: NetworkUpdateState,
                                    phase: DriverInstallPhase) -> some View {
+        if spec.handler == .app {
+            appTrailing(for: spec, state: state, phase: phase)
+        } else {
+            componentScriptTrailing(for: spec, state: state, phase: phase)
+        }
+    }
+
+    /// App 卡片操作区：未安装 → 立即安装；版本不一致 → 更新到 x；一致 → 已是最新
+    /// 三个点菜单保留「检查更新」和「重新下载」。
+    @ViewBuilder
+    private func appTrailing(for spec: ComponentSpec,
+                             state: NetworkUpdateState,
+                             phase: DriverInstallPhase) -> some View {
+        let installed = ComponentUpdate.installedAppVersion(spec)
+        if state.isChecking {
+            checkingIndicator
+        } else if installed == nil {
+            Button {
+                beginAppDownload(spec)
+            } label: {
+                Text(phase.isBusy ? phase.shortLabel : (phase.isFailed ? "重试" : "立即安装"))
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(phase.isBusy)
+        } else if state.hasUpdate {
+            Button {
+                beginAppDownload(spec)
+            } label: {
+                Text(phase.isBusy
+                     ? phase.shortLabel
+                     : (phase.isFailed
+                        ? "重试"
+                        : "更新到 \(state.latestVersion ?? "")"))
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(phase.isBusy)
+        } else {
+            let pair = componentStatus(state)
+            StatusPill(text: pair.0, color: pair.1, dot: true)
+        }
+
+        rowMenu {
+            Button("检查更新") { checkComponentNow(spec) }
+                .disabled(state.isChecking || phase.isBusy)
+            Divider()
+            Button("重新下载") { beginAppDownload(spec) }
+                .disabled(phase.isBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func componentScriptTrailing(for spec: ComponentSpec,
+                                         state: NetworkUpdateState,
+                                         phase: DriverInstallPhase) -> some View {
         let compRel = ComponentReleaseStore.cachedRelease(spec)
         let hasAsset = !(compRel?.assetURL ?? "").isEmpty
         let installed = ComponentUpdate.installedVersion(spec)
@@ -1017,13 +1186,8 @@ PageScrollView {
                     }
                 }
                 .disabled(state.isChecking)
-                Button("卸载组件…", role: .destructive) {
-                    switch spec.id {
-                    case "pytorch":  showTorchUninstallConfirm = true
-                    case "userland": showUserlandUninstallConfirm = true
-                    case "triton":   showTritonUninstallConfirm = true
-                    default:         showLlamaUninstallConfirm = true
-                    }
+                Button(spec.isDriver ? "卸载驱动…" : "卸载组件…", role: .destructive) {
+                    pendingRemoteUninstall = spec
                 }
             }
         }
@@ -1065,7 +1229,9 @@ PageScrollView {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if case .installing = phase {
-                    Text("安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 \(ComponentUpdate.installTargetLabel(spec))），日志：\(spec.logPath)")
+                    Text(spec.handler == .app
+                         ? "下载到「下载」文件夹后会直接调起 dmg / pkg。"
+                         : "安装由包内 install.sh 执行（校验 SHA256SUMS 后装到 \(ComponentUpdate.installTargetLabel(spec))），日志：\(spec.logPath)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(Theme.dim2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1076,35 +1242,18 @@ PageScrollView {
         }
     }
 
-    /// 组件图标：llama / pytorch / userland 各用品牌 logo，未知组件走通用符号（2026-12-13 用户定）
+    /// 组件图标：优先远程 iconURL 图片（本地不内置品牌图标），没有或加载失败时兜底 SF Symbol
     @ViewBuilder
     private func componentIcon(for spec: ComponentSpec) -> some View {
-        if spec.id == "pytorch", let logo = PyTorchBrandIcon.image {
-            Image(nsImage: logo)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 32, height: 32)
-        } else if spec.id == "llama", let logo = LlamaBrandIcon.image {
-            Image(nsImage: logo)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 32, height: 32)
-        } else if spec.id == "userland", let logo = NvidiaBrandIcon.image {
-            // CUDA 用户态底座（2026-12-14 用户定）：用库里的 NVIDIA 图标
-            Image(nsImage: logo)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 32, height: 32)
-        } else if spec.id == "triton", let logo = TritonBrandIcon.image {
-            Image(nsImage: logo)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 32, height: 32)
+        if let url = spec.iconURL, !url.isEmpty {
+            RemoteIconImage(urlString: url, template: spec.iconTemplate,
+                            fallbackSymbol: spec.iconSymbol.isEmpty ? "puzzlepiece.extension" : spec.iconSymbol,
+                            fallbackTint: spec.tint.color, size: 32)
+                .frame(width: 34, height: 34)
         } else {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(Theme.purple)
+            Image(systemName: spec.iconSymbol.isEmpty ? "puzzlepiece.extension" : spec.iconSymbol)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(spec.tint.color)
                 .frame(width: 32, height: 32)
         }
     }
@@ -1118,45 +1267,12 @@ PageScrollView {
 // MARK: - 组件卡确认对话框（从主页面拆出，降低 SwiftUI 大表达式类型检查负担）
 
 private struct ComponentDialogsModifier: ViewModifier {
-    @Binding var showLlamaUninstall: Bool
-    @Binding var showTorchUninstall: Bool
-    @Binding var showTritonUninstall: Bool
-    @Binding var showUserlandUninstall: Bool
     @Binding var showPythonInstall: Bool
     @Binding var showTritonPythonBlocked: Bool
-    let uninstall: (ComponentSpec) -> Void
     let installTorch: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .confirmationDialog("确认卸载 \(ComponentUpdate.llama.title) 组件？", isPresented: $showLlamaUninstall,
-                                titleVisibility: .visible) {
-                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.llama) }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将以管理员权限删除 \(ComponentUpdate.llama.installRootPath) 整个目录。卸载后 CUDA 计算环境不可用，需要时重新安装即可恢复。")
-            }
-            .confirmationDialog("确认卸载 \(ComponentUpdate.pytorch.title) 组件？", isPresented: $showTorchUninstall,
-                                titleVisibility: .visible) {
-                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.pytorch) }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将以管理员权限运行 Python 3.13 site-packages/cuda_torch_runtime/uninstall.sh，移除 Torch-cuda-macos-x86_64 安装项；如果存在旧版 /Library/SkyOneCode/pytorch-sm75，也会一并移除。卸载后 Torch 计算环境不可用，需要时重新安装即可恢复。")
-            }
-            .confirmationDialog("确认卸载 \(ComponentUpdate.triton.title) 组件？", isPresented: $showTritonUninstall,
-                                titleVisibility: .visible) {
-                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.triton) }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将以管理员权限运行 Python 3.13 site-packages/cuda_triton_runtime/uninstall.sh，移除 Triton-cuda-macos-x86_64 安装项。卸载后 Triton 编译环境不可用，需要时重新安装即可恢复。")
-            }
-            .confirmationDialog("确认卸载 \(ComponentUpdate.userland.title) 组件？", isPresented: $showUserlandUninstall,
-                                titleVisibility: .visible) {
-                Button("卸载组件（需管理员授权）", role: .destructive) { uninstall(ComponentUpdate.userland) }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("userland 是 CUDA 底座：将以管理员权限删除 \(ComponentUpdate.userland.installRootPath) 整个目录，已安装的 llama / Torch 链接的 CUDA 库会一并失效，AI 计算环境不可用；重新安装 userland（必要时连同 llama / Torch 重装）即可恢复。")
-            }
             // 2026-12-13：pytorch 包是 cp313 构建，本机没有 Python 3.13 时包内安装器
             // 会静默下载 python.org 官方 3.13.16（约 67MB）装进系统——先弹窗征得同意
             .confirmationDialog("未检测到 Python 3.13", isPresented: $showPythonInstall,

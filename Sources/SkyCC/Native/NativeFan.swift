@@ -240,6 +240,26 @@ enum EC {
     static func fanControlFor(_ thermal: Int) -> UInt8 { thermal == 1 ? 0x00 : 0xA0 }
 }
 
+// MARK: - NUC X15 CPU 识别
+//
+// 识别到的 X15 CPU 型号；只由 `machdep.cpu.brand_string` 解析一次。
+enum X15CPUModel: Equatable {
+    case i7_11800H
+    case i5_11400H
+    case i7_12700H
+
+    var isKingCounty: Bool { self != .i7_12700H }
+    var isAlderCounty: Bool { self == .i7_12700H }
+
+    static func detect(_ brand: String) -> X15CPUModel? {
+        let c = brand.lowercased()
+        if c.contains("11800h") { return .i7_11800H }
+        if c.contains("11400h") { return .i5_11400H }
+        if c.contains("12700h") { return .i7_12700H }
+        return nil
+    }
+}
+
 // MARK: - NUC X15（KC71）EC 表（结合 NUC Studio / LAPKC71F-Tux 官方控制台语义）
 //
 // 与 QC71 的差异（已写入代码防止误写）：
@@ -428,19 +448,37 @@ enum X15EC {
     ///     ITE HID 全键 RGB、海岸灯 0x0748/0x0749-0x074B；
     ///   · LAPAC（Arc + 12700H）：没有 TGP 块和海岸灯；键盘走 NUCtool 同款的
     ///     旧版 EC 路径（0x07EA/0x07EB + 0x0769-0x076B / 0x07EC-0x07EE）。
-    static let isNvidiaKC: Bool = {
-#if SKYCC_UI_PREVIEW
-        return UIPreview.isNvidiaKC
-#else
+    /// CPU 品牌串（machdep.cpu.brand_string）：X15 机型识别主依据，
+    /// 不受 OpenCore SMBIOS 仿冒影响。
+    static let cpuBrand: String = {
         var size = 0
         guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0,
-              size > 0 else { return false }
+              size > 0 else { return "" }
         var buf = [CChar](repeating: 0, count: size)
-        guard sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 else { return false }
-        let brand = String(cString: buf)
-        return brand.contains("11800H") || brand.contains("11400H")
+        guard sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0) == 0 else { return "" }
+        return String(cString: buf)
+    }()
+
+    /// X15 CPU 型号归一化：识别流程里只解析一次，后续都按这个枚举分支。
+    static let cpuModel: X15CPUModel? = {
+#if SKYCC_UI_PREVIEW
+        if UIPreview.variant == .x15KC { return .i7_11800H }
+        if UIPreview.variant == .x15Arc { return .i7_12700H }
+        return nil
+#else
+        return X15CPUModel.detect(cpuBrand)
 #endif
     }()
+
+    /// 第一代 King County（i7-11800H / i5-11400H）与第二代 Alder County（i7-12700H）。
+    static var isKingCounty: Bool { cpuModel?.isKingCounty ?? false }
+    static var isAlderCounty: Bool { cpuModel?.isAlderCounty ?? false }
+
+    /// 所有 NUC X15 机型（第一代 KC + 第二代 Arc），按 CPU 判断，不依赖 EC 通道。
+    static var isX15: Bool { cpuModel != nil }
+
+    /// 第一代 KC = NVIDIA 独显；第二代 Alder County = Intel Arc。
+    static var isNvidiaKC: Bool { cpuModel?.isKingCounty ?? false }
 
     /// KC 里再按独显分 3070 / 3060，用于选官方三档的 GPU 功率参数。
     /// 3070（LAPKC71F）：CTGP 25W + Dynamic Boost 20W。
@@ -537,6 +575,7 @@ final class FanControl {
     ///   * 父设备 **OTA0** = OTA 口，读回全 0xFF、写入无效，永远垫底。
     /// 旧版 TongfangFanDriver 没有 SkyCCTransport 属性，按 WMI 处理。
     private func findService() -> io_service_t? {
+        let isX15CPU = X15EC.isX15
         for cls in serviceClasses {
             guard let matching = IOServiceMatching(cls) else { continue }
             var iter: io_iterator_t = 0
@@ -552,7 +591,13 @@ final class FanControl {
                 if s == 0 { break }
                 let tr = Self.transport(of: s)
                 let pk = Self.parentKind(s)
-                if tr == .inou || pk == .inou {
+                let isInou = tr == .inou || pk == .inou
+                // 非 X15（QC71）即使 ACPI 里有 INOU0000 也不走 INOU 通道，跳过该实例
+                if isInou && !isX15CPU {
+                    IOObjectRelease(s)
+                    continue
+                }
+                if isInou {
                     if inou == 0 { inou = s } else { IOObjectRelease(s) }
                 } else if Self.serviceIsABBC(s) || pk == .amw {
                     if amw == 0 { amw = s } else { IOObjectRelease(s) }
@@ -640,7 +685,11 @@ final class FanControl {
 #if SKYCC_UI_PREVIEW
         return UIPreview.transport
 #else
-        var sawAny = false
+        // 机型以 CPU 为准：新 kext 在 QC71 的 ACPI 里也会绑到一个 INOU0000
+        // 实例（QC71 DSDT 自带该设备），不能仅凭 INOU 实例存在就判成 X15。
+        let isX15CPU = X15EC.isX15
+        var sawWmi = false
+        var sawInou = false
         for cls in serviceClasses {
             guard let matching = IOServiceMatching(cls) else { continue }
             var iter: io_iterator_t = 0
@@ -650,17 +699,20 @@ final class FanControl {
             while true {
                 let s = IOIteratorNext(iter)
                 if s == 0 { break }
-                sawAny = true
                 let tr = Self.transport(of: s)
-                IOObjectRelease(s)
-                if tr == .inou {
-                    IOObjectRelease(iter)
-                    return .inou
+                let pk = Self.parentKind(s)
+                let isInou = tr == .inou || pk == .inou
+                if isInou {
+                    if isX15CPU { sawInou = true }
+                } else {
+                    sawWmi = true
                 }
+                IOObjectRelease(s)
             }
             IOObjectRelease(iter)
         }
-        return sawAny ? .wmi : .unknown
+        if sawInou { return .inou }
+        return sawWmi ? .wmi : .unknown
 #endif
     }
 
@@ -2295,6 +2347,7 @@ final class FanControl {
     }
 
     /// 上传自定义风扇曲线到 X15 硬件表，由 EC 自己闭环调速。
+    /// CPU / GPU 两张表各自独立写入：`cfg.points` → CPU 表，`cfg.effectiveGpuPoints` → GPU 表。
     @discardableResult
     func setX15FanCurve(_ cfg: FanCurveConfig) -> FanReply? {
         guard FanControl.ecTransport() == .inou else {
@@ -2308,9 +2361,10 @@ final class FanControl {
             return FanReply(status: -2, result: 0, steps: "基准模式进行中，请先关闭 Benchmark")
         }
         var ok = true
-        let pts = cfg.sortedPoints
-        guard pts.count >= 2 else {
-            return FanReply(status: -1, result: 0, steps: "曲线至少需要 2 个点")
+        let cpuPts = FanCurveConfig.fixedPoints(resampling: cfg.points)
+        let gpuPts = FanCurveConfig.fixedPoints(resampling: cfg.effectiveGpuPoints)
+        guard !cpuPts.isEmpty, !gpuPts.isEmpty else {
+            return FanReply(status: -1, result: 0, steps: "CPU / GPU 曲线为空")
         }
 
         // ① Normal 模式 + 标准模式灯（低半字节 2）。
@@ -2333,45 +2387,61 @@ final class FanControl {
         ok = (x15WriteVerified(X15EC.fanSplit, X15EC.fanSplitEnable)?.ok ?? false) && ok
         ok = (x15WriteVerified(X15EC.fanTableEnable, X15EC.fanTableEnableBit)?.ok ?? false) && ok
 
-        // ③ 写表：槽 0 固定，槽 1…15 在曲线温度范围均匀取点。
-        let lo = pts.first!.temp, hi = max(pts.last!.temp, pts.first!.temp + 1)
-        var writes: [(UInt32, UInt8)] = []
-        writes.append((X15EC.fanTableCPUUp, 20))
-        writes.append((X15EC.fanTableCPUDown, 17))
-        writes.append((X15EC.fanTableCPUDuty, 0))
-        writes.append((X15EC.fanTableGPUUp, 20))
-        writes.append((X15EC.fanTableGPUDown, 17))
-        writes.append((X15EC.fanTableGPUDuty, 0))
-        for i in 1...15 {
-            let temp = Int((Double(lo) + Double(hi - lo) * Double(i) / 15.0).rounded())
-            let level = pts.isEmpty ? 0 : cfg.level(for: temp)
-            let duty = UInt8(max(0, min(200, level * 200 / FanCurveConfig.levelMax)))
-            let up = UInt8(max(0, min(255, temp)))
-            let down = UInt8(max(0, Int(up) - 3))
-            let a = UInt32(i)
-            writes.append((X15EC.fanTableCPUUp + a, up))
-            writes.append((X15EC.fanTableCPUDown + a, down))
-            writes.append((X15EC.fanTableCPUDuty + a, duty))
-            writes.append((X15EC.fanTableGPUUp + a, up))
-            writes.append((X15EC.fanTableGPUDown + a, down))
-            writes.append((X15EC.fanTableGPUDuty + a, duty))
+        // ③ 分别生成 CPU / GPU 表：槽 0 固定，槽 1…15 与 UI 固定温度节点 30…100°C
+        //    （每 5°C 一格）一一对应，占空比 = 节点百分比 × 2（0–200）。
+        func tableWrites(upBase: UInt32, downBase: UInt32, dutyBase: UInt32,
+                         pts: [FanCurvePoint]) -> [(UInt32, UInt8)] {
+            let fixed = FanCurveConfig.fixedPoints(resampling: pts)
+            var out: [(UInt32, UInt8)] = []
+            out.append((upBase, 20))
+            out.append((downBase, 17))
+            out.append((dutyBase, 0))
+            for i in 1...15 {
+                let node = fixed[i - 1]
+                let temp = node.temp
+                let duty = UInt8(max(0, min(200, node.percent * 2)))
+                let up = UInt8(max(0, min(255, temp)))
+                let down = UInt8(max(0, min(255, temp - 3)))
+                let a = UInt32(i)
+                out.append((upBase + a, up))
+                out.append((downBase + a, down))
+                out.append((dutyBase + a, duty))
+            }
+            return out
         }
+        let writes = tableWrites(upBase: X15EC.fanTableCPUUp,
+                                 downBase: X15EC.fanTableCPUDown,
+                                 dutyBase: X15EC.fanTableCPUDuty,
+                                 pts: cpuPts)
+                  + tableWrites(upBase: X15EC.fanTableGPUUp,
+                                downBase: X15EC.fanTableGPUDown,
+                                dutyBase: X15EC.fanTableGPUDuty,
+                                pts: gpuPts)
         for (addr, value) in writes {
             if (x15Write(addr, value)?.ok ?? false) == false { ok = false }
         }
 
-        // 抽查关键槽位 + 表使能，确认 EC 真的收下。
+        // 抽查两张表的关键槽位 + 表使能，确认 EC 真的收下。
         let enBack = x15Read(X15EC.fanTableEnable) ?? 0
-        let duty1 = x15Read(X15EC.fanTableCPUDuty + 1) ?? 0
-        let duty15 = x15Read(X15EC.fanTableGPUDuty + 15) ?? 0
-        let expect1 = writes.first(where: { $0.0 == X15EC.fanTableCPUDuty + 1 })?.1 ?? 0
-        let expect15 = writes.first(where: { $0.0 == X15EC.fanTableGPUDuty + 15 })?.1 ?? 0
+        let cpuDuty1 = x15Read(X15EC.fanTableCPUDuty + 1) ?? 0
+        let cpuDuty15 = x15Read(X15EC.fanTableCPUDuty + 15) ?? 0
+        let gpuDuty1 = x15Read(X15EC.fanTableGPUDuty + 1) ?? 0
+        let gpuDuty15 = x15Read(X15EC.fanTableGPUDuty + 15) ?? 0
+        func expected(_ addr: UInt32) -> UInt8 {
+            writes.first(where: { $0.0 == addr })?.1 ?? 0
+        }
+        let eCPU1 = expected(X15EC.fanTableCPUDuty + 1)
+        let eCPU15 = expected(X15EC.fanTableCPUDuty + 15)
+        let eGPU1 = expected(X15EC.fanTableGPUDuty + 1)
+        let eGPU15 = expected(X15EC.fanTableGPUDuty + 15)
         let landed = (enBack & X15EC.fanTableEnableBit) != 0
-            && duty1 == expect1 && duty15 == expect15
+            && cpuDuty1 == eCPU1 && cpuDuty15 == eCPU15
+            && gpuDuty1 == eGPU1 && gpuDuty15 == eGPU15
         return FanReply(status: (ok && landed) ? 0 : -1,
                         result: UInt32(enBack),
-                        steps: "writes=96 enable=\((enBack & X15EC.fanTableEnableBit) != 0 ? 1 : 0) "
-                             + "d1=\(duty1)/\(expect1) d15=\(duty15)/\(expect15)")
+                        steps: "writes=\(writes.count) enable=\((enBack & X15EC.fanTableEnableBit) != 0 ? 1 : 0) "
+                             + "cpu=\(cpuDuty1)/\(eCPU1),\(cpuDuty15)/\(eCPU15) "
+                             + "gpu=\(gpuDuty1)/\(eGPU1),\(gpuDuty15)/\(eGPU15)")
     }
 
     // MARK: - NUC X15 LAPAC 旧版 EC 键盘（0x07EA/0x07EB + RGB 0x0769-0x076B / 0x07EC-0x07EE）

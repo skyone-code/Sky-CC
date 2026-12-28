@@ -20,28 +20,19 @@ import AppKit
 
 // MARK: - 真实机型显示名（hero 条 / 机器卡 / 设置页版本卡共用）
 
-/// 平台家族。识别依据是「ACPI 通道能力 + CPU/独显硬件签名」，不读 SMBIOS 的
-/// `hw.model`（黑果上被 OpenCore 仿冒），也不拿 `0x0740` 项目号当唯一 ID：
-/// QC71 的 GK7CPCS/GK5CQ7Z 和 X15 LAPKC71F 都会读出 0x08，两平台撞号。
+/// 平台家族。CPU 优先判定 X15，非 X15 再按 EC 通道回退 QC71；
+/// 不读 SMBIOS 的 `hw.model`（黑果上被 OpenCore 仿冒），也不拿 `0x0740`
+/// 项目号当唯一 ID（QC71 与 X15 LAPKC71F 都会读出 0x08）。
 enum DevicePlatform: Equatable {
     case lapqc71x          // Intel NUC 9 Extreme Laptop Kit（LAPQC71A/B/C/D）
     case nucX15KC          // Intel NUC X15 King County（LAPKC71F/E、LAPKC51E，NVIDIA）
     case nucX15Arc         // Intel NUC X15 Alder County（LAPAC71G/H，Arc，无 NVIDIA）
-    case nucX15Unknown     // 确认走 INOU0000 但 CPU/独显组合未匹配
     case unknown
 }
 
 struct DeviceIdentity {
     let platform: DevicePlatform
     let modelCode: String?
-    let transport: ECTransport   // kext 实例的 SkyCCTransport（INOU / WMI / ?）
-
-    var isNucX15: Bool {
-        switch platform {
-        case .nucX15KC, .nucX15Arc, .nucX15Unknown: return true
-        default: return false
-        }
-    }
 
     /// 名称与 Intel ARK 的 "Intel® NUC ... Laptop Kit - <SKU>" 对齐。
     var displayName: String {
@@ -52,8 +43,6 @@ struct DeviceIdentity {
         case .nucX15KC, .nucX15Arc:
             let base = "Intel® NUC X15 Laptop Kit"
             return modelCode.map { "\(base) - \($0)" } ?? base
-        case .nucX15Unknown:
-            return "Intel® NUC X15 Laptop Kit"
         case .unknown:
             return ""
         }
@@ -62,59 +51,43 @@ struct DeviceIdentity {
 
 enum RealModel {
     /// 真实机型优先：
-    ///   · `SkyCCTransport == "INOU"` → NUC X15（INOU0000 + ECRR/ECRW）；
-    ///   · `WMI` / 旧 `TongfangFanDriver` → 先按 CPU+独显排除 X15，再按 QC71。
-    /// 检测不到 EC 平台（没装 kext、其他机器）再回退到 SMBIOS 市场名。
+    ///   1. CPU 型号 → X15（11800H/11400H = 第一代 KC，12700H = 第二代 Arc）；
+    ///   2. 非 X15 CPU 且检测到 QC71 WMI 通道 → QC71 A/B/C/D；
+    ///   3. 其他机器 → unknown，回退 SMBIOS 市场名。
     /// @MainActor：BackendService.string 等取值助手是 MainActor 隔离的，
     /// 调用点全部在视图层（hero 条 / 机器卡 / 设置页版本卡），跟着隔离即可。
     @MainActor
     static func identity(overview: [String: Any]) -> DeviceIdentity {
-        let transport = FanControl.ecTransport()
-        let cpu = BackendService.string(BackendService.dict(overview, "cpu"), "brand") ?? ""
-        let gpus = BackendService.array(overview, "gpus") as? [[String: Any]] ?? []
+        let overviewGPUs = BackendService.array(overview, "gpus") as? [[String: Any]] ?? []
+#if SKYCC_UI_PREVIEW
+        let gpus = overviewGPUs
+#else
+        // 首帧 overview 可能还没回来：直接读本机 IORegistry（30s 缓存），避免先显示
+        // 不带子型号的 LAPKC71x / LAPAC71x。
+        let gpus = overviewGPUs.isEmpty ? NativeSystem.gpuInfo() : overviewGPUs
+#endif
 
-        // 1) X15 的主判据：kext 走 INOU0000（即便同时存在 WMI，也优先选中 INOU）。
-        if transport == .inou {
-            if let v = NucX15Variant.match(cpu: cpu, gpus: gpus) {
-                return DeviceIdentity(platform: v.platform, modelCode: v.rawValue, transport: transport)
+        // 1) X15 只按 CPU 型号判，不依赖 EC 通道。
+        if let cpu = X15EC.cpuModel {
+            let platform: DevicePlatform = cpu.isKingCounty ? .nucX15KC : .nucX15Arc
+            let fallback: String
+            switch cpu {
+            case .i7_11800H: fallback = "LAPKC71x"
+            case .i5_11400H: fallback = "LAPKC51x"
+            case .i7_12700H: fallback = "LAPAC71x"
             }
-            let c = cpu.lowercased()
-            if c.contains("11800h") || c.contains("11400h") {
-                return DeviceIdentity(platform: .nucX15KC, modelCode: "LAPKC71x", transport: transport)
-            }
-            if c.contains("12700h") {
-                return DeviceIdentity(platform: .nucX15Arc, modelCode: "LAPAC71x", transport: transport)
-            }
-            return DeviceIdentity(platform: .nucX15Unknown, modelCode: nil, transport: transport)
+            let code = NucX15Variant.match(cpu: cpu, gpus: gpus)?.rawValue ?? fallback
+            return DeviceIdentity(platform: platform, modelCode: code)
         }
 
-        // 2) WMI 通道：如果 CPU+独显明确是 X15 也认 X15（防止 INOU 实例缺失时误判 QC71），
-        //    否则按现有 QC71 逻辑识别 A/B/C/D。
-        if transport == .wmi {
-            if let v = NucX15Variant.match(cpu: cpu, gpus: gpus) {
-                return DeviceIdentity(platform: v.platform, modelCode: v.rawValue, transport: transport)
-            }
-            let dgpu = gpus.first { ($0["bus"] as? String ?? "") == "PCIe" } ?? [:]
-            let name = dgpu["name"] as? String ?? ""
-            let detail = dgpu["detail"] as? [String: Any] ?? [:]
-            let devID = detail["Device ID"] as? String ?? ""
-            let code = Lapqc71Variant.letter(dgpuName: name, dgpuDeviceID: devID)
-                .map { "LAPQC71\($0)" } ?? "LAPQC71x"
-            return DeviceIdentity(platform: .lapqc71x, modelCode: code, transport: transport)
+        // 2) 非 X15 CPU：只有检测到 QC71 的 WMI 通道才按 QC71 识别；
+        //    其他机器（含只有 INOU 实例或没有 SkyCC kext 的机器）落到 unknown，
+        //    由 displayName 回退 SMBIOS 市场名，不再用 kextLoaded() 硬归类。
+        if FanControl.ecTransport() == .wmi {
+            return DeviceIdentity(platform: .lapqc71x, modelCode: Lapqc71Variant.modelCode(gpus: gpus))
         }
 
-        // 3) 兼容没有 SkyCCTransport 属性的旧 kext（kextLoaded 为真但没有 INOU）。
-        if FanControl.kextLoaded() {
-            let dgpu = gpus.first { ($0["bus"] as? String ?? "") == "PCIe" } ?? [:]
-            let name = dgpu["name"] as? String ?? ""
-            let detail = dgpu["detail"] as? [String: Any] ?? [:]
-            let devID = detail["Device ID"] as? String ?? ""
-            let code = Lapqc71Variant.letter(dgpuName: name, dgpuDeviceID: devID)
-                .map { "LAPQC71\($0)" } ?? "LAPQC71x"
-            return DeviceIdentity(platform: .lapqc71x, modelCode: code, transport: transport)
-        }
-
-        return DeviceIdentity(platform: .unknown, modelCode: nil, transport: transport)
+        return DeviceIdentity(platform: .unknown, modelCode: nil)
     }
 
     @MainActor
@@ -144,38 +117,25 @@ private enum NucX15Variant: String {
     case lapac71h = "LAPAC71H"
     case lapac71g = "LAPAC71G"
 
-    var platform: DevicePlatform {
-        switch self {
-        case .lapkc71f, .lapkc71e, .lapkc51e: return .nucX15KC
-        case .lapac71h, .lapac71g: return .nucX15Arc
-        }
-    }
-
-    static func match(cpu: String, gpus: [[String: Any]]) -> NucX15Variant? {
-        let c = cpu.lowercased()
-        let is11800H = c.contains("11800h")
-        let is11400H = c.contains("11400h")
-        let is12700H = c.contains("12700h")
-        guard is11800H || is11400H || is12700H else { return nil }
-
+    static func match(cpu: X15CPUModel, gpus: [[String: Any]]) -> NucX15Variant? {
         for g in gpus {
             let name = (g["name"] as? String ?? "").lowercased()
             let detail = g["detail"] as? [String: Any] ?? [:]
             let id = (detail["Device ID"] as? String ?? "").lowercased()
             let vendor = (g["vendor"] as? String ?? "").lowercased()
 
-            let isNvidia = vendor.contains("nvidia")
-                || ["0x24dd", "0x249d", "0x2520", "0x2560"].contains(id)
-            if isNvidia {
+            switch cpu {
+            case .i7_11800H, .i5_11400H:
+                let isNvidia = vendor.contains("nvidia")
+                    || ["0x24dd", "0x249d", "0x2520", "0x2560"].contains(id)
+                guard isNvidia else { continue }
                 let is3070 = name.contains("3070") || id == "0x24dd" || id == "0x249d"
                 let is3060 = name.contains("3060") || id == "0x2520" || id == "0x2560"
-                if is11800H && is3070 { return .lapkc71f }
-                if is11800H && is3060 { return .lapkc71e }
-                if is11400H && is3060 { return .lapkc51e }
-            }
-
-            let isIntel = vendor.contains("intel") || ["0x5691", "0x5692"].contains(id)
-            if isIntel && is12700H {
+                if cpu == .i7_11800H && is3070 { return .lapkc71f }
+                if is3060 { return cpu == .i5_11400H ? .lapkc51e : .lapkc71e }
+            case .i7_12700H:
+                let isIntel = vendor.contains("intel") || ["0x5691", "0x5692"].contains(id)
+                guard isIntel else { continue }
                 if name.contains("a730m") || id == "0x5691" { return .lapac71h }
                 if name.contains("a550m") || id == "0x5692" { return .lapac71g }
             }
@@ -197,15 +157,19 @@ private enum NucX15Variant: String {
 /// device-id 兜底（驱动没装上、name 是 unknown 时仍能认出）；
 /// 两样都对不上（纯核显 / 独显被卸载 / 换了非出厂卡）返回 nil → 显示 LAPQC71x。
 private enum Lapqc71Variant {
-    static func letter(dgpuName: String, dgpuDeviceID: String) -> String? {
-        let n = dgpuName.lowercased()
-        let id = dgpuDeviceID.lowercased()
+    static func modelCode(gpus: [[String: Any]]) -> String {
+        let dgpu = gpus.first { ($0["bus"] as? String ?? "") == "PCIe" } ?? [:]
+        let n = (dgpu["name"] as? String ?? "").lowercased()
+        let detail = dgpu["detail"] as? [String: Any] ?? [:]
+        let id = (detail["Device ID"] as? String ?? "").lowercased()
         // 注意顺序：必须先比 "2070 super" 再比 "2070"，否则 D 会被当成 B
-        if n.contains("2070 super") || id == "0x1e34" { return "D" }
-        if n.contains("2070")        || id == "0x1f11" { return "B" }
-        if n.contains("2060")        || id == "0x1f51" { return "C" }
-        if n.contains("1660")        || id == "0x2182" { return "A" }
-        return nil
+        let letter: String?
+        if n.contains("2070 super") || id == "0x1e34" { letter = "D" }
+        else if n.contains("2070") || id == "0x1f11" { letter = "B" }
+        else if n.contains("2060") || id == "0x1f51" { letter = "C" }
+        else if n.contains("1660") || id == "0x2182" { letter = "A" }
+        else { letter = nil }
+        return letter.map { "LAPQC71\($0)" } ?? "LAPQC71x"
     }
 }
 
@@ -793,9 +757,26 @@ enum MacModelInfo {
 ///     30 系按只读置灰展示；
 ///   · QC71（LAPQC71x）：原有逻辑不变。
 enum PlatformSupport {
-    static var isX15: Bool { FanControl.ecTransport() == .inou }
+    /// 全系机型按 CPU 判断：i7-11800H / i5-11400H（第一代 KC）、i7-12700H（第二代 Arc）。
+    static var isX15: Bool { X15EC.isX15 }
     static var isX15NvidiaKC: Bool { isX15 && X15EC.isNvidiaKC }
     static var isX15Arc: Bool { isX15 && !X15EC.isNvidiaKC }
+
+    /// QC71 家族（i7-9750H）。有 WMI 通道直接确认；没装 kext 时用 CPU 兜底，
+    /// 让页面继续显示「需要 kext」而不是误判成未适配机型。
+    static var isQC71: Bool {
+#if SKYCC_UI_PREVIEW
+        return UIPreview.variant == .qc71
+#else
+        guard !isX15 else { return false }
+        if FanControl.ecTransport() == .wmi { return true }
+        return X15EC.cpuBrand.lowercased().contains("9750h")
+#endif
+    }
+
+    /// 当前机型是否在 SkyCC 硬件控制适配范围内（NUC X15 / LAPQC71）。
+    static var isSupported: Bool { isX15 || isQC71 }
+    static var isUnsupported: Bool { !isSupported }
 
     /// 当前机型的 NVIDIA 独显名称（取自本机 PCI 枚举，不写死型号）。
     static var nvidiaGPUName: String? {

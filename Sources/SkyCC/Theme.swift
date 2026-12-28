@@ -525,6 +525,32 @@ struct KextRequiredHint: View {
     }
 }
 
+/// 远程 gate 置灰时压在行上的提示面板（文案来自远程配置 message）。
+struct ComponentGateOverlay: View {
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+            Text(message)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Theme.txt)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
+    }
+}
+
 /// NVIDIA 功能不可用时压在置灰表面上的引导面板。
 /// · driverUnsupported：提示安装/升级到 3.4.8+，带「前往驱动组件」按钮；
 /// · noHardware：提示设备树里没有 NVIDIA 显卡，不带安装入口。
@@ -585,6 +611,53 @@ struct NvidiaGateOverlay: View {
         .overlay(RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
+    }
+}
+
+/// 当前机型不在适配范围（非 NUC X15 / LAPQC71）时压在置灰功能上的提示。
+struct PlatformUnsupportedOverlay: View {
+    var compact: Bool = false
+
+    var body: some View {
+        VStack(spacing: compact ? 6 : 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: compact ? 16 : 20, weight: .semibold))
+                .foregroundStyle(Theme.amber)
+            Text("当前机型暂未适配")
+                .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                .foregroundStyle(Theme.txt)
+                .multilineTextAlignment(.center)
+            Text("仅适配 NUC X15 / LAPQC71 系列")
+                .font(.system(size: compact ? 10 : 11))
+                .foregroundStyle(Theme.dim)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, compact ? 12 : 20)
+        .padding(.vertical, compact ? 10 : 18)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
+    }
+}
+
+extension View {
+    /// 非适配机型：保留原控件置灰并覆盖「暂未适配」提示。
+    @ViewBuilder
+    func platformScoped(compact: Bool = true) -> some View {
+        if PlatformSupport.isSupported {
+            self
+        } else {
+            ZStack {
+                self.disabled(true).opacity(0.42)
+                PlatformUnsupportedOverlay(compact: compact)
+                    .frame(maxWidth: 300)
+                    .padding(10)
+            }
+        }
     }
 }
 

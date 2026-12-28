@@ -1,11 +1,44 @@
 import Foundation
 import CoreAudio
+import Darwin
+import AppKit
 
 extension Notification.Name {
     /// 音频增强管线在运行中意外失败（例如切换默认输出设备后重建失败）。
     static let audioEnhanceFailed = Notification.Name("com.skycc.audioEnhance.failed")
     /// 输出路由变化导致管线自动旁路/停止（例如插入耳机）。
     static let audioEnhanceStateChanged = Notification.Name("com.skycc.audioEnhance.stateChanged")
+}
+
+/// 「仅系统音频录制」权限查询。ad-hoc 签名的 SkyCC 在更新/重装后 CDHash 会变化，
+/// 旧 TCC 授权会失效；此时 tap 创建成功但回调全 0，原声又会被静音。
+enum AudioCapturePermission {
+    enum State {
+        case authorized
+        case notDetermined
+        case denied
+        case unavailable
+    }
+
+    static func preflight() -> State {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW),
+              let sym = dlsym(handle, "TCCAccessPreflight") else { return .unavailable }
+        typealias Fn = @convention(c) (CFString, CFDictionary?) -> Int32
+        let fn = unsafeBitCast(sym, to: Fn.self)
+        switch fn("kTCCServiceAudioCapture" as CFString, nil) {
+        case 0: return .authorized
+        case 1: return .notDetermined
+        case 2: return .denied
+        default: return .unavailable
+        }
+    }
+
+    static func openPrivacySettings() {
+        for s in ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                  "x-apple.systempreferences:com.apple.preference.security?Privacy"] {
+            if let u = URL(string: s), NSWorkspace.shared.open(u) { return }
+        }
+    }
 }
 
 /// 判断当前默认输出是内建扬声器还是耳机/外接设备。
@@ -94,6 +127,11 @@ enum AudioEnhanceControl {
         pipeline.isRunning
     }
 
+    /// 管线运行状态里的输入信号自检（用于识别授权失效时 tap 全 0）。
+    static var signalStatus: AudioEnhancePipeline.SignalStatus {
+        pipeline.signalStatus
+    }
+
     /// 更新四模式 / 四项微调（试听 App 定稿的 ToneDSP 参数）。
     static func setTuning(mode: NUCMode, bass: Double, detail: Double, voice: Double, surround: Double) {
         pipeline.setTuning(mode: mode, bass: bass, detail: detail, voice: voice, surround: surround)
@@ -102,6 +140,11 @@ enum AudioEnhanceControl {
     /// 更新 10 段均衡器（enabled=false 时旁路）。
     static func setEQ(enabled: Bool, bands: [Double]) {
         pipeline.setEQ(enabled: enabled, bands: bands)
+    }
+
+    /// 官方 AutoLevel 动态增强（5 段多频压缩，默认开启）。
+    static func setAutoLevel(_ on: Bool) {
+        pipeline.setAutoLevel(on)
     }
 
     /// 切换音频增强。completion 在主线程回调（ok: 是否成功，running: 操作后的运行态）。
@@ -135,6 +178,16 @@ enum AudioEnhanceControl {
             pipeline.setBoostDB(presetBoostDB)
             pipeline.start { ok, err in
                 starting = false
+                if ok && AudioCapturePermission.preflight() == .denied {
+                    // 权限已失效：tap 虽然能建起来，但回调全 0，继续运行会把原声静音。
+                    // 立刻停掉恢复原声，并让 UI 明确提示需要重新授权。
+                    desiredEnabled = false
+                    pipeline.stop {
+                        completion(false, pipeline.isRunning, "系统音频录制授权已失效，请重新安装 SkyCC 或重新授权")
+                        reportStateChanged()
+                    }
+                    return
+                }
                 completion(ok, pipeline.isRunning, ok ? "" : (err ?? "启动失败"))
                 if ok {
                     stopRouteMonitor()
@@ -184,6 +237,13 @@ enum AudioEnhanceControl {
         pipeline.setBoostDB(presetBoostDB)
         pipeline.start { ok, err in
             starting = false
+            if ok && AudioCapturePermission.preflight() == .denied {
+                desiredEnabled = false
+                pipeline.stop {
+                    reportPipelineFailure("系统音频录制授权已失效，请重新安装 SkyCC 或重新授权")
+                }
+                return
+            }
             if ok {
                 stopRouteMonitor()
                 reportStateChanged()

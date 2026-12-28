@@ -1,201 +1,527 @@
 import SwiftUI
 
-/// 可拖拽的风扇曲线图：拖动点改（温度,档位），空白处单击加点。
-/// 所有坐标换算在图形像素空间内完成；全区域手势负责"拾取最近点 / 空白加点"。
-struct FanCurveGraph: View {
-    @Binding var points: [FanCurvePoint]
-    @State private var draggingID: UUID? = nil
+private enum FanCurvePalette {
+    static let cpu = Color(hex: 0x3987e5)
+    static let gpu = Color(hex: 0xd95926)
+}
 
-    private let tempMin = FanCurveConfig.tempMin
-    private let tempMax = FanCurveConfig.tempMax
-    private let levelMax = FanCurveConfig.levelMax
+/// NUCtool 风格固定节点曲线图：15 个固定温度节点（30–100°C，每 5°C 一格），
+/// 仅允许纵向拖动调节 0–100% 转速；不横向拖温度、不增删节点。
+struct FixedFanCurveGraph: View {
+    @Binding var values: [Int]
+    var color: Color
+    var currentTemp: Int
+    var height: CGFloat = 196
+    var onCommit: () -> Void = {}
 
-    private func x(_ t: Int, _ w: CGFloat) -> CGFloat {
-        CGFloat(t - tempMin) / CGFloat(tempMax - tempMin) * w
+    @State private var dragIndex: Int? = nil
+    @State private var hoverIndex: Int? = nil
+
+    private let temps = FanCurveConfig.fixedTemps
+    private let padLeft: CGFloat = 32
+    private let padRight: CGFloat = 8
+    private let padTop: CGFloat = 10
+    private let padBottom: CGFloat = 21
+
+    private func value(_ i: Int) -> Int {
+        guard i >= 0, i < values.count else { return 0 }
+        return min(100, max(0, values[i]))
     }
-    private func y(_ l: Int, _ h: CGFloat) -> CGFloat {
-        h - CGFloat(l) / CGFloat(levelMax) * h
+
+    private func plotRect(in size: CGSize) -> CGRect {
+        CGRect(x: padLeft,
+               y: padTop,
+               width: max(1, size.width - padLeft - padRight),
+               height: max(1, size.height - padTop - padBottom))
     }
-    private func tempAt(_ px: CGFloat, _ w: CGFloat) -> Int {
-        Int((px / w * CGFloat(tempMax - tempMin) + CGFloat(tempMin)).rounded())
+
+    private func x(_ temp: Int, in rect: CGRect) -> CGFloat {
+        let lo = temps.first ?? FanCurveConfig.tempMin
+        let hi = temps.last ?? FanCurveConfig.tempMax
+        let span = max(1, hi - lo)
+        return rect.minX + CGFloat(temp - lo) / CGFloat(span) * rect.width
     }
-    private func levelAt(_ py: CGFloat, _ h: CGFloat) -> Int {
-        Int(((h - py) / h * CGFloat(levelMax)).rounded())
+
+    private func y(_ percent: Int, in rect: CGRect) -> CGFloat {
+        rect.minY + (1 - CGFloat(min(100, max(0, percent))) / 100) * rect.height
+    }
+
+    private func percent(atY yy: CGFloat, in rect: CGRect) -> Int {
+        let frac = 1 - (yy - rect.minY) / rect.height
+        return min(100, max(0, Int((frac * 100).rounded())))
+    }
+
+    private func interpolatedPercent(at temp: Int) -> Int {
+        guard let first = temps.first, let last = temps.last else { return 0 }
+        if temp <= first { return value(0) }
+        if temp >= last { return value(temps.count - 1) }
+        for i in 0..<(temps.count - 1) {
+            let a = temps[i], b = temps[i + 1]
+            if temp >= a && temp <= b {
+                let span = Double(b - a)
+                let frac = span == 0 ? 0 : Double(temp - a) / span
+                let v = Double(value(i)) + frac * Double(value(i + 1) - value(i))
+                return min(100, max(0, Int(v.rounded())))
+            }
+        }
+        return value(temps.count - 1)
+    }
+
+    private func nearestIndex(to loc: CGPoint, in rect: CGRect) -> Int? {
+        var best: Int? = nil
+        var bestD: CGFloat = 20
+        for i in temps.indices {
+            let px = x(temps[i], in: rect)
+            let py = y(value(i), in: rect)
+            let d = hypot(px - loc.x, py - loc.y)
+            if d < bestD {
+                bestD = d
+                best = i
+            }
+        }
+        if best == nil,
+           loc.x >= rect.minX - 10, loc.x <= rect.maxX + 10,
+           loc.y >= rect.minY - 10, loc.y <= rect.maxY + 10 {
+            let frac = (loc.x - rect.minX) / max(1, rect.width)
+            let idx = min(temps.count - 1, max(0, Int((frac * CGFloat(temps.count - 1)).rounded())))
+            if abs(x(temps[idx], in: rect) - loc.x) <= 10 { best = idx }
+        }
+        return best
     }
 
     var body: some View {
         GeometryReader { geo in
-            graphContent(w: geo.size.width, h: geo.size.height)
-        }
-        .frame(height: 190)
-    }
+            let rect = plotRect(in: geo.size)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Theme.panel2.opacity(0.32))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Theme.line.opacity(0.45), lineWidth: 0.7)
+                    )
 
-    // 拆成多个小函数：避免单个巨型 body 表达式触发 Swift 类型检查器超时
-    // （超时会在无关文件上甩出虚假的「cannot find in scope」并报整编失败）。
-    private func graphContent(w: CGFloat, h: CGFloat) -> some View {
-        ZStack {
-            background()
-            horizontalGrid(w: w, h: h)
-            verticalGrid(w: w, h: h)
-            curveLayer(w: w, h: h)
-            controlPoints(w: w, h: h)
-            gestureLayer(w: w, h: h)
-        }
-    }
-
-    private func background() -> some View {
-        RoundedRectangle(cornerRadius: 8).fill(Theme.panel2)
-    }
-
-    private func horizontalGrid(w: CGFloat, h: CGFloat) -> some View {
-        ForEach(0...levelMax, id: \.self) { lv in
-            Path { p in
-                let yy = y(lv, h)
-                p.move(to: CGPoint(x: 0, y: yy))
-                p.addLine(to: CGPoint(x: w, y: yy))
-            }
-            .stroke(Theme.line.opacity(0.5), lineWidth: 0.5)
-        }
-    }
-
-    private func verticalGrid(w: CGFloat, h: CGFloat) -> some View {
-        ForEach(Array(stride(from: tempMin, through: tempMax, by: 10)), id: \.self) { t in
-            Path { p in
-                let xx = x(t, w)
-                p.move(to: CGPoint(x: xx, y: 0))
-                p.addLine(to: CGPoint(x: xx, y: h))
-            }
-            .stroke(Theme.line.opacity(0.5), lineWidth: 0.5)
-        }
-    }
-
-    private func curveLayer(w: CGFloat, h: CGFloat) -> some View {
-        let sp = points.sorted { $0.temp < $1.temp }
-        return Path { p in
-            guard !sp.isEmpty else { return }
-            p.move(to: CGPoint(x: x(sp[0].temp, w), y: y(sp[0].level, h)))
-            for pt in sp.dropFirst() {
-                p.addLine(to: CGPoint(x: x(pt.temp, w), y: y(pt.level, h)))
-            }
-        }
-        .stroke(Theme.blue, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-    }
-
-    private func controlPoints(w: CGFloat, h: CGFloat) -> some View {
-        ForEach(points) { pt in
-            let px = x(pt.temp, w), py = y(pt.level, h)
-            Circle()
-                .fill(draggingID == pt.id ? Theme.red : Theme.blue)
-                .frame(width: 16, height: 16)
-                .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                .position(x: px, y: py)
-            Text("L\(pt.level)")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(Theme.dim)
-                .position(x: px, y: py - 16)
-        }
-    }
-
-    private func gestureLayer(w: CGFloat, h: CGFloat) -> some View {
-        Rectangle().fill(Color.clear).contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { g in
-                    if draggingID == nil {
-                        var best: UUID? = nil
-                        var bestD = CGFloat(22)
-                        for p in points {
-                            let dx = x(p.temp, w) - g.startLocation.x
-                            let dy = y(p.level, h) - g.startLocation.y
-                            let d = sqrt(dx * dx + dy * dy)
-                            if d < bestD { bestD = d; best = p.id }
-                        }
-                        if let id = best { draggingID = id }
-                    }
-                    if let id = draggingID,
-                       let idx = points.firstIndex(where: { $0.id == id }) {
-                        let t = min(tempMax, max(tempMin, tempAt(g.location.x, w)))
-                        let l = min(levelMax, max(0, levelAt(g.location.y, h)))
-                        points[idx] = FanCurvePoint(id: id, temp: t, level: l)
+                Canvas { context, size in
+                    draw(context: &context, size: size, rect: rect)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
+                .gesture(dragGesture(rect: rect))
+                .onContinuousHover { phase in
+                    guard dragIndex == nil else { return }
+                    switch phase {
+                    case .active(let loc):
+                        hoverIndex = nearestIndex(to: loc, in: rect)
+                    case .ended:
+                        hoverIndex = nil
                     }
                 }
-                .onEnded { g in
-                    if draggingID != nil {
-                        draggingID = nil
-                        points.sort { $0.temp < $1.temp }
-                    } else if sqrt(g.translation.width * g.translation.width
-                                  + g.translation.height * g.translation.height) < 8 {
-                        let t = min(tempMax, max(tempMin, tempAt(g.location.x, w)))
-                        let l = min(levelMax, max(0, levelAt(g.location.y, h)))
-                        if !points.contains(where: {
-                            abs($0.temp - t) < 3 && abs($0.level - l) < 1
-                        }) {
-                            points.append(FanCurvePoint(temp: t, level: l))
-                            points.sort { $0.temp < $1.temp }
-                        }
-                    }
+
+                if let idx = dragIndex ?? hoverIndex, idx < temps.count {
+                    tooltip(idx: idx, rect: rect, width: geo.size.width)
                 }
-            )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .frame(height: height)
+    }
+
+    private func tooltip(idx: Int, rect: CGRect, width: CGFloat) -> some View {
+        let px = x(temps[idx], in: rect)
+        let py = y(value(idx), in: rect)
+        let tipX = min(max(px, 36), max(36, width - 36))
+        let tipY = max(py, 24)
+        return HStack(spacing: 4) {
+            Text("\(temps[idx])°C").foregroundStyle(Theme.dim)
+            Text("\(value(idx))%").foregroundStyle(Theme.txt)
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Theme.panel)
+                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
+        )
+        .position(x: tipX, y: tipY - 19)
+        .allowsHitTesting(false)
+    }
+
+    private func dragGesture(rect: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { g in
+                if dragIndex == nil {
+                    guard let idx = nearestIndex(to: g.startLocation, in: rect) else { return }
+                    dragIndex = idx
+                }
+                guard let idx = dragIndex, idx < values.count else { return }
+                let p = percent(atY: g.location.y, in: rect)
+                if values[idx] != p {
+                    var next = values
+                    while next.count < temps.count { next.append(0) }
+                    next[idx] = p
+                    values = Array(next.prefix(temps.count))
+                }
+            }
+            .onEnded { _ in
+                guard dragIndex != nil else { return }
+                dragIndex = nil
+                onCommit()
+            }
+    }
+
+    // MARK: Canvas 绘制
+
+    private func draw(context: inout GraphicsContext, size: CGSize, rect: CGRect) {
+        drawGrid(&context, rect: rect)
+        drawCurrentTemp(&context, rect: rect)
+        drawCurve(&context, rect: rect)
+        drawPoints(&context, rect: rect)
+    }
+
+    private func drawGrid(_ ctx: inout GraphicsContext, rect: CGRect) {
+        for v in stride(from: 0, through: 100, by: 25) {
+            let yy = y(v, in: rect)
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: yy))
+            path.addLine(to: CGPoint(x: rect.maxX, y: yy))
+            ctx.stroke(path,
+                       with: .color(Theme.line.opacity(v == 0 ? 0.55 : 0.32)),
+                       lineWidth: 0.6)
+            if v == 0 || v == 50 || v == 100 {
+                let label = Text("\(v)%")
+                    .font(.system(size: 8.5))
+                    .foregroundColor(Theme.dim2.opacity(0.9))
+                ctx.draw(label,
+                         at: CGPoint(x: rect.minX - 6, y: yy),
+                         anchor: .trailing)
+            }
+        }
+        for t in stride(from: FanCurveConfig.tempMin,
+                        through: FanCurveConfig.tempMax, by: 10) {
+            let xx = x(t, in: rect)
+            var path = Path()
+            path.move(to: CGPoint(x: xx, y: rect.minY))
+            path.addLine(to: CGPoint(x: xx, y: rect.maxY))
+            ctx.stroke(path, with: .color(Theme.line.opacity(0.22)), lineWidth: 0.6)
+        }
+        for (i, t) in temps.enumerated() where i % 2 == 0 {
+            let label = Text("\(t)°")
+                .font(.system(size: 8.5))
+                .foregroundColor(Theme.dim2.opacity(0.85))
+            ctx.draw(label,
+                     at: CGPoint(x: x(t, in: rect), y: rect.maxY + 4),
+                     anchor: .top)
+        }
+    }
+
+    private func drawCurrentTemp(_ ctx: inout GraphicsContext, rect: CGRect) {
+        guard currentTemp > 0 else { return }
+        let t = min(FanCurveConfig.tempMax, max(FanCurveConfig.tempMin, currentTemp))
+        let xx = x(t, in: rect)
+        var line = Path()
+        line.move(to: CGPoint(x: xx, y: rect.minY))
+        line.addLine(to: CGPoint(x: xx, y: rect.maxY))
+        ctx.stroke(line,
+                   with: .color(color.opacity(0.42)),
+                   style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+
+        let p = interpolatedPercent(at: t)
+        let dotRect = CGRect(x: xx - 3.6, y: y(p, in: rect) - 3.6, width: 7.2, height: 7.2)
+        ctx.fill(Path(ellipseIn: dotRect), with: .color(color))
+        ctx.stroke(Path(ellipseIn: dotRect),
+                   with: .color(Color.black.opacity(0.65)),
+                   lineWidth: 1.2)
+    }
+
+    private func drawCurve(_ ctx: inout GraphicsContext, rect: CGRect) {
+        let pts = temps.indices.map { i in
+            CGPoint(x: x(temps[i], in: rect), y: y(value(i), in: rect))
+        }
+        let path = monotonePath(pts)
+        var glow = ctx
+        glow.addFilter(.shadow(color: color.opacity(0.30), radius: 3, x: 0, y: 0))
+        glow.stroke(path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+    }
+
+    private func drawPoints(_ ctx: inout GraphicsContext, rect: CGRect) {
+        for i in temps.indices {
+            let px = x(temps[i], in: rect)
+            let py = y(value(i), in: rect)
+            let active = dragIndex == i
+            let hover = hoverIndex == i
+            let r: CGFloat = active ? 5.2 : (hover ? 4.3 : 3.1)
+            if active {
+                let halo = CGRect(x: px - r - 2.2, y: py - r - 2.2,
+                                  width: (r + 2.2) * 2, height: (r + 2.2) * 2)
+                ctx.fill(Path(ellipseIn: halo), with: .color(Color.white.opacity(0.10)))
+            }
+            let dot = CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)
+            ctx.fill(Path(ellipseIn: dot), with: .color(color))
+            ctx.stroke(Path(ellipseIn: dot),
+                       with: .color(active ? Color.white.opacity(0.95) : Color.black.opacity(0.62)),
+                       lineWidth: active ? 1.8 : 1.2)
+        }
+    }
+
+    /// 单调三次插值（与 NUCtool / HTML 预览的 monotone cubic 一致）。
+    private func monotonePath(_ pts: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = pts.first else { return path }
+        path.move(to: first)
+        guard pts.count > 1 else { return path }
+        let n = pts.count
+        var dx = [CGFloat](repeating: 1, count: n - 1)
+        var slope = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            dx[i] = max(0.001, pts[i + 1].x - pts[i].x)
+            slope[i] = (pts[i + 1].y - pts[i].y) / dx[i]
+        }
+        var m = [CGFloat](repeating: 0, count: n)
+        m[0] = slope[0]
+        m[n - 1] = slope[n - 2]
+        if n > 2 {
+            for i in 1..<(n - 1) {
+                if slope[i - 1] * slope[i] <= 0 {
+                    m[i] = 0
+                } else {
+                    let w1 = 2 * dx[i] + dx[i - 1]
+                    let w2 = dx[i] + 2 * dx[i - 1]
+                    m[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i])
+                }
+            }
+        }
+        for i in 0..<(n - 1) {
+            let h = dx[i] / 3
+            let cp1 = CGPoint(x: pts[i].x + h, y: pts[i].y + m[i] * h)
+            let cp2 = CGPoint(x: pts[i + 1].x - h, y: pts[i + 1].y - m[i + 1] * h)
+            path.addCurve(to: pts[i + 1], control1: cp1, control2: cp2)
+        }
+        return path
     }
 }
 
-/// 风扇曲线编辑器：温度源 + 可拖拽图 + 点列表（滑块精调/删除）+ 实时读数。
+/// 单张风扇曲线卡片（CPU / GPU / QC71 单风扇共用）。
+private struct FanCurveChartCard: View {
+    let title: String
+    let detail: String
+    var color: Color = FanCurvePalette.cpu
+    let currentTemp: Int
+    @Binding var values: [Int]
+    var chartHeight: CGFloat = 196
+    var following: Bool = false
+    var onCommit: () -> Void = {}
+
+    private var readout: (temp: String, percent: String) {
+        guard currentTemp > 0 else { return ("--°C", "--%") }
+        let pts = FanCurveConfig.fixedPoints(fromPercents: values)
+        let p = FanCurveConfig.percent(for: currentTemp, in: pts)
+        return ("\(currentTemp)°C", "\(p)%")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: color.opacity(0.45), radius: 3)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.txt)
+                    .lineLimit(1)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 4) {
+                    Text(readout.temp)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(Theme.dim)
+                    Text("→")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                    Text(readout.percent)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(color)
+                    if following {
+                        Text("跟随 CPU")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Theme.dim2)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .overlay(Capsule().strokeBorder(Theme.line.opacity(0.7), lineWidth: 0.6))
+                    }
+                }
+                .lineLimit(1)
+            }
+            .frame(height: 21)
+
+            FixedFanCurveGraph(values: $values,
+                               color: color,
+                               currentTemp: currentTemp,
+                               height: chartHeight,
+                               onCommit: onCommit)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(0.024))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Theme.line.opacity(0.65), lineWidth: 0.8)
+        )
+        .opacity(following ? 0.75 : 1)
+    }
+}
+
+/// 风扇曲线编辑器（X15 双图 / QC71 单图）。
 ///
-/// v2.5.3.1 交互改版（用户需求：「按了确定才会发送当前的曲线模式设置」）：
-/// 编辑全部落在本地草稿 draft 上（只做防丢落盘，不发送、不激活）；
-/// 点「应用曲线」才把 draft 提交给控制器（ctrl.config = draft）并 POST
-/// mode=curve 激活。曲线运行中改草稿时控制器继续按旧配置跑，确认后切换。
+/// - 固定 15 个温度节点（30–100°C，每 5°C 一格），只允许纵向拖 0–100% 转速；
+/// - X15：CPU / GPU 两张图并排，带「双风扇独立控制」开关，点「应用曲线」写入两张 EC 表；
+/// - QC71：单张图，工具栏保留温度源（最大/CPU/GPU），应用后按曲线换算 EC 0–7 档运行。
+/// - 编辑全部落在本地草稿 `draft`，只做防丢落盘；点「应用曲线」才提交并激活。
 struct FanCurveView: View {
     @EnvironmentObject var backend: BackendService
     @Environment(MonitorStore.self) var store
-    /// 本地草稿：进入页面时从磁盘上的运行配置拷贝，所有编辑只改它
-    @State private var draft: FanCurveConfig = FanCurveStore.load() ?? .default
-    /// 草稿相对运行配置有未应用改动
+
+    @State private var draft: FanCurveConfig = (FanCurveStore.load() ?? .default)
     @State private var dirty = false
-    /// 应用结果提示（替代 toast，编辑器内自足）
     @State private var note: String?
 
-    // 2.6.0：曲线守护搬进后台 helper（UI 退出也要继续调速），所以这里不再持有
-    // FanCurveController，实时状态一律读 helper 通过 /api/fan 回报的 curve 快照。
     private var curveSnap: [String: Any] { BackendService.dict(store.fan, "curve") ?? [:] }
     private var ctrlActive: Bool { (curveSnap["active"] as? Bool) ?? false }
     private var ctrlTemp: Int { (curveSnap["current_temp"] as? NSNumber)?.intValue ?? 0 }
+    private var ctrlCPUTemp: Int {
+        (curveSnap["current_temp_cpu"] as? NSNumber)?.intValue ?? ctrlTemp
+    }
+    private var ctrlGPUTemp: Int {
+        (curveSnap["current_temp_gpu"] as? NSNumber)?.intValue ?? 0
+    }
     private var ctrlLevel: Int { (curveSnap["current_level"] as? NSNumber)?.intValue ?? 0 }
     private var x15Table: Bool { (curveSnap["x15_table"] as? Bool) ?? false }
-    private var isX15: Bool { FanControl.ecTransport() == .inou }
+    private var isX15: Bool { PlatformSupport.isX15 }
 
-    /// 运行中的曲线配置：优先用 helper 回报的值，拿不到就退回磁盘上最后一次编辑
+    private func parsePoints(_ raw: Any?) -> [FanCurvePoint]? {
+        guard let arr = raw as? [[String: Any]] else { return nil }
+        var parsed: [FanCurvePoint] = []
+        for d in arr {
+            guard let t = (d["temp"] as? NSNumber)?.intValue,
+                  (FanCurveConfig.tempMin...FanCurveConfig.tempMax).contains(t) else { continue }
+            let pct: Int
+            if let p = (d["percent"] as? NSNumber)?.intValue {
+                pct = p
+            } else if let l = (d["level"] as? NSNumber)?.intValue,
+                      (0...FanCurveConfig.levelMax).contains(l) {
+                pct = Int((Double(l) * 100.0 / Double(FanCurveConfig.levelMax)).rounded())
+            } else {
+                continue
+            }
+            parsed.append(FanCurvePoint(temp: t, percent: pct))
+        }
+        return parsed.count >= 2 ? FanCurveConfig.fixedPoints(resampling: parsed) : nil
+    }
+
+    /// 运行中的曲线配置：优先用 helper 回报值，拿不到退回磁盘上最后编辑。
     private var ctrlConfig: FanCurveConfig {
         var c = FanCurveStore.load() ?? .default
         if let src = curveSnap["source"] as? String { c.source = src }
         if let fs = (curveSnap["failsafe_temp"] as? NSNumber)?.intValue { c.failsafeTemp = fs }
-        if let pts = curveSnap["points"] as? [[String: Any]] {
-            let parsed: [FanCurvePoint] = pts.compactMap { d in
-                guard let t = (d["temp"] as? NSNumber)?.intValue,
-                      let l = (d["level"] as? NSNumber)?.intValue else { return nil }
-                return FanCurvePoint(temp: t, level: l)
-            }
-            if parsed.count >= 2 { c.points = parsed }
+        if let parsed = parsePoints(curveSnap["points"]) { c.points = parsed }
+        if let gpuParsed = parsePoints(curveSnap["gpu_points"]) { c.gpuPoints = gpuParsed }
+        if let indep = curveSnap["independent"] as? Bool { c.independent = indep }
+        c = c.normalizedFixed()
+        if isX15 { c.gpuPoints = c.effectiveGpuPoints }
+        return c
+    }
+
+    private func normalizedDraft() -> FanCurveConfig {
+        var c = draft.normalizedFixed()
+        if isX15 {
+            if c.gpuPoints == nil { c.gpuPoints = c.points }
+            if c.independent == nil { c.independent = true }
         }
         return c
     }
 
-    private let tempMin = FanCurveConfig.tempMin
-    private let tempMax = FanCurveConfig.tempMax
-
-    /// 防丢：编辑只落盘（重启后恢复到最后编辑状态），不发送、不激活。
-    /// 真正的「发送 + 激活」只在 applyDraft()（应用曲线按钮）发生。
     private func persistDraftLocal() {
-        FanCurveStore.save(draft)
+        FanCurveStore.save(normalizedDraft())
     }
 
-    /// 提交草稿：更新运行配置 + 落盘 + POST 激活（用户点「应用曲线」才走到这）
+    private func syncFromBackendIfClean() {
+        if !dirty {
+            draft = ctrlConfig
+            note = nil
+        } else {
+            draft = normalizedDraft()
+        }
+    }
+
+    private func setPercents(cpu: Bool, _ newValues: [Int]) {
+        var c = normalizedDraft()
+        let fixed = FanCurveConfig.fixedPoints(fromPercents: newValues)
+        if cpu {
+            c.points = fixed
+            if !c.isIndependent { c.gpuPoints = fixed }
+        } else {
+            c.gpuPoints = fixed
+            if !c.isIndependent { c.points = fixed }
+        }
+        draft = c
+        dirty = true
+        note = nil
+    }
+
+    private func toggleIndependent(_ on: Bool) {
+        var c = normalizedDraft()
+        c.independent = on
+        if !on { c.gpuPoints = c.points }
+        draft = c
+        dirty = true
+        note = nil
+        persistDraftLocal()
+    }
+
+    private func setSource(_ v: String) {
+        var c = normalizedDraft()
+        c.source = v
+        draft = c
+        dirty = true
+        note = nil
+        persistDraftLocal()
+    }
+
+    private func resetDefaults() {
+        var c = normalizedDraft()
+        c.points = FanCurveConfig.fixedPoints(fromPercents: FanCurveConfig.defaultCPUPercent)
+        if isX15 {
+            c.gpuPoints = FanCurveConfig.fixedPoints(fromPercents: FanCurveConfig.defaultGPUPercent)
+            c.independent = true
+        }
+        draft = c
+        dirty = true
+        note = nil
+        persistDraftLocal()
+    }
+
     private func applyDraft() async {
-        // 不再写本进程的控制器：helper 收到 mode=curve 后会更新自己的配置并落盘
-        FanCurveStore.save(draft)
-        let r = await backend.post("/api/fan", curveBody(draft))
+        let cfg = normalizedDraft()
+        draft = cfg
+        FanCurveStore.save(cfg)
+        let r = await backend.post("/api/fan", curveBody(cfg))
         dirty = false
         if r["ok"] as? Bool == true {
-            note = isX15 ? "已写入 EC 硬件风扇表，由 EC 自动闭环调速"
+            note = isX15 ? "已写入 EC 双风扇表（CPU / GPU 各自按曲线闭环）"
                          : "已应用：曲线模式已激活，随温度自动调速"
         } else {
             note = "应用失败：\(BackendService.string(r, "error") ?? "未知")"
@@ -204,207 +530,191 @@ struct FanCurveView: View {
     }
 
     private func curveBody(_ c: FanCurveConfig) -> [String: Any] {
-        ["mode": "curve",
-         "source": c.source,
-         "failsafe": c.failsafeTemp,
-         "points": c.points.map { ["temp": $0.temp, "level": $0.level] }]
-    }
-
-    private func tempBinding(for id: UUID) -> Binding<Int> {
-        Binding(
-            get: { draft.points.first(where: { $0.id == id })?.temp ?? 0 },
-            set: { v in
-                var c = draft
-                if let i = c.points.firstIndex(where: { $0.id == id }) { c.points[i].temp = v }
-                c.points.sort { $0.temp < $1.temp }
-                draft = c
-                dirty = true
-                persistDraftLocal()
-            })
-    }
-    private func levelBinding(for id: UUID) -> Binding<Int> {
-        Binding(
-            get: { draft.points.first(where: { $0.id == id })?.level ?? 0 },
-            set: { v in
-                var c = draft
-                if let i = c.points.firstIndex(where: { $0.id == id }) { c.points[i].level = v }
-                draft = c
-                dirty = true
-                persistDraftLocal()
-            })
-    }
-    private func tempBindingD(for id: UUID) -> Binding<Double> {
-        Binding(get: { Double(tempBinding(for: id).wrappedValue) },
-                set: { tempBinding(for: id).wrappedValue = Int($0) })
-    }
-    private func levelBindingD(for id: UUID) -> Binding<Double> {
-        Binding(get: { Double(levelBinding(for: id).wrappedValue) },
-                set: { levelBinding(for: id).wrappedValue = Int($0) })
-    }
-
-    private func removePoint(_ id: UUID) {
-        guard draft.points.count > 2 else { return }
-        var c = draft
-        c.points.removeAll { $0.id == id }
-        draft = c
-        dirty = true
-        persistDraftLocal()
-    }
-
-    private func addPoint() {
-        var c = draft
-        let sp = c.points.sorted { $0.temp < $1.temp }
-        var insertTemp = (tempMin + tempMax) / 2
-        var maxGap = -1
-        for i in 0..<(sp.count - 1) {
-            let gap = sp[i + 1].temp - sp[i].temp
-            if gap > maxGap { maxGap = gap; insertTemp = (sp[i].temp + sp[i + 1].temp) / 2 }
+        var body: [String: Any] = [
+            "mode": "curve",
+            "source": c.source,
+            "failsafe": c.failsafeTemp,
+            "points": c.points.map {
+                ["temp": $0.temp,
+                 "percent": $0.percent,
+                 "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+            },
+        ]
+        if isX15 {
+            body["gpu_points"] = c.effectiveGpuPoints.map {
+                ["temp": $0.temp,
+                 "percent": $0.percent,
+                 "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+            }
+            body["independent"] = c.isIndependent
         }
-        c.points.append(FanCurvePoint(temp: insertTemp, level: c.level(for: insertTemp)))
-        c.points.sort { $0.temp < $1.temp }
-        draft = c
-        dirty = true
-        persistDraftLocal()
+        return body
     }
 
-    private func pointRow(_ pt: FanCurvePoint) -> some View {
-        HStack(spacing: 10) {
-            Text("\(pt.temp)°C")
-                .font(.system(size: 12).monospacedDigit())
-                .frame(width: 52, alignment: .leading)
-            Slider(value: tempBindingD(for: pt.id), in: Double(tempMin)...Double(tempMax), step: 1)
-                .tint(Theme.blue)
-            Text("L\(pt.level)")
-                .font(.system(size: 12).monospacedDigit())
-                .frame(width: 26, alignment: .trailing)
-            Slider(value: levelBindingD(for: pt.id), in: 0...7, step: 1)
-                .tint(Theme.blue)
-                .frame(width: 110)
-            Button { removePoint(pt.id) } label: { Image(systemName: "minus.circle") }
-                .disabled(ctrlConfig.points.count <= 2)
-        }
+    private var cpuBinding: Binding<[Int]> {
+        Binding(get: { draft.cpuPercents },
+                set: { setPercents(cpu: true, $0) })
     }
 
-    private var pointsBinding: Binding<[FanCurvePoint]> {
-        Binding(
-            get: { draft.points },
-            set: { v in
-                var c = draft; c.points = v; draft = c
-                dirty = true
-                persistDraftLocal()
-            })
+    private var gpuBinding: Binding<[Int]> {
+        Binding(get: { draft.gpuPercents },
+                set: { setPercents(cpu: false, $0) })
     }
 
-    private var sourceRow: some View {
+    private var independentBinding: Binding<Bool> {
+        Binding(get: { draft.isIndependent },
+                set: { toggleIndependent($0) })
+    }
+
+    private var sourceBinding: Binding<String> {
+        Binding(get: { draft.source },
+                set: { setSource($0) })
+    }
+
+    // MARK: 布局
+
+    private var toolbar: some View {
         HStack(spacing: 8) {
-            Text("曲线温度源").font(.system(size: 12)).foregroundStyle(Theme.dim)
-            Spacer()
-            SegmentedPicker(
-                options: [("max", "最大"), ("cpu", "CPU"), ("gpu", "GPU")],
-                selection: Binding(
-                    get: { draft.source },
-                    set: { v in
-                        var c = draft; c.source = v; draft = c
-                        dirty = true
-                        persistDraftLocal()
-                    }))
-                .frame(width: 230)
+            if isX15 {
+                Toggle("", isOn: independentBinding)
+                    .toggleStyle(SkyMSLookSwitchStyle())
+                    .tint(Theme.cyan)
+                    .labelsHidden()
+                Text("双风扇独立控制")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.txt)
+                    .lineLimit(1)
+                Text(draft.isIndependent ? "CPU / GPU 各写一张表" : "关闭后 GPU 跟随 CPU")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            } else {
+                Text("温度源")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.txt)
+                    .lineLimit(1)
+                SegmentedPicker(
+                    options: [("max", "最大"), ("cpu", "CPU"), ("gpu", "GPU")],
+                    selection: sourceBinding,
+                    compact: true)
+                    .frame(width: 148)
+            }
+            Spacer(minLength: 8)
+            dirtyPill
+            Button("恢复默认") { resetDefaults() }
+                .buttonStyle(SkyMSLookSecondaryButtonStyle())
+            Button("应用曲线") {
+                Task { await applyDraft() }
+            }
+            .buttonStyle(SkyMSLookPrimaryButtonStyle())
+            .disabled(!dirty)
         }
     }
 
-    private var statusRow: some View {
-        HStack {
-            if ctrlActive {
-                VStack(alignment: .leading, spacing: 2) {
-                    if x15Table {
-                        Text("EC 硬件曲线表运行中 · CPU / GPU 双表独立闭环调速")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.green)
-                    } else {
-                        Text("实时：温度 \(ctrlTemp)°C → 档位 L\(ctrlLevel)")
-                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Theme.green)
-                    }
-                    if dirty {
-                        Text(x15Table
-                             ? "表里是旧曲线 —— 有未应用的编辑，点「应用曲线」重新写入 EC"
-                             : "曲线运行中（旧配置）—— 有未应用的编辑，点「应用曲线」后生效")
-                            .font(.system(size: 10)).foregroundStyle(Theme.amber)
-                    }
+    private var dirtyPill: some View {
+        Text(dirty ? "有未应用修改" : "已同步")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(dirty ? Theme.amber : Theme.dim2)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule().fill(dirty ? Theme.amber.opacity(0.12) : Color.primary.opacity(0.04))
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    dirty ? Theme.amber.opacity(0.30) : Theme.line.opacity(0.6),
+                    lineWidth: 0.7)
+            )
+            .lineLimit(1)
+    }
+
+    private var charts: some View {
+        Group {
+            if isX15 {
+                HStack(alignment: .top, spacing: 10) {
+                    FanCurveChartCard(
+                        title: "CPU 风扇",
+                        detail: "EC 0F00",
+                        color: FanCurvePalette.cpu,
+                        currentTemp: ctrlCPUTemp,
+                        values: cpuBinding,
+                        chartHeight: 196,
+                        onCommit: persistDraftLocal)
+                    FanCurveChartCard(
+                        title: "GPU 风扇",
+                        detail: "EC 0F30",
+                        color: FanCurvePalette.gpu,
+                        currentTemp: ctrlGPUTemp,
+                        values: gpuBinding,
+                        chartHeight: 196,
+                        following: !draft.isIndependent,
+                        onCommit: persistDraftLocal)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("曲线未激活（编辑后点「应用曲线」启动）")
-                        .font(.system(size: 11)).foregroundStyle(Theme.dim2)
-                    if dirty {
-                        Text("有未应用的编辑").font(.system(size: 10)).foregroundStyle(Theme.amber)
-                    }
-                }
+                FanCurveChartCard(
+                    title: "系统风扇",
+                    detail: "",
+                    color: FanCurvePalette.cpu,
+                    currentTemp: ctrlTemp,
+                    values: cpuBinding,
+                    chartHeight: 220,
+                    onCommit: persistDraftLocal)
             }
-            Spacer()
-            Button { addPoint() } label: { Image(systemName: "plus.circle") }
-                .controlSize(.small)
-                .help("在最大间隔处插入一个点")
         }
     }
 
-    /// 草稿操作栏：还原 / 应用（v2.5.3.1 确定按钮）
-    private var applyBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Button("还原") {
-                    draft = ctrlConfig
-                    dirty = false
-                    note = nil
+    private var statusLine: some View {
+        Group {
+            if let note {
+                Text(note)
+                    .foregroundStyle(note.hasPrefix("应用失败") ? Theme.red : Theme.green)
+                    .lineLimit(1)
+            } else if ctrlActive {
+                if x15Table {
+                    Text("EC 硬件双表运行中 · CPU \(ctrlCPUTemp)°C / GPU \(ctrlGPUTemp)°C 各自闭环")
+                        .foregroundStyle(Theme.green)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                } else {
+                    Text("实时：温度 \(ctrlTemp)°C → 档位 L\(ctrlLevel)")
+                        .foregroundStyle(Theme.green)
+                        .lineLimit(1)
                 }
-                .disabled(!dirty)
-                Spacer()
-                if let note {
-                    Text(note)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(note.hasPrefix("应用失败") ? Theme.red : Theme.green)
-                }
-                Button {
-                    Task { await applyDraft() }
-                } label: {
-                    Text(dirty ? "应用曲线" : "已同步")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(SkyMSLookPrimaryButtonStyle())
-                .tint(Theme.blue)
-                .disabled(!dirty)
+            } else {
+                Text("曲线未激活（编辑后点「应用曲线」启动）")
+                    .foregroundStyle(Theme.dim2)
+                    .lineLimit(1)
             }
-            Text("编辑只改本地草稿（自动保存防丢）；点「应用曲线」才写入 EC 并激活曲线模式。低于首点温度保持最低档，高于末点保持最高档；≥\(draft.failsafeTemp)°C 强制全速。")
-                .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                .cardNote()
         }
+        .font(.system(size: 10, weight: .medium).monospacedDigit())
+    }
+
+    private var footHint: String {
+        isX15
+            ? "15 个固定节点（30–100°C，每 5°C 一格）· 仅可纵向拖动转速 0–100%"
+            : "15 个固定节点（30–100°C，每 5°C 一格）· 输出换算为 EC 0–7 档"
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            statusLine
+            Spacer(minLength: 8)
+            Text(footHint)
+                .font(.system(size: 9.5))
+                .foregroundStyle(Theme.dim2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 2)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if isX15 {
-                HStack(spacing: 7) {
-                    Image(systemName: "cpu").font(.system(size: 11))
-                    Text("X15 硬件表：把这条曲线同时写入 CPU / GPU 两张 EC 表，各自按温度闭环（槽 1…15 均匀展开，最高 100% PWM）。")
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.dim2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                sourceRow
-            }
-            FanCurveGraph(points: pointsBinding)
-            statusRow
-            ForEach(draft.points) { pt in
-                pointRow(pt)
-            }
-            applyBar
+        VStack(alignment: .leading, spacing: 8) {
+            toolbar
+            charts
+            footer
         }
-        // 页面出现时同步运行配置；有未应用编辑时不覆盖（防丢）
-        .onAppear {
-            if !dirty {
-                draft = ctrlConfig
-                note = nil
-            }
-        }
+        .onAppear { syncFromBackendIfClean() }
     }
 }

@@ -62,6 +62,46 @@ install_signed_dylib() {
   return 0
 }
 
+# 按当前已安装 Sky CC.app 的 CDHash 重写「仅系统音频录制」TCC 授权。
+# ad-hoc 签名每次构建/安装 CDHash 都会变化；不重写的话，旧授权对不上当前二进制，
+# 音频增强开启后 tap 回调全 0 且原声被静音，表现为「打开没声音」。
+grant_audio_capture_tcc() {
+  local app="$1"
+  local bundle="com.skycc.console"
+  local db="$USER_HOME/Library/Application Support/com.apple.TCC/TCC.db"
+  if [[ -z "${CONSOLE_USER:-}" || "$CONSOLE_USER" == "root" || ! -f "$db" ]]; then
+    echo "    跳过音频录制授权：未找到控制台用户 TCC 数据库"
+    return 0
+  fi
+  local cdhash=""
+  cdhash="$(/usr/bin/codesign -d -vvv "$app" 2>&1 | /usr/bin/awk -F= '/^CDHash=/{print $2; exit}')"
+  if [[ -z "$cdhash" ]]; then
+    echo "    跳过音频录制授权：无法读取 Sky CC CDHash"
+    return 0
+  fi
+  local csreq="/tmp/skycc_audio_capture_tcc.$$.csreq"
+  if ! /usr/bin/printf 'cdhash H"%s"' "$cdhash" | /usr/bin/csreq -r- -b "$csreq"; then
+    /bin/rm -f "$csreq"
+    echo "    跳过音频录制授权：生成 csreq 失败"
+    return 0
+  fi
+  local hex=""
+  hex="$(/usr/bin/xxd -p -c 1000000 "$csreq")"
+  /bin/rm -f "$csreq"
+  if [[ -z "$hex" ]]; then
+    echo "    跳过音频录制授权：csreq 为空"
+    return 0
+  fi
+  local sql="PRAGMA busy_timeout=3000; INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified, last_reminded) VALUES ('kTCCServiceAudioCapture','$bundle',0,2,2,1,X'$hex',NULL,0,'UNUSED',0,strftime('%s','now'),strftime('%s','now'));"
+  if /usr/bin/sqlite3 "$db" "$sql"; then
+    /usr/sbin/chown "${CONSOLE_USER}:staff" "$db" 2>/dev/null || true
+    /bin/chmod 644 "$db" 2>/dev/null || true
+    echo "    已重新授权「仅系统音频录制」（CDHash ${cdhash[1,8]}…）"
+  else
+    echo "    ! 写入音频录制授权失败（不影响安装，可稍后重新授权）"
+  fi
+}
+
 # ---------------------------------------------------------------- 1 停旧进程
 step 1 "停止旧版进程"
 /usr/bin/pkill -f "Sky CC.app/Contents/MacOS/Sky CC" 2>/dev/null || true
@@ -129,6 +169,7 @@ step 3 "安装主程序到 /Applications"
   || /usr/sbin/chown -R "$CONSOLE_USER" "$DST_APP" 2>/dev/null || true
 /bin/chmod -R a+rX,go-w "$DST_APP"
 echo "    已安装：$DST_APP"
+grant_audio_capture_tcc "$DST_APP"
 
 # -------------------------------------------------------- 4 GPU 路由库
 step 4 "配置 GPU 路由库"

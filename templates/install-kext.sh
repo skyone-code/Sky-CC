@@ -7,7 +7,7 @@
 # 以 root 身份运行（用户机器上会弹出系统密码框；沙箱/已提权环境直接通过）
 #
 # 特性：
-#   - 幂等：kext 已加载且标识正确 → 直接退出；重复运行安全
+#   - 幂等：kext 已加载且与包内二进制 / Info.plist 一致 → 直接退出；升级替换安全
 #   - 日志：/tmp/skycc-kext-install.log（同时保留 stdout，供 app 读取失败原因）
 #   - 非 root 调用时内部自动套 sudo（例如有人手动 bash 它）
 #
@@ -76,6 +76,22 @@ fi
 
 kext_running() { ioreg -r -c "$SERVICE_CLASS" 2>/dev/null | grep -q "$SERVICE_CLASS"; }
 
+# 磁盘上的 kext 是否和包内这份完全一致（二进制 + Info.plist）。
+# 只比 CFBundleIdentifier 会漏掉旧版本（同 ID 不会触发替换），X15 这类
+# 需要新 kext 才能识别 INOU 的升级就会被跳过。
+kext_payload_same() {
+  [[ -f "$KEXT_DST/Contents/MacOS/SkyCCEC" && -f "$KEXT_DST/Contents/Info.plist" ]] || return 1
+  cmp -s "$KEXT_SRC/Contents/MacOS/SkyCCEC" "$KEXT_DST/Contents/MacOS/SkyCCEC" || return 1
+  cmp -s "$KEXT_SRC/Contents/Info.plist" "$KEXT_DST/Contents/Info.plist" || return 1
+  return 0
+}
+
+# 内核里跑着的实例是否已经是带 SkyCCTransport 的新版 kext（旧版只有
+# PNP0C14/WMI，没有这个属性；磁盘已替换但还没重启时也会是 false）。
+kext_kernel_current() {
+  ioreg -r -c "$SERVICE_CLASS" -l 2>/dev/null | grep -q '"SkyCCTransport"'
+}
+
 SUDO=""
 [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
 
@@ -98,23 +114,32 @@ fix_user_support_owner() {
   fi
 }
 
-# 已加载且磁盘上那份标识正确 → 剩下的只做属主修正（幂等）
+# 已加载且磁盘上这份与包内完全一致 → 剩下的只做属主修正（幂等）
 CURRENT_ID=""
 if [[ -d "$KEXT_DST" ]]; then
   CURRENT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
                   "$KEXT_DST/Contents/Info.plist" 2>/dev/null || true)"
 fi
-if kext_running && [[ "$CURRENT_ID" == "$KEXT_ID" ]]; then
+if kext_running && [[ "$CURRENT_ID" == "$KEXT_ID" ]] && kext_payload_same && kext_kernel_current; then
   fix_user_support_owner
-  echo "✓ $SERVICE_CLASS 已在内核运行（$KEXT_ID），无需重装"
+  echo "✓ $SERVICE_CLASS 已在内核运行且与包内版本一致（$KEXT_ID），无需重装"
   exit 0
 fi
 
-# 标识不对（旧版内容或残留）→ 先卸下，避免同名 bundle 被两个驱动争用
+# 旧版内容 / 标识不对 → 先卸下，避免同名 bundle 被两个驱动争用；
+# 若旧实例卸不掉，新 kext 要等重启后才能替换内核里的版本。
+OLD_STILL_RUNNING=false
 if kext_running; then
-  echo "→ 0/5 内核里跑着的版本与预期不符（磁盘上是 ${CURRENT_ID:-空}），先卸下"
+  if [[ "$CURRENT_ID" == "$KEXT_ID" ]] && kext_payload_same; then
+    echo "→ 0/5 内核里运行的是旧版 kext（磁盘已是包内版本但尚未生效），先尝试卸下"
+  elif [[ "$CURRENT_ID" == "$KEXT_ID" ]]; then
+    echo "→ 0/5 内核里运行的是旧版 kext（与包内二进制 / Info.plist 不一致），先卸下"
+  else
+    echo "→ 0/5 内核里跑着的版本与预期不符（磁盘上是 ${CURRENT_ID:-空}），先卸下"
+  fi
   $SUDO kmutil unload -p "$KEXT_DST" >/dev/null 2>&1 || true
   sleep 1
+  kext_running && OLD_STILL_RUNNING=true
 fi
 
 # SIP 提示（只提示，不阻断；本机此前检查为 disabled）
@@ -212,6 +237,12 @@ $SUDO launchctl bootstrap system "$DAEMON_PLIST" 2>/dev/null || true
 
 echo "→ 验证"
 sleep 1
+# 旧实例没卸掉时，kext_running 仍为真，但内核跑的还是旧版本，不能报「安装完成」。
+if [[ "$OLD_STILL_RUNNING" == "true" ]]; then
+  echo "✓ 新 kext 已写入 $KEXT_DST 并并入内核集合；当前内核仍运行旧实例，**重启后生效**"
+  echo "   重启后验证：ioreg -r -c $SERVICE_CLASS | grep $SERVICE_CLASS"
+  exit 0
+fi
 if kext_running; then
   echo "✓ $SERVICE_CLASS 已在内核运行，安装完成"
   exit 0

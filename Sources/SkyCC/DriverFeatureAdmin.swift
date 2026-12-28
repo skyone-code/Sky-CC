@@ -138,7 +138,7 @@ enum DriverFeatureAdmin {
 
     static func setProfilesEnabled(on: Bool) -> RunResult {
         let line = "NVMTL_APP_PROFILE=\(on ? "1" : "0")"
-        return runProfileConf(mode: "setglobal", target: "", addLine: line)
+        return runProfileConfBatch(removeTargets: ["NVMTL_APP_PROFILE"], addLines: [line])
     }
 
     static func setGlobal3D(key: String, value: String) -> RunResult {
@@ -146,43 +146,63 @@ enum DriverFeatureAdmin {
             return RunResult(ok: false, timedOut: false, output: "STOP: \(reason)")
         }
         if value == "app" {
-            return runProfileConf(mode: "remove", target: key, addLine: "")
+            return runProfileConfBatch(removeTargets: [key], addLines: [])
         }
-        return runProfileConf(mode: "set", target: key, addLine: "\(key)=\(value)")
+        return runProfileConfBatch(removeTargets: [], addLines: ["\(key)=\(value)"])
     }
 
     static func setUserProfile(kind: String, selector: String, knob: String, value: String) -> RunResult {
-        let selector = selector.trimmingCharacters(in: .whitespacesAndNewlines)
-        let knob = knob.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let reason = NativeDriverFeatures.validateUserProfile(kind: kind, selector: selector, knob: knob, value: value) {
-            return RunResult(ok: false, timedOut: false, output: "STOP: \(reason)")
-        }
-        guard let key = NativeDriverFeatures.profileLineKey(kind: kind, selector: selector, knob: knob) else {
-            return RunResult(ok: false, timedOut: false, output: "STOP: 配置项校验失败")
-        }
-        return runProfileConf(mode: "set", target: key, addLine: "\(key)=\(value)")
+        saveUserProfile(kind: kind, selector: selector,
+                        setValues: [(knob: knob, value: value)], removeKnobs: [])
     }
 
     static func removeUserProfile(kind: String, selector: String, knob: String) -> RunResult {
-        guard let key = NativeDriverFeatures.profileLineKey(kind: kind, selector: selector, knob: knob) else {
-            return RunResult(ok: false, timedOut: false, output: "STOP: 配置项校验失败")
-        }
-        return runProfileConf(mode: "remove", target: key, addLine: "")
+        saveUserProfile(kind: kind, selector: selector, setValues: [], removeKnobs: [knob])
     }
 
-    private static func runProfileConf(mode: String, target: String, addLine: String) -> RunResult {
+    /// 一次授权写入某个应用的全部按应用配置：setValues 覆盖/新增，removeKnobs 清掉已知覆盖项；
+    /// 不在两者中的其它开关保持原样。
+    static func saveUserProfile(kind: String,
+                                selector rawSelector: String,
+                                setValues: [(knob: String, value: String)],
+                                removeKnobs: [String]) -> RunResult {
+        let selector = rawSelector.trimmingCharacters(in: .whitespacesAndNewlines)
+        var addLines: [String] = []
+        var removeTargets: [String] = []
+        for item in setValues {
+            let knob = item.knob.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let reason = NativeDriverFeatures.validateUserProfile(kind: kind, selector: selector, knob: knob, value: value) {
+                return RunResult(ok: false, timedOut: false, output: "STOP: \(reason)")
+            }
+            guard let key = NativeDriverFeatures.profileLineKey(kind: kind, selector: selector, knob: knob) else {
+                return RunResult(ok: false, timedOut: false, output: "STOP: 配置项校验失败")
+            }
+            addLines.append("\(key)=\(value)")
+        }
+        for rawKnob in removeKnobs {
+            let knob = rawKnob.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let key = NativeDriverFeatures.profileLineKey(kind: kind, selector: selector, knob: knob) else {
+                return RunResult(ok: false, timedOut: false, output: "STOP: 配置项校验失败")
+            }
+            removeTargets.append(key)
+        }
+        return runProfileConfBatch(removeTargets: removeTargets, addLines: addLines)
+    }
+
+    private static func runProfileConfBatch(removeTargets: [String], addLines: [String]) -> RunResult {
         let start = NativeDriverFeatures.profileBlockStart
         let end = NativeDriverFeatures.profileBlockEnd
+        let targets = removeTargets.filter { !$0.contains("|") && !$0.contains("\n") }.joined(separator: "|")
+        let additions = addLines.filter { !$0.contains("|") && !$0.contains("\n") }.joined(separator: "|")
         let script = #"""
         #!/bin/bash
         set -u
         CONF=/Library/GPUBundles/nvmtl/nvrm610.conf
         START=\#(shQuote(start))
         END=\#(shQuote(end))
-        MODE=\#(shQuote(mode))
-        TARGET=\#(shQuote(target))
-        ADDLINE=\#(shQuote(addLine))
+        TARGETS=\#(shQuote(targets))
+        ADDLINES=\#(shQuote(additions))
 
         stop() { echo "STOP: $*" >&2; exit 2; }
         [ -f "$CONF" ] || stop "找不到 $CONF（NVMTL 配置不存在）"
@@ -191,9 +211,30 @@ enum DriverFeatureAdmin {
         trap '/bin/rm -f "$TMP"' EXIT
 
         cp "$CONF" "$CONF.skycc.bak" 2>/dev/null || stop "备份 nvrm610.conf 失败"
-        /usr/bin/awk -v s="$START" -v e="$END" -v mode="$MODE" -v target="$TARGET" -v addline="$ADDLINE" '
+        /usr/bin/awk -v s="$START" -v e="$END" -v targets="$TARGETS" -v addlines="$ADDLINES" '
           function trim(x) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); return x }
-          BEGIN { mine = 0; m = 0; n = 0 }
+          function splitPipe(s, arr,    rest, idx, c) {
+            c = 0
+            rest = s
+            while (rest != "") {
+              idx = index(rest, "|")
+              if (idx == 0) { arr[++c] = rest; break }
+              arr[++c] = substr(rest, 1, idx - 1)
+              rest = substr(rest, idx + 1)
+            }
+            return c
+          }
+          BEGIN {
+            mine = 0; m = 0; n = 0; nt = 0; na = 0
+            if (targets != "") nt = splitPipe(targets, tarr)
+            for (i = 1; i <= nt; i++) skipKey[tarr[i]] = 1
+            if (addlines != "") na = splitPipe(addlines, aarr)
+            for (i = 1; i <= na; i++) {
+              k = aarr[i]
+              sub(/=.*/, "", k)
+              skipKey[trim(k)] = 1
+            }
+          }
           {
             t = trim($0)
             if (t == s) { mine = 1; next }
@@ -209,11 +250,10 @@ enum DriverFeatureAdmin {
               k = l
               sub(/=.*/, "", k)
               k = trim(k)
-              if (mode == "setglobal" && k == "NVMTL_APP_PROFILE") continue
-              if ((mode == "set" || mode == "remove") && k == target) continue
+              if (k in skipKey) continue
               print l
             }
-            if (addline != "") print addline
+            for (i = 1; i <= na; i++) if (aarr[i] != "") print aarr[i]
             print e
           }
         ' "$CONF" > "$TMP" || { /bin/rm -f "$TMP"; stop "生成新配置失败"; }
@@ -221,10 +261,17 @@ enum DriverFeatureAdmin {
         if ! /usr/bin/install -o root -g wheel -m 644 "$TMP" "$CONF"; then
             stop "无法写入 $CONF"
         fi
-        if [ "$MODE" != "remove" ] && ! /usr/bin/grep -qxF "$ADDLINE" "$CONF"; then
-            stop "写入后校验失败"
+        if [ -n "$ADDLINES" ]; then
+            OLDIFS=$IFS
+            IFS='|'
+            set -f
+            for line in $ADDLINES; do
+                [ -z "$line" ] && continue
+                /usr/bin/grep -qxF "$line" "$CONF" || { IFS=$OLDIFS; set +f; stop "写入后校验失败"; }
+            done
+            IFS=$OLDIFS
+            set +f
         fi
-        echo "MODE=$MODE"
         echo "OK=1"
         """#
         return runAdmin(script, deadline: 60)

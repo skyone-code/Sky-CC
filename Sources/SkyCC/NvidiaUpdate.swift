@@ -145,12 +145,28 @@ enum NvidiaUpdate {
     /// 没拿到 release 资产地址时拼接直链的旧名兜底（新包名以 API 返回的资产地址为准）。
     static func legacyAssetName(tag: String) -> String { "LAPQC71-NVIDIA-Drive-\(tag).zip" }
     static func downloadURL(tag: String) -> String {
-        // 检查更新时 API 给过精确资产地址就优先用（哪个源通的就用哪个）
-        if let r = cachedRelease, r.tag == tag, let u = r.assetURL, !u.isEmpty { return u }
-        if lastSource == .gitee {
-            return "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(tag)/\(legacyAssetName(tag: tag))"
+        downloadCandidates(tag: tag).first
+            ?? "https://github.com/\(repo)/releases/download/v\(tag)/\(legacyAssetName(tag: tag))"
+    }
+    /// 固定顺序：GitHub 直连 → GitHub 代理 → Gitee 兜底
+    static func downloadCandidates(tag: String) -> [String] {
+        let githubFallback = "https://github.com/\(repo)/releases/download/v\(tag)/\(legacyAssetName(tag: tag))"
+        let gitee = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(tag)/\(legacyAssetName(tag: tag))"
+        let giteeV = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/v\(tag)/\(legacyAssetName(tag: tag))"
+        let cachedAsset: String? = {
+            guard let r = cachedRelease, r.tag == tag, let u = r.assetURL, !u.isEmpty else { return nil }
+            return u
+        }()
+        var urls: [String] = []
+        if let u = cachedAsset, URL(string: u)?.host?.lowercased().contains("github") == true {
+            urls += GitHubProxy.candidates(for: u).map(\.url)
+        } else {
+            urls += GitHubProxy.candidates(for: githubFallback).map(\.url)
         }
-        return "https://github.com/\(repo)/releases/download/v\(tag)/\(legacyAssetName(tag: tag))"
+        urls += [gitee, giteeV]
+        if let u = cachedAsset, !urls.contains(u) { urls.append(u) }
+        var seen = Set<String>()
+        return urls.filter { seen.insert($0).inserted }
     }
 
     // MARK: - 本地已安装版本
@@ -1052,35 +1068,39 @@ struct DriverInstaller {
                 emit(.failed("无法创建临时目录")); return
             }
 
-            // 1) 下载离线包（走系统代理，Clash 等无需额外配置）
-            guard let url = URL(string: NvidiaUpdate.downloadURL(tag: tag)) else {
-                emit(.failed("无法构造下载地址")); return
-            }
+            // 1) 下载离线包：GitHub 直连 → GitHub 代理 → Gitee 兜底
             let archive = work.appendingPathComponent("offline.zip")
-            let group = DispatchGroup()
-            var moveError: String?
-            group.enter()
-            let task = URLSession.shared.downloadTask(with: url) { tmpURL, response, err in
-                defer { group.leave() }
-                if let err {
-                    moveError = err.localizedDescription
-                    return
+            var lastDownloadError: String?
+            var downloaded = false
+            for urlString in NvidiaUpdate.downloadCandidates(tag: tag) {
+                guard let url = URL(string: urlString) else { continue }
+                let group = DispatchGroup()
+                var moveError: String?
+                group.enter()
+                let task = URLSession.shared.downloadTask(with: url) { tmpURL, response, err in
+                    defer { group.leave() }
+                    if let err {
+                        moveError = err.localizedDescription
+                        return
+                    }
+                    if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
+                        moveError = "下载失败（HTTP \(code)），检查网络或代理，或确认 release 里已上传离线包"
+                        return
+                    }
+                    guard let tmpURL else { moveError = "下载未返回文件"; return }
+                    do { try fm.moveItem(at: tmpURL, to: archive) }
+                    catch { moveError = error.localizedDescription }
                 }
-                if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
-                    moveError = "下载失败（HTTP \(code)），检查网络或代理，或确认 release 里已上传离线包"
-                    return
+                let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
+                    emit(.downloading(progress: obj.fractionCompleted))
                 }
-                guard let tmpURL else { moveError = "下载未返回文件"; return }
-                do { try fm.moveItem(at: tmpURL, to: archive) }
-                catch { moveError = error.localizedDescription }
+                task.resume()
+                group.wait()
+                obs.invalidate()
+                if moveError == nil { downloaded = true; break }
+                lastDownloadError = moveError
             }
-            let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
-                emit(.downloading(progress: obj.fractionCompleted))
-            }
-            task.resume()
-            group.wait()
-            _ = obs
-            if let moveError { emit(.failed(moveError)); return }
+            if !downloaded { emit(.failed(lastDownloadError ?? "下载失败：GitHub 直连、代理和 Gitee 均不可用")); return }
 
             // 2) 解压
             emit(.extracting)

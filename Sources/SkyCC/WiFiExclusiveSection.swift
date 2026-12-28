@@ -43,7 +43,7 @@ struct DeviceSwitchRow: View {
     @State private var winLock = false
 
     private var kextOK: Bool { backend.kextLoaded }
-    private var isX15: Bool { FanControl.ecTransport() == .inou }
+    private var isX15: Bool { PlatformSupport.isX15 }
 
     init(awdlLiveOff: Binding<Bool>) {
         _awdlLiveOff = awdlLiveOff
@@ -54,6 +54,7 @@ struct DeviceSwitchRow: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
             tile(title: "关闭 AWDL",
                  icon: awdlLiveOff ? "wifi.slash" : "wifi",
@@ -82,7 +83,7 @@ struct DeviceSwitchRow: View {
                  icon: "keyboard.fill",
                  tint: Theme.purple,
                  isOn: fnLock,
-                 disabled: !kextOK) { v in
+                 disabled: !kextOK || PlatformSupport.isUnsupported) { v in
                 fnLock = v
                 Task { await applyFnLock(v) }
             }
@@ -100,7 +101,7 @@ struct DeviceSwitchRow: View {
                      icon: "power",
                      tint: Theme.green,
                      isOn: acAutoBoot,
-                     disabled: !kextOK) { v in
+                     disabled: !kextOK || PlatformSupport.isUnsupported) { v in
                     acAutoBoot = v
                     Task { await applyAcAutoBoot(v) }
                 }
@@ -110,10 +111,21 @@ struct DeviceSwitchRow: View {
                  icon: "lock.fill",
                  tint: Theme.amber,
                  isOn: winLock,
-                 disabled: !kextOK) { v in
+                 disabled: !kextOK || PlatformSupport.isUnsupported) { v in
                 winLock = v
                 Task { await applySystem("win_lock", v, "Win 键锁定") }
             }
+        }
+        if PlatformSupport.isUnsupported {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.amber)
+                Text("Fn 锁 / 电源开关 / Win 键锁定暂未适配")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.dim)
+            }
+        }
         }
         .onAppear { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .audioEnhanceFailed)) { note in
@@ -131,7 +143,7 @@ struct DeviceSwitchRow: View {
         // kext 未加载时不再发无效请求。
         .task {
             while !Task.isCancelled {
-                if NSApp.isActive && backend.kextLoaded { probeFnLock() }
+                if NSApp.isActive && backend.kextLoaded && PlatformSupport.isSupported { probeFnLock() }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
@@ -351,7 +363,8 @@ struct DeviceSwitchRow: View {
 #if SKYCC_UI_PREVIEW
         if UIPreview.isActive { return }
 #endif
-        guard Date().timeIntervalSince(lastFnWrite) > 1.6 else { return }
+        guard PlatformSupport.isSupported,
+              Date().timeIntervalSince(lastFnWrite) > 1.6 else { return }
         Task {
             guard let r = try? await backend.getJSON("/api/fnlock") as? [String: Any],
                   r["available"] as? Bool != false,

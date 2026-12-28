@@ -6,7 +6,7 @@
 //   · 实时显示：HDR10 / 10-bit / VRR / 整数缩放 / 输出位深 / 色彩格式 / 范围 / 饱和度
 //   · 功耗：TGP 动态功耗实时开关 + 管理器状态
 //   · 启动配置：OpenCore boot-args（混合输出、显示默认值、TGP、NVPCF、GPS、NMIntelFB）
-//   · 3D 配置档：内置按应用配置档 + /Library/GPUBundles/nvmtl/nvrm610.conf 用户区
+//   · 3D 配置档：/Library/GPUBundles/nvmtl/nvrm610.conf 用户区（按应用配置）
 //   · 3.4.8 新功能：全局 3D 覆盖、HEVC 4:4:4 开关、硬件光追 / Vulkan 只读状态
 //
 //  实时 sysctl、OpenCore config.plist 和 /usr/local/etc/nvencvt.conf 都要 root，
@@ -15,6 +15,7 @@
 
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct DriverFeaturesView: View {
     @EnvironmentObject private var backend: BackendService
@@ -82,12 +83,14 @@ struct DriverFeaturesView: View {
     @State private var profilesConfExists = false
     @State private var profilesConfReadable = false
     @State private var profilesEnabled = true
-    @State private var builtinProfiles: [DriverBuiltinProfile] = []
     @State private var userProfiles: [DriverUserProfile] = []
-    @State private var newProfileKind = "bundle"
-    @State private var newProfileSelector = ""
-    @State private var newProfileKnob = ""
-    @State private var newProfileValue = ""
+    // 按应用配置：选应用后一次展示全部选项，只写真实驱动开关；不暴露 Bundle ID / 开关名手填
+    @State private var selectedProfileAppURL: URL?
+    @State private var selectedProfileAppName = ""
+    @State private var selectedProfileAppIcon: NSImage?
+    @State private var selectedProfileKind = "bundle"
+    @State private var selectedProfileSelector = ""
+    @State private var profileDraft: [String: String] = [:]
 
     // 页签与折叠状态
     @State private var activeTab: DriverSettingsTab = .live
@@ -553,12 +556,12 @@ struct DriverFeaturesView: View {
 
         private var bootHybridCard: some View {
             Card(title: "混合输出与多屏", icon: "rectangle.on.rectangle", tint: Theme.purple,
-                 badge: { DriverCardHelp(text: "混合输出：由 NVIDIA 渲染并把画面交给内屏显示，模式越靠右越接近 GPU 直接拷贝。\n\n多屏拼接：把多台 NVIDIA 输出显示器拼成一个超宽桌面，序号按显示输出排列。") },
+                 badge: { DriverCardHelp(text: "混合输出：开启「准独显直连」后由 NVIDIA 渲染并直接送到内屏显示缓冲，体验接近独显直连（底层走拷贝引擎）。\n\n多屏拼接：把多台 NVIDIA 输出显示器拼成一个超宽桌面，序号按显示输出排列。") },
                  trailing: { Chip(text: "重启后生效", color: Theme.amber) }) {
                 VStack(alignment: .leading, spacing: 8) {
                     LazyVGrid(columns: twoColumns, spacing: 8) {
                         DriverControlCard(title: "混合输出",
-                                          options: [(0, "关闭"), (1, "复制"), (2, "导入"), (3, "自有缓冲"), (4, "拷贝引擎")],
+                                          options: [(0, "关闭"), (4, "准独显直连")],
                                           selection: $hybridLevel,
                                           disabled: busy) { v in
                             applyBootKV(key: "nmhybrid",
@@ -626,106 +629,437 @@ struct DriverFeaturesView: View {
 
         // MARK: - 高级与排障：3D 配置档
 
-        private func profileTextField(_ placeholder: String, text: Binding<String>, width: CGFloat? = nil) -> some View {
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(Theme.txt)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .frame(minWidth: 0, maxWidth: width ?? .infinity)
-                .frame(width: width)
+        // 按应用配置项（与驱动实际支持的开关和取值一致）
+        private struct DriverProfileOption: Identifiable {
+            enum Kind {
+                /// (写入值, 显示文案)；写入值为空表示不覆盖、沿用全局
+                case choice([(String, String)])
+                case number(unit: String, placeholder: String)
+            }
+            let title: String
+            let knob: String
+            let kind: Kind
+            var id: String { knob }
+        }
+
+        private struct DriverProfileOptionGroup: Identifiable {
+            let id: String
+            let title: String
+            let hint: String
+            let options: [DriverProfileOption]
+        }
+
+        private static let profileOptionGroups: [DriverProfileOptionGroup] = [
+            DriverProfileOptionGroup(id: "graphics", title: "3D 图形", hint: "「按应用」表示不覆盖此项", options: [
+                DriverProfileOption(title: "垂直同步", knob: "NVMTL_VSYNC",
+                                    kind: .choice([("", "按应用"), ("on", "开启"), ("off", "关闭")])),
+                DriverProfileOption(title: "各向异性过滤", knob: "NVMTL_ANISOTROPY",
+                                    kind: .choice([("", "按应用"), ("off", "关闭"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")])),
+                DriverProfileOption(title: "纹理过滤质量", knob: "NVMTL_TEXTURE_FILTER",
+                                    kind: .choice([("", "按应用"), ("nearest", "最近邻"), ("bilinear", "双线性"), ("trilinear", "三线性")])),
+                DriverProfileOption(title: "抗锯齿", knob: "NVMTL_AA",
+                                    kind: .choice([("", "按应用"), ("off", "关闭 MSAA")])),
+            ]),
+            DriverProfileOptionGroup(id: "performance", title: "性能与显存", hint: "留空沿用全局设置", options: [
+                DriverProfileOption(title: "帧率上限", knob: "NVMTL_FPS_LIMIT",
+                                    kind: .number(unit: "帧/秒", placeholder: "跟随全局")),
+                DriverProfileOption(title: "显存放置", knob: "NVK_LOCAL_MAP_SYSMEM",
+                                    kind: .choice([("", "跟随全局"), ("1", "留在系统内存"), ("0", "放到显存")])),
+                DriverProfileOption(title: "低延迟模式", knob: "NVMTL_GSUB_INFLIGHT",
+                                    kind: .number(unit: "帧", placeholder: "跟随全局（16）")),
+                DriverProfileOption(title: "着色器缓存上限", knob: "NVMTL_SPVCACHE_MAX_MB",
+                                    kind: .number(unit: "MB", placeholder: "跟随全局（2048）")),
+                DriverProfileOption(title: "指定显卡", knob: "NVMTL_CARD",
+                                    kind: .number(unit: "号", placeholder: "跟随全局（0）")),
+            ]),
+            DriverProfileOptionGroup(id: "tuning", title: "驱动调优", hint: "留空沿用全局设置", options: [
+                DriverProfileOption(title: "MetalFX 原生档", knob: "NVMTL_METALFX_NATIVE_PROFILE",
+                                    kind: .choice([("", "跟随全局"), ("1", "开启"), ("0", "关闭")])),
+                DriverProfileOption(title: "私有缓冲池", knob: "NVMTL_PRIVATE_POOL",
+                                    kind: .choice([("", "跟随全局"), ("1", "开启"), ("0", "关闭")])),
+                DriverProfileOption(title: "图像池", knob: "NVMTL_IMAGE_POOL",
+                                    kind: .choice([("", "跟随全局"), ("1", "开启"), ("0", "关闭")])),
+                DriverProfileOption(title: "预翻译着色器", knob: "NVMTL_PRETRANSLATE",
+                                    kind: .choice([("", "跟随全局"), ("1", "开启"), ("0", "关闭")])),
+            ]),
+        ]
+
+        private static let allProfileOptions: [DriverProfileOption] = profileOptionGroups.flatMap(\.options)
+        private static let knownProfileKnobs: Set<String> = Set(allProfileOptions.map(\.knob))
+
+        private var profileAppGroups: [DriverProfileAppGroup] {
+            var order: [String] = []
+            var map: [String: [DriverUserProfile]] = [:]
+            for profile in userProfiles {
+                let id = "\(profile.kind)|\(profile.selector)"
+                if map[id] == nil {
+                    order.append(id)
+                    map[id] = []
+                }
+                map[id]?.append(profile)
+            }
+            return order.compactMap { id in
+                guard let list = map[id], let first = list.first else { return nil }
+                return DriverProfileAppGroup(id: id, kind: first.kind,
+                                             selector: first.selector, profiles: list)
+            }
+        }
+
+        private var profileDraftErrors: [String: String] {
+            var errors: [String: String] = [:]
+            for option in Self.allProfileOptions {
+                let raw = (profileDraft[option.knob] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let msg = profileOptionError(option, raw: raw) { errors[option.knob] = msg }
+            }
+            return errors
+        }
+
+        private var profileDraftEffectiveCount: Int {
+            Self.allProfileOptions.reduce(into: 0) { count, option in
+                let raw = (profileDraft[option.knob] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !raw.isEmpty && profileOptionError(option, raw: raw) == nil { count += 1 }
+            }
+        }
+
+        private var profileDraftInvalidMessage: String? {
+            for option in Self.allProfileOptions {
+                let raw = (profileDraft[option.knob] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let msg = profileOptionError(option, raw: raw) { return "\(option.title)：\(msg)" }
+            }
+            return nil
+        }
+
+        private var canSaveProfile: Bool {
+            !busy && profilesConfExists && !selectedProfileSelector.isEmpty && profileDraftErrors.isEmpty
+        }
+
+        private func profileOptionError(_ option: DriverProfileOption, raw: String) -> String? {
+            switch option.kind {
+            case .choice(let choices):
+                if raw.isEmpty { return nil }
+                return choices.contains(where: { $0.0 == raw }) ? nil : "不支持的选项"
+            case .number:
+                if raw.isEmpty { return nil }
+                guard let n = Int(raw) else { return "请输入整数" }
+                switch option.knob {
+                case "NVMTL_FPS_LIMIT":
+                    return (n == 0 || (10...1000).contains(n)) ? nil : "0 或 10–1000"
+                case "NVMTL_GSUB_INFLIGHT":
+                    return (1...32).contains(n) ? nil : "1–32"
+                case "NVMTL_SPVCACHE_MAX_MB":
+                    return (n == 0 || (64...1000000).contains(n)) ? nil : "0 或 64–1000000"
+                case "NVMTL_CARD":
+                    return (0...7).contains(n) ? nil : "0–7"
+                default:
+                    return nil
+                }
+            }
+        }
+
+        private func normalizedProfileValue(_ option: DriverProfileOption, raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .number = option.kind, let n = Int(trimmed) { return String(n) }
+            return trimmed
+        }
+
+        private func chooseProfileApp() {
+            let panel = NSOpenPanel()
+            panel.title = "选择应用"
+            panel.message = "选择要单独配置图形选项的应用"
+            panel.prompt = "选择"
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            panel.canChooseFiles = true
+            panel.directoryURL = URL(fileURLWithPath: "/Applications")
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+
+            let infoURL = url.appendingPathComponent("Contents/Info.plist")
+            let info = (NSDictionary(contentsOf: infoURL) as? [String: Any]) ?? [:]
+            let bundleID = (info["CFBundleIdentifier"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let executable = (info["CFBundleExecutable"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackExe = url.deletingPathExtension().lastPathComponent
+            if bundleID.isEmpty && executable.isEmpty && fallbackExe.isEmpty {
+                lastError = "无法读取该应用的信息"
+                showToast("失败：无法读取该应用的信息")
+                return
+            }
+            selectedProfileAppURL = url
+            selectedProfileAppName = (info["CFBundleDisplayName"] as? String)
+                ?? (info["CFBundleName"] as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            selectedProfileAppIcon = NSWorkspace.shared.icon(forFile: url.path)
+            if !bundleID.isEmpty {
+                selectedProfileKind = "bundle"
+                selectedProfileSelector = bundleID
+            } else {
+                selectedProfileKind = "exe"
+                selectedProfileSelector = executable.isEmpty ? fallbackExe : executable
+            }
+            // 换了一个应用，之前填写的覆盖项全部清空
+            profileDraft = [:]
+        }
+
+        private func openProfileGroup(_ group: DriverProfileAppGroup) {
+            selectedProfileKind = group.kind
+            selectedProfileSelector = group.selector
+            if group.kind == "bundle",
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: group.selector) {
+                selectedProfileAppURL = url
+                let infoURL = url.appendingPathComponent("Contents/Info.plist")
+                let info = (NSDictionary(contentsOf: infoURL) as? [String: Any]) ?? [:]
+                selectedProfileAppName = (info["CFBundleDisplayName"] as? String)
+                    ?? (info["CFBundleName"] as? String)
+                    ?? url.deletingPathExtension().lastPathComponent
+                selectedProfileAppIcon = NSWorkspace.shared.icon(forFile: url.path)
+            } else {
+                selectedProfileAppURL = nil
+                selectedProfileAppName = group.selector
+                selectedProfileAppIcon = nil
+            }
+            var draft: [String: String] = [:]
+            for option in Self.allProfileOptions { draft[option.knob] = "" }
+            for profile in group.profiles where Self.knownProfileKnobs.contains(profile.knob) {
+                guard let option = Self.allProfileOptions.first(where: { $0.knob == profile.knob }) else { continue }
+                var stored = normalizedProfileValue(option, raw: profile.value)
+                if case .choice(let choices) = option.kind,
+                   !choices.contains(where: { $0.0 == stored }),
+                   ["app", "auto", "default"].contains(stored.lowercased()) {
+                    stored = ""
+                }
+                draft[profile.knob] = stored
+            }
+            profileDraft = draft
+        }
+
+        private func clearProfileSelection() {
+            selectedProfileAppURL = nil
+            selectedProfileAppName = ""
+            selectedProfileAppIcon = nil
+            selectedProfileKind = "bundle"
+            selectedProfileSelector = ""
+            profileDraft = [:]
+        }
+
+        private func resetProfileDraft() {
+            profileDraft = [:]
+        }
+
+        private var profileAppPicker: some View {
+            Button(action: chooseProfileApp) {
+                HStack(spacing: 8) {
+                    if let icon = selectedProfileAppIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 20, height: 20)
+                    } else {
+                        Image(systemName: selectedProfileSelector.isEmpty ? "app.badge.plus" : "app.fill")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.purple)
+                            .frame(width: 20, height: 20)
+                    }
+                    if selectedProfileSelector.isEmpty {
+                        Text("选择应用…")
+                            .foregroundStyle(Theme.dim)
+                    } else {
+                        Text(selectedProfileAppName.isEmpty ? selectedProfileSelector : selectedProfileAppName)
+                            .foregroundStyle(Theme.txt)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text("更换")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.dim2)
+                    }
+                    if selectedProfileSelector.isEmpty { Spacer(minLength: 0) }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
-                .disabled(busy || !profilesConfExists)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(busy || !profilesConfExists)
+        }
+
+        private func profileDraftBinding(_ option: DriverProfileOption) -> Binding<String> {
+            Binding(get: { profileDraft[option.knob] ?? "" },
+                    set: { profileDraft[option.knob] = $0 })
+        }
+
+        private func profileChoiceControl(_ option: DriverProfileOption, choices: [(String, String)]) -> some View {
+            let current = profileDraft[option.knob] ?? ""
+            let label = choices.first(where: { $0.0 == current })?.1
+                ?? (current.isEmpty ? (choices.first?.1 ?? "跟随全局") : current)
+            return Menu {
+                ForEach(choices.indices, id: \.self) { idx in
+                    let choice = choices[idx]
+                    Button {
+                        profileDraft[option.knob] = choice.0
+                    } label: {
+                        if choice.0 == current {
+                            Label(choice.1, systemImage: "checkmark")
+                        } else {
+                            Text(choice.1)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(current.isEmpty ? Theme.dim : Theme.txt)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.dim2)
+                }
+                .padding(.horizontal, 8)
+                .frame(width: 132, height: 28)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+
+        private func profileNumberControl(_ option: DriverProfileOption, unit: String, placeholder: String, invalid: Bool) -> some View {
+            HStack(spacing: 4) {
+                TextField(placeholder, text: profileDraftBinding(option))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.txt)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(1)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 132, height: 28)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(invalid ? Theme.amber.opacity(0.85) : Color.primary.opacity(0.08),
+                              lineWidth: invalid ? 1.2 : 0.8))
+        }
+
+        private func profileOptionRow(_ option: DriverProfileOption, invalid: Bool) -> some View {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.txt)
+                        .lineLimit(1)
+                    Text(option.knob)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(Theme.dim2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                switch option.kind {
+                case .choice(let choices):
+                    profileChoiceControl(option, choices: choices)
+                case .number(let unit, let placeholder):
+                    profileNumberControl(option, unit: unit, placeholder: placeholder, invalid: invalid)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .skyMSInnerPanel(radius: 8)
+            .help(profileDraftErrors[option.knob] ?? option.knob)
         }
 
         private var addProfileForm: some View {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus.circle.fill")
+                    Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.purple)
-                    Text("新增按应用配置")
-                        .font(.system(size: 11.5, weight: .medium))
+                    Text(selectedProfileSelector.isEmpty ? "选择应用" : "按应用配置")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.txt)
                     Spacer(minLength: 4)
-                    Menu {
-                        Button("显存放置：优先显存") {
-                            newProfileKnob = "NVK_LOCAL_MAP_SYSMEM"; newProfileValue = "0"
+                }
+
+                profileAppPicker
+
+                if selectedProfileSelector.isEmpty {
+                    Text("选择应用后即可设置下方全部图形选项；未设置的项沿用全局设置。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.dim2)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Self.profileOptionGroups) { group in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    DriverSectionLabel(text: group.title)
+                                    Text(group.hint)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.dim2)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                LazyVGrid(columns: twoColumns, spacing: 6) {
+                                    ForEach(group.options) { option in
+                                        profileOptionRow(option,
+                                                         invalid: profileDraftErrors[option.knob] != nil)
+                                    }
+                                }
+                            }
                         }
-                        Button("限制帧率到 60 帧") {
-                            newProfileKnob = "NVMTL_FPS_LIMIT"; newProfileValue = "60"
+
+                        if let invalid = profileDraftInvalidMessage {
+                            Text(invalid)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Theme.amber)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Button("启用 MetalFX 原生档") {
-                            newProfileKnob = "NVMTL_METALFX_NATIVE_PROFILE"; newProfileValue = "1"
+
+                        Divider().overlay(Theme.line)
+
+                        HStack(spacing: 8) {
+                            Text("已设置 \(profileDraftEffectiveCount) 项 · 其余沿用全局设置")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.dim2)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            SecondaryButton(title: "重置", icon: "arrow.counterclockwise") {
+                                resetProfileDraft()
+                            }
+                            .disabled(busy || !profilesConfExists)
+                            SecondaryButton(title: "保存配置", icon: "checkmark", tint: Theme.purple,
+                                            isActive: canSaveProfile) {
+                                applySaveProfile()
+                            }
+                            .disabled(!canSaveProfile)
+                            .opacity(canSaveProfile ? 1 : 0.5)
                         }
-                        Button("启用私有缓冲池") {
-                            newProfileKnob = "NVMTL_PRIVATE_POOL"; newProfileValue = "1"
-                        }
-                        Button("启用图像池") {
-                            newProfileKnob = "NVMTL_IMAGE_POOL"; newProfileValue = "1"
-                        }
-                        Button("预翻译着色器") {
-                            newProfileKnob = "NVMTL_PRETRANSLATE"; newProfileValue = "1"
-                        }
-                        Divider()
-                        Button("垂直同步：开启（3.4.8+）") {
-                            newProfileKnob = "NVMTL_VSYNC"; newProfileValue = "on"
-                        }
-                        Button("各向异性：16x（3.4.8+）") {
-                            newProfileKnob = "NVMTL_ANISOTROPY"; newProfileValue = "16"
-                        }
-                        Button("纹理过滤：三线性（3.4.8+）") {
-                            newProfileKnob = "NVMTL_TEXTURE_FILTER"; newProfileValue = "trilinear"
-                        }
-                        Divider()
-                        Button("关闭 MSAA（3.4.8+）") {
-                            newProfileKnob = "NVMTL_AA"; newProfileValue = "off"
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("常用…")
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dim)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
                     .disabled(busy || !profilesConfExists)
                 }
 
-                HStack(spacing: 6) {
-                    SegmentedPicker(options: [("bundle", "Bundle ID"), ("exe", "可执行文件")],
-                                    selection: $newProfileKind,
-                                    compact: true)
-                        .frame(width: 150)
-                        .disabled(busy || !profilesConfExists)
-                    profileTextField("应用 Bundle ID 或可执行文件名", text: $newProfileSelector)
-                }
-
-                HStack(spacing: 6) {
-                    profileTextField("功能选项", text: $newProfileKnob)
-                    Text("=")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Theme.dim2)
-                    profileTextField("值（如 60）", text: $newProfileValue, width: 130)
-                    SecondaryButton(title: "添加", icon: "plus", tint: Theme.purple) {
-                        applyAddProfile()
-                    }
-                    .disabled(busy || !profilesConfExists
-                              || newProfileSelector.trimmingCharacters(in: .whitespaces).isEmpty
-                              || newProfileKnob.trimmingCharacters(in: .whitespaces).isEmpty
-                              || newProfileValue.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-
-                Text("Bundle 匹配该 ID 及其子 ID，可执行文件按进程名精确匹配；值不能含空格。写入后退出并重开目标应用生效。")
+                Text("保存后写入 nvrm610.conf 用户区，退出并重新打开目标应用生效。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.dim2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -811,37 +1145,23 @@ struct DriverFeaturesView: View {
                         noticePanel("配置文件存在但当前不可读，无法读取现有配置档；请检查文件权限。")
                     }
 
-                    HStack(spacing: 6) {
-                        DriverSectionLabel(text: "内置配置档")
-                        Spacer(minLength: 4)
-                        Chip(text: "\(builtinProfiles.count) 个", color: Theme.purple)
-                    }
-
-                    if builtinProfiles.isEmpty {
-                        Text("未读取到内置配置档")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.dim2)
-                            .padding(.vertical, 2)
-                    } else {
-                        ForEach(builtinProfiles) { profile in
-                            DriverBuiltinProfileRow(profile: profile, enabled: profilesEnabled)
-                        }
-                    }
-
                     Divider().overlay(Theme.line)
 
                     HStack(spacing: 6) {
                         DriverSectionLabel(text: "自定义配置")
                         Spacer(minLength: 4)
                         if !userProfiles.isEmpty {
-                            Text("\(userProfiles.count) 项")
+                            Text("\(profileAppGroups.count) 个应用 · \(userProfiles.count) 项")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.dim2)
                         }
                         SecondaryButton(title: showAddProfile ? "收起" : "添加配置",
                                         icon: showAddProfile ? "chevron.up" : "plus",
                                         tint: Theme.purple) {
-                            withAnimation(.easeOut(duration: 0.15)) { showAddProfile.toggle() }
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                if !showAddProfile { clearProfileSelection() }
+                                showAddProfile.toggle()
+                            }
                         }
                         .disabled(busy || !profilesConfExists)
                         .opacity((busy || !profilesConfExists) ? 0.5 : 1)
@@ -858,10 +1178,16 @@ struct DriverFeaturesView: View {
                                 .skyMSInnerPanel(radius: Tile.radius)
                         }
                     } else {
-                        ForEach(userProfiles) { profile in
-                            DriverUserProfileRow(profile: profile,
-                                                 disabled: busy || !profilesConfExists,
-                                                 onRemove: { applyRemoveProfile(profile) })
+                        ForEach(profileAppGroups) { group in
+                            DriverProfileAppRow(group: group,
+                                                disabled: busy || !profilesConfExists,
+                                                onEdit: {
+                                                    withAnimation(.easeOut(duration: 0.15)) {
+                                                        openProfileGroup(group)
+                                                        showAddProfile = true
+                                                    }
+                                                },
+                                                onRemove: { applyRemoveProfileGroup(group) })
                         }
                     }
 
@@ -1062,16 +1388,6 @@ struct DriverFeaturesView: View {
         profilesConfExists = (prof["conf_exists"] as? Bool) ?? false
         profilesConfReadable = (prof["conf_readable"] as? Bool) ?? false
         profilesEnabled = (prof["enabled"] as? Bool) ?? true
-        builtinProfiles = ((prof["builtin"] as? [[String: Any]]) ?? []).compactMap { item in
-            guard let id = item["id"] as? String,
-                  let name = item["name"] as? String,
-                  let exe = item["exe"] as? String else { return nil }
-            return DriverBuiltinProfile(id: id,
-                                        name: name,
-                                        exe: exe,
-                                        bundlePrefix: (item["bundle_prefix"] as? String) ?? "",
-                                        summary: (item["summary"] as? String) ?? "")
-        }
         userProfiles = ((prof["user"] as? [[String: Any]]) ?? []).compactMap { item in
             guard let id = item["id"] as? String,
                   let kind = item["kind"] as? String,
@@ -1259,30 +1575,61 @@ struct DriverFeaturesView: View {
         }
     }
 
-    private func applyAddProfile() {
+    private func applySaveProfile() {
         guard !busy else { return }
-        let kind = newProfileKind
-        let selector = newProfileSelector.trimmingCharacters(in: .whitespacesAndNewlines)
-        let knob = newProfileKnob.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = newProfileValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let reason = NativeDriverFeatures.validateUserProfile(kind: kind, selector: selector, knob: knob, value: value) {
-            lastError = reason
-            showToast("失败：\(reason)")
+        let kind = selectedProfileKind
+        let selector = selectedProfileSelector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selector.isEmpty else { return }
+        if let invalid = profileDraftInvalidMessage {
+            lastError = invalid
+            showToast("失败：\(invalid)")
             return
         }
+
+        var setValues: [(knob: String, value: String)] = []
+        var desiredKnobs = Set<String>()
+        for option in Self.allProfileOptions {
+            let raw = (profileDraft[option.knob] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty { continue }
+            let normalized = normalizedProfileValue(option, raw: raw)
+            if let reason = NativeDriverFeatures.validateUserProfile(kind: kind, selector: selector,
+                                                                     knob: option.knob, value: normalized) {
+                lastError = reason
+                showToast("失败：\(reason)")
+                return
+            }
+            setValues.append((knob: option.knob, value: normalized))
+            desiredKnobs.insert(option.knob)
+        }
+
+        // 该应用已有的、属于本表单的开关但本次被清空 → 删除；表单之外的未知开关保持不动
+        var removeKnobs: [String] = []
+        for profile in userProfiles where profile.kind == kind && profile.selector == selector {
+            if Self.knownProfileKnobs.contains(profile.knob),
+               !desiredKnobs.contains(profile.knob),
+               !removeKnobs.contains(profile.knob) {
+                removeKnobs.append(profile.knob)
+            }
+        }
+
+        let appName = selectedProfileAppName.isEmpty ? selector : selectedProfileAppName
+        let savedCount = setValues.count
         busy = true
-        busyLabel = "正在写入按应用配置…"
+        busyLabel = "正在保存按应用配置…"
         lastError = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = DriverFeatureAdmin.setUserProfile(kind: kind, selector: selector, knob: knob, value: value)
+            let r = DriverFeatureAdmin.saveUserProfile(kind: kind, selector: selector,
+                                                       setValues: setValues, removeKnobs: removeKnobs)
             DispatchQueue.main.async {
                 busy = false
                 if r.ok {
-                    newProfileSelector = ""
-                    newProfileKnob = ""
-                    newProfileValue = ""
-                    showAddProfile = false
-                    showToast("已添加 \(selector) · \(knob)=\(value)")
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        clearProfileSelection()
+                        showAddProfile = false
+                    }
+                    showToast(savedCount > 0
+                              ? "已保存 \(appName) 的 \(savedCount) 项配置"
+                              : "已清除 \(appName) 的按应用配置")
                 } else {
                     lastError = r.failureReason
                     showToast("失败：\(r.failureReason)")
@@ -1292,19 +1639,30 @@ struct DriverFeaturesView: View {
         }
     }
 
-    private func applyRemoveProfile(_ profile: DriverUserProfile) {
+    private func applyRemoveProfileGroup(_ group: DriverProfileAppGroup) {
         guard !busy else { return }
+        var knobs: [String] = []
+        for profile in group.profiles where !knobs.contains(profile.knob) {
+            knobs.append(profile.knob)
+        }
+        let kind = group.kind
+        let selector = group.selector
         busy = true
         busyLabel = "正在移除按应用配置…"
         lastError = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = DriverFeatureAdmin.removeUserProfile(kind: profile.kind,
-                                                         selector: profile.selector,
-                                                         knob: profile.knob)
+            let r = DriverFeatureAdmin.saveUserProfile(kind: kind, selector: selector,
+                                                       setValues: [], removeKnobs: knobs)
             DispatchQueue.main.async {
                 busy = false
                 if r.ok {
-                    showToast("已移除 \(profile.selector) · \(profile.knob)")
+                    if selectedProfileKind == kind && selectedProfileSelector == selector {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            clearProfileSelection()
+                            showAddProfile = false
+                        }
+                    }
+                    showToast("已移除 \(selector) 的按应用配置")
                 } else {
                     lastError = r.failureReason
                     showToast("失败：\(r.failureReason)")
@@ -1364,7 +1722,7 @@ struct DriverFeaturesView: View {
         case 1: return "复制 · 把 NVIDIA 画面复制到内屏显示路径"
         case 2: return "导入 · 内屏从 NVIDIA 画面缓冲取图"
         case 3: return "自有缓冲 · 使用 NVIDIA 自有显示缓冲"
-        case 4: return "拷贝引擎 · 由 NVIDIA 直接拷贝到显示缓冲，延迟最低"
+        case 4: return "准独显直连 · 由 NVIDIA 渲染后直接拷贝到内屏显示，延迟最低"
         default: return "关闭 · 内屏保持原有显示路径"
         }
     }
@@ -1735,14 +2093,6 @@ private struct DriverDisclosureRow: View {
 
 // MARK: - 3D 配置档行
 
-private struct DriverBuiltinProfile: Identifiable {
-    let id: String
-    let name: String
-    let exe: String
-    let bundlePrefix: String
-    let summary: String
-}
-
 private struct DriverUserProfile: Identifiable {
     let id: String
     let kind: String
@@ -1751,72 +2101,64 @@ private struct DriverUserProfile: Identifiable {
     let value: String
 }
 
-private struct DriverBuiltinProfileRow: View {
-    let profile: DriverBuiltinProfile
-    let enabled: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Theme.purple.opacity(0.16))
-                Image(systemName: "gamecontroller.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.purple)
-            }
-            .frame(width: 26, height: 26)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(profile.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.txt)
-                    Chip(text: profile.exe, color: Theme.dim)
-                    Spacer(minLength: 4)
-                    Chip(text: enabled ? "已启用" : "总开关关闭",
-                         color: enabled ? Theme.green : Theme.dim)
-                }
-                if !profile.summary.isEmpty {
-                    Text(profile.summary)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.dim2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .skyMSInnerPanel(radius: Tile.radius)
-        .help(profile.bundlePrefix.isEmpty ? profile.exe : "Bundle 前缀：\(profile.bundlePrefix)")
-    }
+private struct DriverProfileAppGroup: Identifiable {
+    let id: String
+    let kind: String
+    let selector: String
+    let profiles: [DriverUserProfile]
 }
 
-private struct DriverUserProfileRow: View {
-    let profile: DriverUserProfile
+private struct DriverProfileAppRow: View {
+    let group: DriverProfileAppGroup
     let disabled: Bool
+    let onEdit: () -> Void
     let onRemove: () -> Void
+
+    private var summary: String {
+        let lines = group.profiles.map { "\($0.knob)=\($0.value)" }
+        if lines.count <= 2 { return lines.joined(separator: " · ") }
+        return lines.prefix(2).joined(separator: " · ") + " 等 \(lines.count) 项"
+    }
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(profile.kind == "bundle" ? "Bundle" : "可执行")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(profile.kind == "bundle" ? Theme.purple : Theme.blue)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background((profile.kind == "bundle" ? Theme.purple : Theme.blue).opacity(0.14),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Theme.purple.opacity(0.14))
+                Image(systemName: group.kind == "bundle" ? "app.fill" : "terminal.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.purple)
+            }
+            .frame(width: 26, height: 26)
+
             VStack(alignment: .leading, spacing: 2) {
-                Text(profile.selector)
+                Text(group.selector)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.txt)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("\(profile.knob)=\(profile.value)")
-                    .font(.system(size: 10.5, design: .monospaced))
+                Text(summary)
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Theme.dim)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 6)
+
+            Button(action: onEdit) {
+                Text("编辑")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.purple)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.purple.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1)
+            .help("编辑这个应用的按应用配置")
+
             Button(action: onRemove) {
                 Image(systemName: "trash")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -1825,7 +2167,7 @@ private struct DriverUserProfileRow: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .opacity(disabled ? 0.45 : 1)
-            .help("移除这条按应用配置")
+            .help("移除这个应用的全部按应用配置")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

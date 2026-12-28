@@ -60,6 +60,50 @@ fi
 /bin/ln -sfn "$DYLD" "$LEGACY" 2>/dev/null || true
 /usr/sbin/chown -h root:wheel "$LEGACY" 2>/dev/null || true
 
+# 按当前已安装 Sky CC.app 的 CDHash 重写「仅系统音频录制」TCC 授权。
+# ad-hoc 签名每次构建/安装 CDHash 都会变化；不重写的话音频增强开启后 tap 回调全 0，
+# 原声又被静音，表现为「打开没声音」。
+grant_audio_capture_tcc() {
+  _cu="$(/usr/bin/stat -f %Su /dev/console 2>/dev/null)"
+  if [ -z "$_cu" ] || [ "$_cu" = "root" ] || [ ! -d "/Users/$_cu" ]; then
+    echo "跳过音频录制授权：未找到控制台用户"
+    return 0
+  fi
+  _app="/Applications/Sky CC.app"
+  _db="/Users/$_cu/Library/Application Support/com.apple.TCC/TCC.db"
+  if [ ! -d "$_app" ] || [ ! -f "$_db" ]; then
+    echo "跳过音频录制授权：找不到 Sky CC.app 或用户 TCC 数据库"
+    return 0
+  fi
+  _cdhash="$(/usr/bin/codesign -d -vvv "$_app" 2>&1 | /usr/bin/awk -F= '/^CDHash=/{print $2; exit}')"
+  if [ -z "$_cdhash" ]; then
+    echo "跳过音频录制授权：无法读取 Sky CC CDHash"
+    return 0
+  fi
+  _csreq="/tmp/skycc_audio_capture_tcc.$$.csreq"
+  if ! /usr/bin/printf 'cdhash H"%s"' "$_cdhash" | /usr/bin/csreq -r- -b "$_csreq"; then
+    /bin/rm -f "$_csreq"
+    echo "跳过音频录制授权：生成 csreq 失败"
+    return 0
+  fi
+  _hex="$(/usr/bin/xxd -p -c 1000000 "$_csreq")"
+  /bin/rm -f "$_csreq"
+  if [ -z "$_hex" ]; then
+    echo "跳过音频录制授权：csreq 为空"
+    return 0
+  fi
+  _sql="PRAGMA busy_timeout=3000; INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified, last_reminded) VALUES ('kTCCServiceAudioCapture','com.skycc.console',0,2,2,1,X'$_hex',NULL,0,'UNUSED',0,strftime('%s','now'),strftime('%s','now'));"
+  if /usr/bin/sqlite3 "$_db" "$_sql"; then
+    /usr/sbin/chown "${_cu}:staff" "$_db" 2>/dev/null || true
+    /bin/chmod 644 "$_db" 2>/dev/null || true
+    _short="$(/usr/bin/printf '%s' "$_cdhash" | /usr/bin/cut -c 1-8)"
+    echo "已重新授权「仅系统音频录制」（CDHash ${_short}…）"
+  else
+    echo "写入音频录制授权失败（不影响安装，可稍后重新授权）"
+  fi
+}
+grant_audio_capture_tcc || true
+
 # 装完把版本和落点写进日志，方便事后排查
 {
   echo "== Sky CC 安装 $(/bin/date '+%Y-%m-%d %H:%M:%S') =="

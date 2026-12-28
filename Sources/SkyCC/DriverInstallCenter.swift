@@ -32,10 +32,13 @@ final class DriverInstallCenter: ObservableObject {
     @Published var pytorch = Slot()    // 2026-12-13：组件卡二（Hackintosh-cuda-pytorch）
     @Published var userland = Slot()   // 2026-12-14：组件卡三（CUDA 用户态底座，llama/pytorch 链接它）
     @Published var triton = Slot()     // 2026-12-25：组件卡四（Cuda-triton，PyTorch Inductor CUDA 编译依赖）
+    /// 远程发布的组件（driver-components.json 里的条目，按组件 id 分槽位）
+    @Published var dynamicComponents: [String: Slot] = [:]
 
     /// 哪个驱动通道
     enum Kind {
         case nvidia, network, llama, pytorch, userland, triton
+        case component(String)
 
         /// 组件 id → 槽位通道（组件卡用）
         static func from(componentId: String) -> Kind? {
@@ -57,6 +60,7 @@ final class DriverInstallCenter: ObservableObject {
         case .pytorch:  return pytorch
         case .userland: return userland
         case .triton:   return triton
+        case .component(let id): return dynamicComponents[id] ?? Slot()
         }
     }
 
@@ -70,6 +74,7 @@ final class DriverInstallCenter: ObservableObject {
         case .pytorch:  pytorch = fresh
         case .userland: userland = fresh
         case .triton:   triton = fresh
+        case .component(let id): dynamicComponents[id] = fresh
         }
     }
 
@@ -93,6 +98,11 @@ final class DriverInstallCenter: ObservableObject {
         case .triton:
             if let phase { triton.phase = phase }
             if let log { triton.log = log }
+        case .component(let id):
+            var slot = dynamicComponents[id] ?? Slot()
+            if let phase { slot.phase = phase }
+            if let log { slot.log = log }
+            dynamicComponents[id] = slot
         }
     }
 

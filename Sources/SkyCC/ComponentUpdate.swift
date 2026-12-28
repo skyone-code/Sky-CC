@@ -34,10 +34,136 @@
 
 import Foundation
 import SwiftUI
+import AppKit
+
+/// 组件图标色调（远程条目用；内置组件走各自品牌图标，不读取这个值）
+enum ComponentTint: String {
+    case purple, blue, green, amber
+
+    var color: Color {
+        switch self {
+        case .purple: return Theme.purple
+        case .blue:   return Theme.blue
+        case .green:  return Theme.green
+        case .amber:  return Theme.amber
+        }
+    }
+}
+
+/// 远程条目的安装后端：script = zip + install.sh；nvidia / network 复用现有专用驱动流程
+enum DriverCardHandler: String, Hashable {
+    case script
+    case nvidia
+    case network
+    case app
+}
 
 /// 一个可选组件（Cuda-torch / Cuda-triton 走 Python 3.13 site-packages，其余走固定目录）
+/// 远程清单里的机型 / 硬件门控配置（可选；不填表示不限制）
+struct ComponentGate: Equatable {
+    enum Action: Equatable { case hide, disable }
+    /// 允许显示的机型 key：qc71 / x15kc / x15arc / unknown；nil 表示全部机型
+    let platforms: [String]?
+    /// 是否要求设备树里存在 NVIDIA 显卡
+    let requireNvidia: Bool
+    /// 机型不在 platforms 内时的处理
+    let whenUnsupported: Action
+    /// requireNvidia 为 true 但本机无 N 卡时的处理
+    let whenMissingHardware: Action
+    /// 置灰时显示的提示文案
+    let message: String?
+
+    static func from(platforms: [String]?,
+                     requireNvidia: Bool?,
+                     whenUnsupported: String?,
+                     whenMissingHardware: String?,
+                     message: String?) -> ComponentGate? {
+        let cleanPlatforms: [String]? = {
+            guard let platforms else { return nil }
+            var out: [String] = []
+            for raw in platforms {
+                let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !v.isEmpty && !out.contains(v) { out.append(v) }
+            }
+            return out.isEmpty ? nil : out
+        }()
+        let cleanMessage = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasAny = cleanPlatforms != nil || (requireNvidia ?? false)
+            || whenUnsupported != nil || whenMissingHardware != nil || !cleanMessage.isEmpty
+        guard hasAny else { return nil }
+        let unsupported: Action = (whenUnsupported ?? "").lowercased() == "disable" ? .disable : .hide
+        let missing: Action = (whenMissingHardware ?? "").lowercased() == "hide" ? .hide : .disable
+        return ComponentGate(platforms: cleanPlatforms,
+                             requireNvidia: requireNvidia ?? false,
+                             whenUnsupported: unsupported,
+                             whenMissingHardware: missing,
+                             message: cleanMessage.isEmpty ? nil : cleanMessage)
+    }
+}
+
+enum ComponentGateEnvironment {
+    /// 当前机型 key，与远程 gate.platforms 对齐
+    static var currentPlatform: String {
+#if SKYCC_UI_PREVIEW
+        switch UIPreview.variant {
+        case .qc71: return "qc71"
+        case .x15KC: return "x15kc"
+        case .x15Arc: return "x15arc"
+        }
+#else
+        if PlatformSupport.isX15Arc { return "x15arc" }
+        if PlatformSupport.isX15 { return "x15kc" }
+        if PlatformSupport.isQC71 { return "qc71" }
+        return "unknown"
+#endif
+    }
+
+    static var hasNvidiaGPU: Bool { PlatformSupport.hasNvidiaGPU }
+}
+
+enum ComponentGateState: Equatable {
+    case visible
+    case hidden
+    case disabled(String)
+
+    var isVisible: Bool {
+        if case .visible = self { return true }
+        return false
+    }
+    var isHidden: Bool {
+        if case .hidden = self { return true }
+        return false
+    }
+    var isDisabled: Bool {
+        if case .disabled = self { return true }
+        return false
+    }
+}
+
+extension ComponentSpec {
+    /// 按远程 gate 判断当前条目该怎么显示；无 gate 或不限制时返回 .visible
+    func gateState(platform: String = ComponentGateEnvironment.currentPlatform,
+                   hasNvidia: Bool = ComponentGateEnvironment.hasNvidiaGPU) -> ComponentGateState {
+        guard let gate else { return .visible }
+        if let platforms = gate.platforms, !platforms.isEmpty,
+           !platforms.contains(platform) {
+            switch gate.whenUnsupported {
+            case .hide: return .hidden
+            case .disable: return .disabled(gate.message ?? "当前机型暂未适配")
+            }
+        }
+        if gate.requireNvidia && !hasNvidia {
+            switch gate.whenMissingHardware {
+            case .hide: return .hidden
+            case .disable: return .disabled(gate.message ?? "未在设备树里找到Nvidia显卡")
+            }
+        }
+        return .visible
+    }
+}
+
 struct ComponentSpec {
-    let id: String               // "llama" / "pytorch" / "userland" / "triton"
+    let id: String               // "llama" / "pytorch" / "userland" / "triton"（远程条目也可以用自定义 id）
     let title: String            // 卡片标题
     let entryName: String        // 卡内组件条目名
     let entrySub: String         // 卡内组件条目副题
@@ -50,75 +176,18 @@ struct ComponentSpec {
     let assetSuffix: String      // 资产名后缀（含连接符和扩展名）
     let tagPrefix: String        // 独立 release 的 tag 前缀（优先匹配用）
     let logPath: String          // 安装/卸载日志（各组件一份，防并发互踩）
+    var iconSymbol: String = "puzzlepiece.extension"  // 远程条目图标（SF Symbol）
+    var iconURL: String? = nil                        // 远程条目图标图片地址（可选，优先于 SF Symbol）
+    var iconTemplate: Bool = false                     // 远程条目图标是否按模板渲染（纯色 logo 跟随浅/深色）
+    var tint: ComponentTint = .purple                 // 远程条目图标色调
+    var handler: DriverCardHandler = .script          // 安装后端（远程条目用）
+    var appName: String? = nil                        // App 条目：/Applications 下的 .app 名称（不填用 title）
+    var bundleId: String? = nil                       // App 条目：可选的 CFBundleIdentifier，用于匹配已安装 App
+    var isDriver: Bool = false                        // 驱动组条目（菜单显示「卸载驱动」而非「卸载组件」）
+    var gate: ComponentGate? = nil                    // 远程机型 / 硬件门控配置（nil = 不限制）
 }
 
 enum ComponentUpdate {
-
-    // MARK: - 组件清单（加新可选包在这里扩一个实例 + 一个 DriverInstallCenter 槽位）
-
-    static let llama = ComponentSpec(
-        id: "llama",
-        title: "Hackintosh-cuda-llama",
-        entryName: "llama CUDA sm_75",
-        entrySub: "N 卡 AI 环境 · llama.cpp CUDA backend（NVK 用户态 CUDA 兼容层）",
-        installRootPath: "/Library/SkyOneCode/hackintosh-cuda-sm75",
-        pythonRuntimeDir: nil,
-        legacyInstallRootPath: nil,
-        githubRepo: "skyone-code/llama.cpp",
-        giteeRepo: "llama.cpp",   // Gitee 同名镜像仓（已有资产，作为备源）
-        assetPrefix: "Hackintosh-cuda-llama-",
-        assetSuffix: "-sm75.zip",
-        tagPrefix: "llama-",
-        logPath: "/tmp/mc-llama-install.log")
-
-    static let pytorch = ComponentSpec(
-        id: "pytorch",
-        title: "Torch-cuda-macos-x86_64",
-        entryName: "Torch CUDA sm_75",
-        entrySub: "适配intel芯片+cuda运行的torch2.16.0",
-        // 2026-12-25 起新版装进 Python 3.13 site-packages（cuda_torch_runtime）；
-        // /Library/SkyOneCode/pytorch-sm75 只保留给旧版 2.8 兼容识别与卸载。
-        installRootPath: "",
-        pythonRuntimeDir: "cuda_torch_runtime",
-        legacyInstallRootPath: "/Library/SkyOneCode/pytorch-sm75",
-        githubRepo: "skyone-code/pytorch",
-        giteeRepo: nil,   // 主包超过 Gitee 附件大小限制，Cuda-torch 只走 GitHub 源
-        assetPrefix: "cuda-torch-v",
-        assetSuffix: "-x86_64.zip",
-        tagPrefix: "cuda-torch-",
-        logPath: "/tmp/mc-pytorch-install.log")
-
-    static let userland = ComponentSpec(
-        id: "userland",
-        title: "Hackintosh-cuda-userland",
-        entryName: "CUDA Userland sm_75",
-        entrySub: "CUDA 用户态运行时 · 13 库 + sm_75 内核镜像 · llama / Torch 依赖底座",
-        // 2026-12-14 release body 明确：安装到 /Library/SkyOneCode/cuda-sm75
-        installRootPath: "/Library/SkyOneCode/cuda-sm75",
-        pythonRuntimeDir: nil,
-        legacyInstallRootPath: nil,
-        githubRepo: NvidiaUpdate.repo,
-        giteeRepo: NvidiaUpdate.giteeRepo,
-        assetPrefix: "Hackintosh-cuda-userland-",
-        assetSuffix: "-sm75.zip",
-        tagPrefix: "userland-",
-        logPath: "/tmp/mc-userland-install.log")
-
-    static let triton = ComponentSpec(
-        id: "triton",
-        title: "Triton-cuda-macos-x86_64",
-        entryName: "Triton CUDA sm_75",
-        entrySub: "适配intel芯片+cuda运行的triton3.9",
-        // 2026-12-25 实测包内 install.sh：装进 Python 3.13 site-packages（cuda_triton_runtime）
-        installRootPath: "",
-        pythonRuntimeDir: "cuda_triton_runtime",
-        legacyInstallRootPath: nil,
-        githubRepo: "skyone-code/triton",
-        giteeRepo: nil,   // 主包超过 Gitee 附件大小限制，Cuda-triton 只走 GitHub 源
-        assetPrefix: "cuda-triton-v",
-        assetSuffix: "-x86_64.zip",
-        tagPrefix: "cuda-triton-",
-        logPath: "/tmp/mc-triton-install.log")
 
     // MARK: - 版本与资产
 
@@ -182,6 +251,19 @@ enum ComponentUpdate {
     /// · 固定目录组件（llama / userland）沿用 App 记账优先，再 VERSION / README。
     static func installedVersion(_ spec: ComponentSpec) -> String? {
         let d = UserDefaults.standard
+        if spec.handler == .app {
+            return installedAppVersion(spec)
+        }
+        // 驱动组：读本机实际安装 / 已加载版本，而不是只看 App 点击安装记录
+        if spec.handler == .script && spec.id == "nvidia" {
+            if let v = NvidiaUpdate.installedVersion() { return v }
+        }
+        if spec.handler == .script && spec.id == "network" {
+            if let v = NetworkUpdate.loadedVersion(bundleID: "com.zxystd.AirportItlwm")
+                ?? NetworkUpdate.loadedVersion(bundleID: "com.zxystd.itlwm") { return v }
+            if let v = NetworkUpdate.espVersion(NetworkUpdate.spec("wifi")) { return v }
+            if let v = NetworkUpdate.installedTag, !v.isEmpty { return v }
+        }
         let recorded = d.string(forKey: "aicomp.\(spec.id).installedVer")
 
         if spec.pythonRuntimeDir != nil {
@@ -202,9 +284,64 @@ enum ComponentUpdate {
         // 1) Sky CC 自己记的账（本 App 安装的包；卸载时清空）
         if let recorded, !recorded.isEmpty { return recorded }
         // 2) 固定目录里的 VERSION / README
-        guard let root = legacyInstallRootURL(spec) else { return nil }
-        if let v = versionFromVersionFile(root) { return v }
-        return versionFromReadme(root)
+        if let root = legacyInstallRootURL(spec) {
+            if let v = versionFromVersionFile(root) { return v }
+            if let v = versionFromReadme(root) { return v }
+        }
+        // 3) 驱动未配置 installRootPath 时，按标准路径 /Library/SkyOneCode/<id>/VERSION 兜底
+        if spec.isDriver {
+            let standard = URL(fileURLWithPath: "/Library/SkyOneCode/\(spec.id)")
+            if let v = versionFromVersionFile(standard) { return v }
+            if let v = versionFromReadme(standard) { return v }
+        }
+        return nil
+    }
+
+    /// App 条目：检查 /Applications（及 ~/Applications）里是否已安装，读 Info.plist 版本
+    static func installedAppVersion(_ spec: ComponentSpec) -> String? {
+        let fm = FileManager.default
+        let dirs = ["/Applications", NSHomeDirectory() + "/Applications"]
+        let wantName: String = {
+            let raw = (spec.appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = raw.isEmpty ? spec.title : raw
+            return base.lowercased().hasSuffix(".app") ? base : base + ".app"
+        }()
+        let wantBundleID = (spec.bundleId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func versionOf(_ appURL: URL) -> String? {
+            let infoURL = appURL.appendingPathComponent("Contents/Info.plist")
+            guard let dict = NSDictionary(contentsOf: infoURL) as? [String: Any] else { return nil }
+            if let v = dict["CFBundleShortVersionString"] as? String,
+               !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return v.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let v = dict["CFBundleVersion"] as? String,
+               !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return v.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return nil
+        }
+
+        for dir in dirs {
+            let dirURL = URL(fileURLWithPath: dir)
+            if !wantBundleID.isEmpty,
+               let children = try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil) {
+                for child in children where child.pathExtension.lowercased() == "app" {
+                    let infoURL = child.appendingPathComponent("Contents/Info.plist")
+                    if let dict = NSDictionary(contentsOf: infoURL) as? [String: Any],
+                       let bid = dict["CFBundleIdentifier"] as? String,
+                       bid == wantBundleID,
+                       let v = versionOf(child) {
+                        return v
+                    }
+                }
+            }
+            let direct = dirURL.appendingPathComponent(wantName)
+            if fm.fileExists(atPath: direct.path), let v = versionOf(direct) {
+                return v
+            }
+        }
+        return nil
     }
 
     /// 读取包内 VERSION 的 `version: x.y.z` 行
@@ -275,6 +412,9 @@ enum ComponentUpdate {
         if spec.pythonRuntimeDir != nil {
             return "Python 3.13 site-packages（\(spec.pythonRuntimeDir ?? "")）"
         }
+        if spec.installRootPath.isEmpty {
+            return spec.isDriver ? "驱动包安装脚本" : "组件安装脚本"
+        }
         return spec.installRootPath
     }
 
@@ -284,6 +424,110 @@ enum ComponentUpdate {
         guard let rel = ComponentReleaseStore.cachedRelease(spec),
               rel.tag == tag, !rel.assetURL.isEmpty else { return nil }
         return rel.assetURL
+    }
+
+    /// GitHub 地址的下载候选：[直连, GitHub 代理...]；Gitee 地址只返回原始地址
+    static func downloadCandidates(_ spec: ComponentSpec, tag: String) -> [GitHubProxy.Candidate] {
+        guard let primary = downloadURL(spec, tag: tag) else { return [] }
+        return GitHubProxy.candidates(for: primary)
+    }
+
+    /// 同步从 Gitee 镜像仓解析同 tag 的组件资产地址（GitHub 直连 + 代理都失败时才调用）
+    static func giteeAssetURL(_ spec: ComponentSpec, tag: String) -> String? {
+        guard let repo = spec.giteeRepo, !repo.isEmpty else { return nil }
+        let urlString = "https://gitee.com/api/v5/repos/\(ReleaseFallback.giteeOwner)/\(repo)/releases?per_page=100&direction=desc"
+        guard let url = URL(string: urlString) else { return nil }
+        let sem = DispatchSemaphore(value: 0)
+        var result: String?
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("SkyCC/\(AppVersion.short)", forHTTPHeaderField: "User-Agent")
+        let task = URLSession.shared.dataTask(with: req) { data, resp, err in
+            defer { sem.signal() }
+            guard err == nil,
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let data,
+                  let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            func trimV(_ s: String) -> String { s.hasPrefix("v") ? String(s.dropFirst()) : s }
+            let want = trimV(tag)
+            var fallback: String?
+            for dict in list {
+                guard let asset = ReleaseFallback.componentAssetURL(
+                    in: dict, prefix: spec.assetPrefix, suffix: spec.assetSuffix) else { continue }
+                if let t = dict["tag_name"] as? String, trimV(t) == want {
+                    result = asset
+                    return
+                }
+                if fallback == nil { fallback = asset }
+            }
+            result = fallback
+        }
+        task.resume()
+        if sem.wait(timeout: .now() + 10) == .timedOut { task.cancel(); return nil }
+        return result
+    }
+
+    /// 统一下载：优先 GitHub 直连 → GitHub 代理 → Gitee 镜像仓兜底。
+    /// 返回 nil 表示已成功写入 destination，否则返回最后一条错误信息。
+    static func downloadFile(spec: ComponentSpec,
+                             tag: String,
+                             to destination: URL,
+                             progress: @escaping (Double) -> Void) -> String? {
+        guard let primary = downloadURL(spec, tag: tag) else {
+            return "release 缓存里没有 \(spec.title) 安装包——先检查更新"
+        }
+        let fm = FileManager.default
+        let isGitee = URL(string: primary)?.host?.lowercased().contains("gitee.com") == true
+        var lastError: String?
+
+        func attempt(_ candidates: [GitHubProxy.Candidate]) -> Bool {
+            for candidate in candidates {
+                guard let url = URL(string: candidate.url) else {
+                    lastError = "无法构造下载地址"
+                    continue
+                }
+                try? fm.removeItem(at: destination)
+                let group = DispatchGroup()
+                var moveError: String?
+                group.enter()
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 60
+                let task = URLSession.shared.downloadTask(with: req) { tmpURL, response, err in
+                    defer { group.leave() }
+                    if let err {
+                        moveError = err.localizedDescription
+                        return
+                    }
+                    if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
+                        moveError = "下载失败（HTTP \(code)）：\(url.absoluteString)"
+                        return
+                    }
+                    guard let tmpURL else { moveError = "下载未返回文件"; return }
+                    do { try fm.moveItem(at: tmpURL, to: destination) }
+                    catch { moveError = error.localizedDescription }
+                }
+                let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
+                    progress(obj.fractionCompleted)
+                }
+                task.resume()
+                group.wait()
+                obs.invalidate()
+                if let moveError {
+                    lastError = moveError
+                    continue
+                }
+                if let prefix = candidate.prefix { GitHubProxy.markWorking(prefix) }
+                return true
+            }
+            return false
+        }
+
+        if attempt(GitHubProxy.candidates(for: primary)) { return nil }
+        // GitHub 直连和全部代理都失败，最后用 Gitee 镜像仓兜底
+        if !isGitee, let gitee = giteeAssetURL(spec, tag: tag), gitee != primary {
+            if attempt(GitHubProxy.candidates(for: gitee)) { return nil }
+        }
+        return lastError ?? "下载失败：GitHub 直连、代理和 Gitee 均不可用"
     }
 
     // MARK: - Python 3.13 预检（Cuda-torch / Cuda-triton 共用）
@@ -367,6 +611,7 @@ enum ComponentUpdate {
     /// 口径：release 没附带组件资产 = 没有可更的包，**不给任何提示**（2026-12-13 用户定），
     /// 直接按「无更新」走；没查过且没装 = unknown。
     static func stateFromCache(_ spec: ComponentSpec) -> NetworkUpdateState {
+        if spec.handler == .app { return appStateFromCache(spec) }
         let installed = installedVersion(spec)
         guard let rel = ComponentReleaseStore.cachedRelease(spec) else {
             // 还没查过：装了就安安静静显示已装（组件线可能还没发过独立 release）
@@ -382,6 +627,28 @@ enum ComponentUpdate {
         // 本机可能比线上还新——已最新，latest 显示取两者较新的，避免倒退文案
         return .upToDate(installed: installed,
                          latest: isNewer(installed, than: rel.version) ? installed : rel.version)
+    }
+
+    /// App 条目状态：本机 /Applications 版本与远程版本一致 = 已是最新；不一致 = 可更新
+    static func appStateFromCache(_ spec: ComponentSpec) -> NetworkUpdateState {
+        let installed = installedAppVersion(spec)
+        guard let rel = ComponentReleaseStore.cachedRelease(spec),
+              !rel.assetURL.isEmpty, !rel.version.isEmpty else {
+            if let installed {
+                return .upToDate(installed: installed, latest: installed)
+            }
+            return .notInstalled
+        }
+        guard let installed else { return .notInstalled }
+        let a = installed.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
+        let b = rel.version.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
+        if a == b || !isNewer(rel.version, than: installed) {
+            let latest = isNewer(installed, than: rel.version) ? installed : rel.version
+            return .upToDate(installed: installed, latest: latest)
+        }
+        return .available(installed: installed, latest: rel.version)
     }
 }
 
@@ -509,9 +776,31 @@ enum ComponentReleaseStore {
             // 不带的话组件发第二个版本后会过滤到最老的 release（2026-12-13）
             urlString = "https://gitee.com/api/v5/repos/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases?per_page=100&direction=desc"
         }
-        guard let url = URL(string: urlString) else {
+        guard URL(string: urlString) != nil else {
             completion(.failure(NSError(domain: "ComponentUpdate", code: -1,
                                         userInfo: [NSLocalizedDescriptionKey: "无法构造请求地址"])))
+            return
+        }
+        // GitHub 直连失败时自动按顺序尝试代理；Gitee 走自身直连
+        let candidates = source == .github
+            ? GitHubProxy.candidates(for: urlString)
+            : [GitHubProxy.Candidate(url: urlString, prefix: nil)]
+        fetchReleaseList(candidates: candidates, index: 0, spec: spec, completion: completion)
+    }
+
+    /// 依次尝试 [直连, 代理...] 拉 releases 列表
+    private static func fetchReleaseList(candidates: [GitHubProxy.Candidate],
+                                         index: Int,
+                                         spec: ComponentSpec,
+                                         completion: @escaping (Result<ComponentRelease?, Error>) -> Void) {
+        guard index < candidates.count else {
+            completion(.failure(NSError(domain: "ComponentUpdate", code: -2,
+                                        userInfo: [NSLocalizedDescriptionKey: "GitHub 直连与代理均不可用"])))
+            return
+        }
+        let candidate = candidates[index]
+        guard let url = URL(string: candidate.url) else {
+            fetchReleaseList(candidates: candidates, index: index + 1, spec: spec, completion: completion)
             return
         }
         var req = URLRequest(url: url)
@@ -524,10 +813,15 @@ enum ComponentReleaseStore {
                   let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
                 let msg = error?.localizedDescription
                     ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)"
-                completion(.failure(NSError(domain: "ComponentUpdate", code: -2,
-                                            userInfo: [NSLocalizedDescriptionKey: msg])))
+                if index + 1 < candidates.count {
+                    fetchReleaseList(candidates: candidates, index: index + 1, spec: spec, completion: completion)
+                } else {
+                    completion(.failure(NSError(domain: "ComponentUpdate", code: -2,
+                                                userInfo: [NSLocalizedDescriptionKey: msg])))
+                }
                 return
             }
+            if let prefix = candidate.prefix { GitHubProxy.markWorking(prefix) }
             // 列表最新在前：优先找 tag 前缀命中且带本组件资产的 release；
             // 若独立仓库的 tag 命名有变化，再按资产名兜底匹配（资产前缀已按组件区分）。
             func matchRelease(requireTagPrefix: Bool) -> (dict: [String: Any], tag: String, assetURL: String)? {
@@ -582,40 +876,19 @@ struct ComponentInstaller {
                 emit(.failed("无法创建临时目录")); return
             }
 
-            // 1) 下载组件资产（检查更新时按「前缀-版本-sm75.zip」模式匹配到的精确地址）
-            guard let urlString = ComponentUpdate.downloadURL(spec, tag: tag),
-                  let url = URL(string: urlString) else {
+            // 1) 下载组件资产：优先 GitHub 直连 → 代理 → Gitee 兜底
+            guard let primaryURL = ComponentUpdate.downloadURL(spec, tag: tag) else {
                 emit(.failed("组件 release 缓存里没有 \(spec.title) 组件包——先检查更新"))
                 return
             }
             // 从资产名抽版本号（安装成功后记账用；新包 README 没有版本号，
             // Sky CC 必须自己记：aicomp.<id>.installedVer）
-            let assetVer = ComponentUpdate.assetVersion(spec, assetURL: urlString)
+            let assetVer = ComponentUpdate.assetVersion(spec, assetURL: primaryURL)
             let archive = work.appendingPathComponent("component.zip")
-            let group = DispatchGroup()
-            var moveError: String?
-            group.enter()
-            let task = URLSession.shared.downloadTask(with: url) { tmpURL, response, err in
-                defer { group.leave() }
-                if let err {
-                    moveError = err.localizedDescription
-                    return
-                }
-                if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
-                    moveError = "下载失败（HTTP \(code)）：确认 release \(tag) 里有 \(spec.title) 组件包"
-                    return
-                }
-                guard let tmpURL else { moveError = "下载未返回文件"; return }
-                do { try fm.moveItem(at: tmpURL, to: archive) }
-                catch { moveError = error.localizedDescription }
+            if let err = ComponentUpdate.downloadFile(spec: spec, tag: tag, to: archive,
+                                                      progress: { emit(.downloading(progress: $0)) }) {
+                emit(.failed(err)); return
             }
-            let obs = task.progress.observe(\.fractionCompleted) { obj, _ in
-                emit(.downloading(progress: obj.fractionCompleted))
-            }
-            task.resume()
-            group.wait()
-            _ = obs
-            if let moveError { emit(.failed(moveError)); return }
 
             // 2) 解压
             emit(.extracting)
@@ -707,7 +980,10 @@ struct ComponentInstaller {
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             let runtimeDir = spec.pythonRuntimeDir != nil ? ComponentUpdate.runtimeDirURL(spec) : nil
-            let fixedRoot = spec.pythonRuntimeDir == nil ? ComponentUpdate.legacyInstallRootURL(spec) : nil
+            var fixedRoot = spec.pythonRuntimeDir == nil ? ComponentUpdate.legacyInstallRootURL(spec) : nil
+            if fixedRoot == nil, spec.isDriver {
+                fixedRoot = URL(fileURLWithPath: "/Library/SkyOneCode/\(spec.id)")
+            }
             let legacyRoot = spec.pythonRuntimeDir != nil ? ComponentUpdate.legacyInstallRootURL(spec) : nil
 
             let hasRuntime = runtimeDir.map { fm.fileExists(atPath: $0.path) } ?? false
@@ -810,21 +1086,103 @@ struct ComponentInstaller {
         }
     }
 
-    /// 包内找安装脚本：根目录优先，其次一层子目录（解压带目录壳时）
+    /// 包内找安装脚本：当前目录 install.command 优先、install.sh 兜底，找不到再递归子目录
+    /// （与 DriverInstaller / NetworkInstaller 同一套查找口径，支持多层目录壳的驱动包）
     private static func findInstallScript(in dir: URL) -> URL? {
         let fm = FileManager.default
-        for name in ["install.sh", "install.command"] {
-            let p = dir.appendingPathComponent(name)
-            if fm.fileExists(atPath: p.path) { return p }
+        guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
         }
-        if let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-            for child in children where child.hasDirectoryPath {
-                for name in ["install.sh", "install.command"] {
-                    let p = child.appendingPathComponent(name)
-                    if fm.fileExists(atPath: p.path) { return p }
-                }
+        for name in ["install.command", "install.sh"] {
+            if let hit = children.first(where: { !$0.hasDirectoryPath && $0.lastPathComponent == name }) {
+                return hit
             }
         }
+        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard child.hasDirectoryPath, !child.lastPathComponent.hasPrefix(".") else { continue }
+            if let found = findInstallScript(in: child) { return found }
+        }
         return nil
+    }
+}
+
+// MARK: - App 条目安装器（下载到「下载」文件夹后调起 dmg / pkg）
+
+struct AppInstaller {
+    static func downloadAndOpen(_ spec: ComponentSpec,
+                                tag: String,
+                                onPhase: @escaping (DriverInstallPhase) -> Void,
+                                onLog: @escaping (String) -> Void = { _ in }) {
+        let emit: (DriverInstallPhase) -> Void = { p in
+            DispatchQueue.main.async { onPhase(p) }
+        }
+        let emitLog: (String) -> Void = { line in
+            DispatchQueue.main.async { onLog(line) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let urlString = ComponentUpdate.downloadURL(spec, tag: tag),
+                  let url = URL(string: urlString) else {
+                emit(.failed("App release 缓存里没有 \(spec.title) 安装包——先检查更新"))
+                return
+            }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "dmg" || ext == "pkg" else {
+                emit(.failed("App 安装包只支持 dmg / pkg，当前资产是 .\(ext)"))
+                return
+            }
+            let fm = FileManager.default
+            let downloads: URL
+            do {
+                downloads = try fm.url(for: .downloadsDirectory,
+                                       in: .userDomainMask,
+                                       appropriateFor: nil,
+                                       create: true)
+            } catch {
+                emit(.failed("无法访问「下载」文件夹：\(error.localizedDescription)"))
+                return
+            }
+            let rawName = url.lastPathComponent.isEmpty ? "\(spec.id).\(ext)" : url.lastPathComponent
+            let dest = Self.uniqueDestination(downloads.appendingPathComponent(rawName))
+            let tmp = fm.temporaryDirectory.appendingPathComponent("mc-app-\(spec.id)-\(UUID().uuidString).download")
+
+            // 优先 GitHub 直连 → 代理 → Gitee 兜底
+            if let err = ComponentUpdate.downloadFile(spec: spec, tag: tag, to: tmp,
+                                                      progress: { emit(.downloading(progress: $0)) }) {
+                try? fm.removeItem(at: tmp)
+                emit(.failed(err))
+                return
+            }
+            do {
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: tmp, to: dest)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                emit(.failed("移动到「下载」文件夹失败：\(error.localizedDescription)"))
+                return
+            }
+
+            emitLog("已下载到 \(dest.path)")
+            let opened = DispatchQueue.main.sync { NSWorkspace.shared.open(dest) }
+            if opened {
+                emitLog("已调起 \(dest.lastPathComponent)")
+                emit(.succeeded)
+            } else {
+                emit(.failed("已下载到 \(dest.path)，但系统无法打开该文件"))
+            }
+        }
+    }
+
+    private static func uniqueDestination(_ base: URL) -> URL {
+        let fm = FileManager.default
+        var url = base
+        let name = base.deletingPathExtension().lastPathComponent
+        let ext = base.pathExtension
+        var i = 1
+        while fm.fileExists(atPath: url.path) {
+            let suffix = ext.isEmpty ? "" : ".\(ext)"
+            url = base.deletingLastPathComponent().appendingPathComponent("\(name) (\(i))\(suffix)")
+            i += 1
+        }
+        return url
     }
 }

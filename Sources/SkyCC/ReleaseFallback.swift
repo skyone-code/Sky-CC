@@ -35,7 +35,7 @@ enum ReleaseFallback {
     // 对策：仓库 main 分支放一个 latest.json，走 raw 直链（不是 API，不受限流），
     // 拿到 {tag, pkg_url, size, sha256} 后归一化成 GitHub release 同形状，调用方无感。
     // 文件维护：每次发版把 tag/pkg_url/size/sha256 改成新包的（sha256 用 shasum -a 256 取）。
-    static let staticLatestURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/latest.json"
+    static let staticLatestURL = "https://gitee.com/skyone021396/Sky-CC/raw/main/config/latest.json"
 
     /// latest.json → GitHub release 同形状（tag_name / assets[]），AppUpdater 不用改解析。
     /// 2026-11-18：优先取 dmg_url（自研安装器），没有才回落 pkg_url。
@@ -159,14 +159,38 @@ enum ReleaseFallback {
     }
 
     /// 原始 GET：只要 200 + JSON 对象就返回（latest.json 没有 tag_name，不能用 get）
+    /// GitHub 地址直连失败时自动按远程配置的代理列表重试；Gitee 地址只直连。
     private static func getRaw(_ urlString: String, userAgent: String, timeout: TimeInterval,
                                _ cb: @escaping ([String: Any]?) -> Void) {
-        guard let url = URL(string: urlString) else { cb(nil); return }
+        let candidates = GitHubProxy.candidates(for: urlString)
+        attemptRaw(candidates, index: 0, userAgent: userAgent, timeout: timeout, cb)
+    }
+
+    private static func attemptRaw(_ candidates: [GitHubProxy.Candidate],
+                                   index: Int,
+                                   userAgent: String,
+                                   timeout: TimeInterval,
+                                   _ cb: @escaping ([String: Any]?) -> Void) {
+        guard index < candidates.count else { cb(nil); return }
+        let candidate = candidates[index]
+        guard let url = URL(string: candidate.url) else {
+            attemptRaw(candidates, index: index + 1, userAgent: userAgent, timeout: timeout, cb)
+            return
+        }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, resp, error in
-            cb(parse(data, resp, error))
+            if let obj = parse(data, resp, error) {
+                if let prefix = candidate.prefix { GitHubProxy.markWorking(prefix) }
+                cb(obj)
+                return
+            }
+            if index + 1 < candidates.count {
+                attemptRaw(candidates, index: index + 1, userAgent: userAgent, timeout: timeout, cb)
+            } else {
+                cb(nil)
+            }
         }.resume()
     }
 

@@ -51,7 +51,7 @@ PROJ="$BUILD/app-resources"
 [ -d "$PROJ" ] || { echo "错误：找不到资源目录 $PROJ" >&2; exit 1; }
 
 # 版本号（唯一来源：脚本注入 Info.plist 与 helper 的 BuildVersion.swift）
-VERSION="4.0.4"
+VERSION="4.0.5"
 # 显示版本（侧边栏/设置页文案）：纯数字版本（全 app 与安装包名统一不带机型后缀）
 DISPLAY_VERSION="$VERSION"
 # nvmetemp（NVMe 硬盘温度，SMART）——有现成二进制就用，
@@ -333,13 +333,9 @@ cp "$BUILD/icons/MenuSIconTemplate.png" "$RES/MenuSIconTemplate.png"
 cp "$BUILD/icons/MenuSIconWhite.png" "$RES/MenuSIconWhite.png"
 cp "$BUILD/icons/MenuSIconColor.png" "$RES/MenuSIconColor.png"
 # NVIDIA 品牌 logo（用户提供的 24x24 绿眼 SVG，侧栏与 NVIDIA 页用）
-cp "$BUILD/icons/NvidiaLogo.svg" "$RES/NvidiaLogo.svg"
 # PyTorch 官方火焰 logo（Wikimedia PyTorch_logo_icon.svg，组件卡 pytorch 用，2026-12-13）
-cp "$BUILD/icons/PyTorchLogo.svg" "$RES/PyTorchLogo.svg"
 # llama.cpp 官方图标（ggml-org/llama.brand logo/svg/icon，组件卡 llama 用，2026-12-13）
-cp "$BUILD/icons/LlamaLogo.svg" "$RES/LlamaLogo.svg"
 # Triton 官方图标（triton-lang.org，组件卡 triton 用，2026-12-25）
-cp "$BUILD/icons/TritonLogo.png" "$RES/TritonLogo.png"
 cp "$BUILD/templates/Info.plist" "$APP/Contents/Info.plist"
 # 版本号统一由脚本顶部 VERSION 注入，避免模板硬编码与脚本不同步（2.3.1 曾因此跑偏）
 # CFBundleVersion 必须保持纯数字：BackendService 用它跟 helper 的 BuildVersion 比对，

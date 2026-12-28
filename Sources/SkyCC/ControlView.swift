@@ -23,7 +23,6 @@ import AppKit
 struct ControlView: View {
     @EnvironmentObject var backend: BackendService
     @Environment(MonitorStore.self) var store
-    @ObservedObject private var audio = AudioEnhanceModel.shared
 
     // 散热模式：1 性能 / 2 标准 / 3 安静（EC 0x7AB 低半字节）
     @State private var thermal: String = "2"
@@ -63,10 +62,10 @@ struct ControlView: View {
 
     private var kextOK: Bool { backend.kextLoaded }
     /// NUC X15 没有 QC71 的功耗/散热双半字节，只有 NUC Studio 的 Quiet/Balanced/Performance 三档。
-    private var isNucX15: Bool { FanControl.ecTransport() == .inou }
+    private var isNucX15: Bool { PlatformSupport.isX15 }
     /// X15 全系（KC / LAPAC）都走 INOU selector 7；具体功能差异在 EC 层按机型分流。
     private var x15Writable: Bool { FanControl.x15WriteSupported() }
-    private var isNucX15Arc: Bool { isNucX15 && !X15EC.isNvidiaKC }
+    private var isNucX15Arc: Bool { PlatformSupport.isX15Arc }
     /// 快照读回来了没有 —— 没读回来之前不显示「标准 / 高性能」这类可能骗人的高亮
     private var synced: Bool { !store.fan.isEmpty }
 
@@ -80,7 +79,7 @@ struct ControlView: View {
         _chargeThreshold = State(initialValue: Double(UIControlPrefs.int(UIControlPrefs.K.charge) ?? 80))
         _passiveCoolingDisabled = State(initialValue: UIControlPrefs.bool(UIControlPrefs.K.passiveCooling) ?? false)
         var initialFanMode = UIControlPrefs.string(UIControlPrefs.K.fanMode) ?? "normal"
-        if FanControl.ecTransport() == .inou && initialFanMode == "custom" { initialFanMode = "normal" }
+        if PlatformSupport.isX15 && initialFanMode == "custom" { initialFanMode = "normal" }
         _fanMode = State(initialValue: initialFanMode)
         _fanLevel = State(initialValue: Double(UIControlPrefs.int(UIControlPrefs.K.fanLevel) ?? 0))
     }
@@ -94,18 +93,18 @@ struct ControlView: View {
                 if !kextOK { KextBanner() }
                 // 页头已挪进系统工具栏（pageToolbarHeader，2026-12-14 B 方案）
                 quickSwitchCard
-                if audio.isOn {
-                    AudioEnhanceCard(model: audio)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                ControlAudioEnhanceSection()
                 // 无线连续互通相机与显卡白名单合并到同一行；X15 Arc 无 NVIDIA 卡时只留相机卡。
                 EqualHeightHStack(spacing: 10) {
                     continuityCard
                     if !isNucX15Arc { gpuCard }
                 }
                 thermalCard
+                    .platformScoped()
                 fanManualCard
+                    .platformScoped()
                 chargeCard
+                    .platformScoped()
             }
             .padding(16)
         }
@@ -115,7 +114,9 @@ struct ControlView: View {
                                 : "设备开关 / 连续互通相机 / 显卡路由 / 散热 / 功耗 / 充电阈值 · 硬件真实回读",
                            icon: "slider.horizontal.3") {
             HStack(spacing: 6) {
-                if !synced {
+                if PlatformSupport.isUnsupported {
+                    StatusPill(text: "当前机型暂未适配", color: Theme.amber, dot: true)
+                } else if !synced {
                     Text("读取中…").font(.system(size: 11)).foregroundStyle(Theme.dim2)
                 } else {
                     StatusPill(text: thermalLabel, color: Theme.amber, dot: true)
@@ -128,6 +129,7 @@ struct ControlView: View {
         .onAppear {
             nvidiaGate = NvidiaGate.state()
             Task { await refreshHybridBoot() }
+            guard PlatformSupport.isSupported else { return }
             // 3.0.4.5：风扇卡已迁去「概览」页，实时转速租约随之搬走，本页不再声明。
             // 2.8.15（用户要求）：进控制页**读一次**当前设置（只这一次，不轮询）。
             // /api/fan/refresh 读模式组 + 开关组 + 充电阈值，不续转速采样租约。
@@ -242,7 +244,7 @@ struct ControlView: View {
         case 1: return "L1 · 复制"
         case 2: return "L2 · 导入"
         case 3: return "L3 · 自有缓冲"
-        case 4: return "L4 · 拷贝引擎"
+        case 4: return "L4 · 准独显直连"
         default: return "L\(hybridBootLevel)"
         }
     }
@@ -398,7 +400,7 @@ struct ControlView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             GroupTitle(text: "系统功耗设置", sub: "FAN_MODE_INDEX 0x11 / 0x22 / 0x33")
                             HStack(spacing: 8) {
-                                modeTile(title: "高性能", subtitle: "性能优先", icon: "speedometer",
+                                modeTile(title: "性能", subtitle: "性能优先", icon: "speedometer",
                                          tint: Theme.amber, selected: perfIndex == 0x11) {
                                     selectPerf(0x11)
                                 }
@@ -660,7 +662,17 @@ struct ControlView: View {
             let cfg = FanCurveStore.load() ?? .default
             body["source"] = cfg.source
             body["failsafe"] = cfg.failsafeTemp
-            body["points"] = cfg.points.map { ["temp": $0.temp, "level": $0.level] }
+            body["points"] = cfg.points.map {
+                ["temp": $0.temp, "percent": $0.percent,
+                 "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+            }
+            if PlatformSupport.isX15 {
+                body["gpu_points"] = cfg.effectiveGpuPoints.map {
+                    ["temp": $0.temp, "percent": $0.percent,
+                     "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+                }
+                body["independent"] = cfg.isIndependent
+            }
         default:
             body["mode"] = "custom"
             body["level"] = Int(fanLevel)
@@ -898,3 +910,16 @@ extension Color {
     }
 }
 
+
+/// 设备控制页的音频增强区：单独观察 AudioEnhanceModel，
+/// 拖动音效滑块时只重算这张卡片，不再带动整页重排。
+private struct ControlAudioEnhanceSection: View {
+    @ObservedObject private var audio = AudioEnhanceModel.shared
+
+    var body: some View {
+        if audio.isOn {
+            AudioEnhanceCard(model: audio)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+}

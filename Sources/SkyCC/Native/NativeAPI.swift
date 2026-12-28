@@ -811,14 +811,28 @@ enum NativeAPI {
     /// X15 硬件曲线表的快照（形状与 FanCurveController.snapshot 对齐）。
     private static func x15CurveSnapshot(active: Bool) -> [String: Any] {
         let cfg = FanCurveStore.load() ?? FanCurveConfig.default
+        let cpuTemp = TempSources.cpuCelsius()
+        let gpuTemp = TempSources.gpuCelsius()
         return [
             "active": active,
             "x15_table": true,
             "source": cfg.source,
             "failsafe_temp": cfg.failsafeTemp,
-            "current_temp": TempSources.cpuCelsius(),
+            "current_temp": cpuTemp,
+            "current_temp_cpu": cpuTemp,
+            "current_temp_gpu": gpuTemp,
             "current_level": 0,
-            "points": cfg.points.map { ["temp": $0.temp, "level": $0.level] },
+            "independent": cfg.isIndependent,
+            "points": cfg.points.map {
+                ["temp": $0.temp,
+                 "percent": $0.percent,
+                 "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+            },
+            "gpu_points": cfg.effectiveGpuPoints.map {
+                ["temp": $0.temp,
+                 "percent": $0.percent,
+                 "level": FanCurveConfig.hardwareLevel(percent: $0.percent)]
+            },
         ]
     }
 
@@ -1126,23 +1140,36 @@ enum NativeAPI {
 
         // 曲线模式：解析配置（points/source/failsafe），启动常驻控制环
         if mode == "curve" {
-            var cfg = FanCurveController.shared.config
+            var cfg = FanCurveStore.load() ?? FanCurveController.shared.config
             if let src = params["source"] as? String, ["cpu", "gpu", "max"].contains(src) {
                 cfg.source = src
             }
             if let fs = params["failsafe"] as? Int, (60...110).contains(fs) {
                 cfg.failsafeTemp = fs
             }
-            if let arr = params["points"] as? [[String: Any]] {
+            func parseCurvePoints(_ value: Any?) -> [FanCurvePoint]? {
+                guard let arr = value as? [[String: Any]] else { return nil }
                 var pts: [FanCurvePoint] = []
                 for d in arr {
-                    guard let t = d["temp"] as? Int, let l = d["level"] as? Int,
-                          (FanCurveConfig.tempMin...FanCurveConfig.tempMax).contains(t),
-                          (0...FanCurveConfig.levelMax).contains(l) else { continue }
-                    pts.append(FanCurvePoint(temp: t, level: l))
+                    guard let t = (d["temp"] as? NSNumber)?.intValue,
+                          (FanCurveConfig.tempMin...FanCurveConfig.tempMax).contains(t) else { continue }
+                    let pct: Int
+                    if let p = (d["percent"] as? NSNumber)?.intValue {
+                        pct = p
+                    } else if let l = (d["level"] as? NSNumber)?.intValue,
+                              (0...FanCurveConfig.levelMax).contains(l) {
+                        pct = Int((Double(l) * 100.0 / Double(FanCurveConfig.levelMax)).rounded())
+                    } else {
+                        continue
+                    }
+                    pts.append(FanCurvePoint(temp: t, percent: pct))
                 }
-                if pts.count >= 2 { cfg.points = pts.sorted { $0.temp < $1.temp } }
+                return pts.count >= 2 ? FanCurveConfig.fixedPoints(resampling: pts) : nil
             }
+            if let pts = parseCurvePoints(params["points"]) { cfg.points = pts }
+            if let gpuPts = parseCurvePoints(params["gpu_points"]) { cfg.gpuPoints = gpuPts }
+            if let indep = params["independent"] as? Bool { cfg.independent = indep }
+            cfg = cfg.normalizedFixed()
             FanCurveStore.save(cfg)
             if FanControl.ecTransport() == .inou {
                 // X15：曲线写入 EC 硬件表，由 EC 自己闭环；不启动软件控制环。

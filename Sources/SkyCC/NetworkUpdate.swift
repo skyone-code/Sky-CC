@@ -39,17 +39,23 @@ enum NetworkPackage {
     static func downloadCandidates(tag: String) -> [String] {
         let t = normalizedTag(tag)
         let name = assetName(tag: t)
-        var urls: [String] = []
-        if let r = NetworkUpdate.cachedRelease(), normalizedTag(r.tag) == t,
-           let u = r.assetURL, !u.isEmpty { urls.append(u) }
         let giteeV = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/v\(t)/\(name)"
         let giteePlain = "https://gitee.com/\(ReleaseFallback.giteeOwner)/\(giteeRepo)/releases/download/\(t)/\(name)"
         let github = "https://github.com/\(repo)/releases/download/v\(t)/\(name)"
-        if UserDefaults.standard.string(forKey: sourceKey) == ReleaseFallback.Source.gitee.rawValue {
-            urls += [giteeV, giteePlain, github]
+        let cachedAsset: String? = {
+            guard let r = NetworkUpdate.cachedRelease(), normalizedTag(r.tag) == t,
+                  let u = r.assetURL, !u.isEmpty else { return nil }
+            return u
+        }()
+        // 固定顺序：GitHub 直连 → GitHub 代理 → Gitee 兜底（无论上次检查走的哪个源）
+        var urls: [String] = []
+        if let u = cachedAsset, URL(string: u)?.host?.lowercased().contains("github") == true {
+            urls += GitHubProxy.candidates(for: u).map(\.url)
         } else {
-            urls += [github, giteeV, giteePlain]
+            urls += GitHubProxy.candidates(for: github).map(\.url)
         }
+        urls += [giteeV, giteePlain]
+        if let u = cachedAsset, !urls.contains(u) { urls.append(u) }
         var seen = Set<String>()
         return urls.filter { seen.insert($0).inserted }
     }

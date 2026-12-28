@@ -312,18 +312,6 @@ enum NativeDriverFeatures {
         return (enabled, order.compactMap { entries[$0] }, overrides)
     }
 
-    private static var builtinProfiles: [[String: Any]] {
-        [
-            [
-                "id": "Cyberpunk2077",
-                "name": "Cyberpunk 2077",
-                "exe": "Cyberpunk2077",
-                "bundle_prefix": "com.cdprojektred.cyberpunk",
-                "summary": "着色器兼容修正 · mapped memory 放 VRAM · 512MB 共享显存预算 · 预翻译 · MetalFX / 光追工作集",
-            ]
-        ]
-    }
-
     private static func profilesState() -> [String: Any] {
         let fm = FileManager.default
         let exists = fm.fileExists(atPath: nvrmConfPath)
@@ -343,7 +331,6 @@ enum NativeDriverFeatures {
             "conf_exists": exists,
             "conf_readable": readable,
             "enabled": enabled,
-            "builtin": builtinProfiles,
             "user": user,
             "overrides": overrides,
         ]

@@ -1,0 +1,69 @@
+{
+  "drivers": [
+    {
+      "id": "example-nvidia",
+      "installer": "script",
+      "title": "NVIDIA 驱动",
+      "detail": "通用驱动条目示例：zip + install.sh，显示在「驱动」分组",
+      "icon": "cpu",
+      "tint": "purple",
+      "enabled": true,
+      "githubRepo": "skyone-code/example-driver",
+      "giteeRepo": "example-driver",
+      "assetPrefix": "example-driver-v",
+      "assetSuffix": "-driver.zip",
+      "tagPrefix": "v"
+    },
+    {
+      "id": "example-driver",
+      "installer": "script",
+      "title": "Example-Driver",
+      "detail": "通用驱动条目示例：zip + install.sh，显示在「驱动」分组",
+      "githubRepo": "skyone-code/example-driver",
+      "giteeRepo": "example-driver",
+      "assetPrefix": "example-driver-v",
+      "assetSuffix": "-driver.zip",
+      "tagPrefix": "example-driver-",
+      "installRootPath": "/Library/SkyOneCode/example-driver",
+      "icon": "shippingbox.fill",
+      "tint": "blue",
+      "enabled": true
+    }
+  ],
+  "components": [
+    {
+      "id": "example-component",
+      "installer": "script",
+      "title": "Example-cuda-macos-x86_64",
+      "detail": "通用组件条目示例：zip + install.sh，显示在「组件」分组",
+      "githubRepo": "skyone-code/example-component",
+      "giteeRepo": "example-component",
+      "assetPrefix": "example-component-v",
+      "assetSuffix": "-x86_64.zip",
+      "tagPrefix": "example-component-",
+      "installRootPath": "/Library/SkyOneCode/example-component",
+      "icon": "puzzlepiece.extension",
+      "tint": "purple",
+      "enabled": true
+    }
+  ],
+  "apps": [
+    {
+      "id": "example-app",
+      "installer": "app",
+      "title": "Example-App",
+      "detail": "示例 App：下载 dmg / pkg 到「下载」文件夹后自动调起",
+      "githubRepo": "skyone-code/example-app",
+      "giteeRepo": "example-app",
+      "assetPrefix": "Example-App-",
+      "assetSuffix": ".dmg",
+      "tagPrefix": "app-",
+      "icon": "arrow.down.app",
+      "tint": "blue",
+      "enabled": true,
+      "appName": "Example-App",
+      "bundleId": "com.example.app",
+      "iconURL": "https://gitee.com/skyone021396/Sky-CC/raw/main/brand/Brand/Icon-roundrect-transparent.png"
+    }
+  ]
+}

@@ -85,6 +85,7 @@ struct PageScrollView<Content: View>: View {
     @State private var pendingInitialCapture = false
     @State private var viewportWidth: CGFloat = 0
     @State private var reservedTrailing: CGFloat = 0
+    @Environment(\.skyccSidebarCollapsed) private var sidebarCollapsed
 
     init(_ axes: Axis.Set = .vertical,
          compensateScrollbar: Bool = true,
@@ -102,39 +103,45 @@ struct PageScrollView<Content: View>: View {
 
     @ViewBuilder
     var body: some View {
-        if controlsWidth {
-            ScrollView(axes) {
-                content
-                    .background(GeometryReader { geo in
-                        Color.clear
-                            .onAppear {
-                                metrics.contentHeight = geo.size.height
-                                evaluate()
-                            }
-                            .onChange(of: geo.size.height) { _, height in
-                                metrics.contentHeight = height
-                                evaluate()
-                            }
-                    })
-                    .modifier(PageGutterAdjust(gutter: reservedTrailing,
-                                               viewport: viewportWidth,
-                                               active: didCaptureInitial))
-            }
-            .onScrollGeometryChange(for: CGSize.self) { geo in
-                geo.containerSize
-            } action: { _, size in
-                if abs(metrics.viewportWidth - size.width) > 0.5 {
-                    metrics.viewportWidth = size.width
-                    viewportWidth = size.width
+        Group {
+            if controlsWidth {
+                ScrollView(axes) {
+                    content
+                        .background(GeometryReader { geo in
+                            Color.clear
+                                .onAppear {
+                                    metrics.contentHeight = geo.size.height
+                                    evaluate()
+                                }
+                                .onChange(of: geo.size.height) { _, height in
+                                    metrics.contentHeight = height
+                                    evaluate()
+                                }
+                        })
+                        .modifier(PageGutterAdjust(gutter: reservedTrailing,
+                                                   viewport: viewportWidth,
+                                                   active: didCaptureInitial))
                 }
-                if abs(metrics.containerHeight - size.height) > 0.5 {
-                    metrics.containerHeight = size.height
+                .onScrollGeometryChange(for: CGSize.self) { geo in
+                    geo.containerSize
+                } action: { _, size in
+                    if abs(metrics.viewportWidth - size.width) > 0.5 {
+                        metrics.viewportWidth = size.width
+                        viewportWidth = size.width
+                    }
+                    if abs(metrics.containerHeight - size.height) > 0.5 {
+                        metrics.containerHeight = size.height
+                    }
+                    evaluate()
                 }
-                evaluate()
+            } else {
+                ScrollView(axes) { content }
             }
-        } else {
-            ScrollView(axes) { content }
         }
+        // 原生侧栏收起时左侧让出 64pt 伪侧栏；页头仍由外层修饰器铺满整列。
+        .padding(.leading, sidebarCollapsed ? 64 : 0)
+        // 主页面内容让位跟随原生侧栏的 0.16s 动画节奏，避免硬跳。
+        .animation(.easeInOut(duration: 0.16), value: sidebarCollapsed)
     }
 
     private func evaluate() {

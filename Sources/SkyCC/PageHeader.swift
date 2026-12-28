@@ -34,6 +34,56 @@ struct PageHeader<Trailing: View>: View {
     }
 }
 
+// MARK: - 侧栏收起态环境值
+
+/// 原生侧边栏收起、左侧显示 64pt 伪侧栏时为 true。
+/// 页头用它避让红绿灯/原生侧栏开关与伪侧栏，页面滚动容器用它预留左侧栏宽。
+private struct SkyCCSidebarCollapsedKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var skyccSidebarCollapsed: Bool {
+        get { self[SkyCCSidebarCollapsedKey.self] }
+        set { self[SkyCCSidebarCollapsedKey.self] = newValue }
+    }
+}
+
+/// macOS 26 自绘页头条：读取侧栏收起环境值，左侧避让宽度与 SkyVF 对齐。
+private struct PageHeaderSafeBar<Trailing: View>: View {
+    let title: String
+    let sub: String
+    let icon: String
+    let trailing: Trailing
+    @Environment(\.skyccSidebarCollapsed) private var sidebarCollapsed
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 13) {
+                SkyCCMPageHeaderIcon(icon: icon)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(sub)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing.fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.leading, sidebarCollapsed ? 158 : 22)
+        .padding(.trailing, 30)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .animation(.easeInOut(duration: 0.16), value: sidebarCollapsed)
+    }
+}
+
 // MARK: - 页头 → 系统真标题栏（2026-12-14 用户定案）
 //
 // 演进史：B 方案把自定义视图塞 NSToolbar ToolbarItem —— macOS 26 给每个
@@ -75,20 +125,10 @@ extension View {
             }
         }
         if #available(macOS 26.0, *) {
-            let trailingStyled = trailingView
-                .fixedSize(horizontal: true, vertical: false)
-            let bar = HStack(alignment: .center, spacing: 12) {
-                titleStack
-                Spacer(minLength: 12)
-                trailingStyled
-            }
-            .padding(.leading, 22)
-            .padding(.trailing, 30)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .center)
             self
-                .safeAreaBar(edge: .top) { bar }
+                .safeAreaBar(edge: .top) {
+                    PageHeaderSafeBar(title: title, sub: sub, icon: icon, trailing: trailingView)
+                }
                 .ignoresSafeArea(.container, edges: .top)
         } else {
             let trailingStyled = trailingView
