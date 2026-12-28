@@ -32,14 +32,15 @@ private struct RemoteIconImage: View {
 
     var body: some View {
         ZStack {
-            Image(systemName: fallbackSymbol.isEmpty ? "puzzlepiece.extension" : fallbackSymbol)
-                .font(.system(size: size > 30 ? 20 : 18, weight: .medium))
-                .foregroundStyle(fallbackTint)
             if let image {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
+            } else {
+                Image(systemName: fallbackSymbol.isEmpty ? "puzzlepiece.extension" : fallbackSymbol)
+                    .font(.system(size: size > 30 ? 20 : 18, weight: .medium))
+                    .foregroundStyle(fallbackTint)
             }
         }
         .frame(width: size, height: size)
